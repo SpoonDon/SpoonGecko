@@ -1,4 +1,5 @@
 [![Build & Release SpoonGecko](https://github.com/SpoonDon/SpoonGecko/actions/workflows/build-release.yml/badge.svg)](https://github.com/SpoonDon/SpoonGecko/actions/workflows/build-release.yml)
+[![GitHub Advanced Security](https://github.com/SpoonDon/SpoonGecko/actions/workflows/agents/github-advanced-security/badge.svg)](https://github.com/SpoonDon/SpoonGecko/actions/workflows/agents/github-advanced-security)
 
 # SpoonGecko
 
