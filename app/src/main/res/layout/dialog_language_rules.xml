@@ -5,13 +5,14 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_glass_dialog"
-    android:padding="16dp">
+    android:clipToOutline="true"
+    android:padding="18dp">
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Language rules"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="17sp"
         android:textStyle="bold"
         android:paddingBottom="4dp" />
@@ -20,16 +21,16 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Pages in these languages are translated automatically, or never offered."
-        android:textColor="#99FFFFFF"
+        android:textColor="@color/glass_text_secondary"
         android:textSize="13sp"
-        android:paddingBottom="8dp" />
+        android:paddingBottom="10dp" />
 
     <ListView
         android:id="@+id/lr_list"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:divider="@null"
-        android:dividerHeight="0dp" />
+        android:divider="@color/glass_divider"
+        android:dividerHeight="1dp" />
 
     <TextView
         android:id="@+id/lr_empty"
@@ -40,24 +41,24 @@
         android:paddingTop="20dp"
         android:paddingBottom="20dp"
         android:text="No rules yet"
-        android:textColor="#66FFFFFF"
+        android:textColor="@color/glass_text_muted"
         android:textSize="14sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingTop="10dp">
+        android:paddingTop="12dp">
 
         <TextView
             android:id="@+id/lr_close"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
             android:gravity="center"
             android:text="Close"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
@@ -66,13 +67,14 @@
         <TextView
             android:id="@+id/lr_add"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
             android:gravity="center"
             android:text="Add language"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
+            android:textStyle="bold"
             android:background="@drawable/bg_chip_selected"
             android:clickable="true"
             android:focusable="true" />

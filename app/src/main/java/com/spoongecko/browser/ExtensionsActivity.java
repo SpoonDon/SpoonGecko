@@ -736,12 +736,12 @@ public class ExtensionsActivity extends Activity {
         t.setText(s);
         t.setTextColor(color);
         t.setTextSize(sizeSp);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        if (bold) t.setTypeface(t.getTypeface(), Typeface.BOLD);
         return t;
     }
 
     private TextView button(String label, boolean red) {
-        TextView b = text(label, red ? 0xFFFF8888 : 0xFFFFFFFF, 13, false);
+        TextView b = text(label, red ? 0xFFFF5E54 : 0xF5FFFFFF, 13, false);
         b.setGravity(Gravity.CENTER);
         b.setBackgroundResource(red ? R.drawable.bg_glass_button_red : R.drawable.bg_glass_button);
         b.setClickable(true);

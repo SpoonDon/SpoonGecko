@@ -1,11 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <corners
-        android:bottomLeftRadius="18dp"
-        android:bottomRightRadius="18dp" />
-    <!-- Solid black at the top to blend with status bar, glassy at the bottom -->
-    <gradient
-        android:startColor="#FF000000"
-        android:endColor="#CC000000"
-        android:angle="270" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Subtle frosted bottom rim facing web content -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners
+                android:bottomLeftRadius="18dp"
+                android:bottomRightRadius="18dp" />
+            <solid android:color="@color/glass_border_subtle" />
+        </shape>
+    </item>
+    <!-- Translucent obsidian glass body -->
+    <item android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <corners
+                android:bottomLeftRadius="18dp"
+                android:bottomRightRadius="18dp" />
+            <gradient
+                android:angle="270"
+                android:startColor="@color/glass_bg_surface_solid"
+                android:endColor="@color/glass_bg_surface" />
+        </shape>
+    </item>
+</layer-list>

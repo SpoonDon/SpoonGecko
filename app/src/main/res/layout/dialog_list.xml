@@ -4,16 +4,17 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_glass_dialog"
-    android:padding="16dp">
+    android:clipToOutline="true"
+    android:padding="18dp">
 
     <TextView
         android:id="@+id/dlg_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="17sp"
         android:textStyle="bold"
-        android:paddingBottom="10dp" />
+        android:paddingBottom="12dp" />
 
     <!-- [F10] wrap_content: the real cap is applied in code (ListView ignores
          android:maxHeight, and 0dp+weight inside a wrap_content dialog made
@@ -22,21 +23,21 @@
         android:id="@+id/dlg_list"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:divider="@null"
-        android:dividerHeight="0dp" />
+        android:divider="@color/glass_divider"
+        android:dividerHeight="1dp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingTop="10dp">
+        android:paddingTop="12dp">
 
         <TextView
             android:id="@+id/dlg_negative"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"
@@ -47,9 +48,9 @@
         <TextView
             android:id="@+id/dlg_positive"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"

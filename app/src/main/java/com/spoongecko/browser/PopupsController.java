@@ -346,19 +346,30 @@ public final class PopupsController {
     }
 
     private void addMenuItem(LinearLayout parent, String label, boolean red, Runnable action) {
+        if (red && parent.getChildCount() > 0) {
+            View divider = new View(activity);
+            divider.setBackgroundColor(0x14FFFFFF);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+            dlp.leftMargin = dp(10);
+            dlp.rightMargin = dp(10);
+            dlp.topMargin = dp(4);
+            dlp.bottomMargin = dp(4);
+            parent.addView(divider, dlp);
+        }
         TextView item = new TextView(activity);
         item.setText(label);
         item.setTextSize(14);
         item.setGravity(Gravity.CENTER_VERTICAL);
-        item.setPadding(dp(16), dp(12), dp(16), dp(12));
-        item.setTextColor(red ? 0xFFFF6666 : 0xFFFFFFFF);
-        item.setBackgroundResource(R.drawable.bg_glass_button);
+        item.setPadding(dp(14), dp(11), dp(14), dp(11));
+        item.setTextColor(red ? 0xFFFF5E54 : 0xF5FFFFFF);
+        item.setBackgroundResource(R.drawable.bg_glass_menu_item);
         item.setClickable(true);
         item.setFocusable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(2);
-        lp.bottomMargin = dp(2);
+        lp.topMargin = dp(1);
+        lp.bottomMargin = dp(1);
         parent.addView(item, lp);
         item.setOnClickListener(v -> {
             dismissAll();

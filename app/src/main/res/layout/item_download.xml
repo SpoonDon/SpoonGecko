@@ -5,11 +5,11 @@
     android:orientation="horizontal"
     android:gravity="center_vertical"
     android:descendantFocusability="blocksDescendants"
-    android:background="?android:attr/selectableItemBackground"
-    android:paddingStart="10dp"
-    android:paddingEnd="8dp"
-    android:paddingTop="10dp"
-    android:paddingBottom="10dp">
+    android:background="@drawable/bg_glass_row_selector"
+    android:paddingStart="12dp"
+    android:paddingEnd="10dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="12dp">
 
     <TextView
         android:id="@+id/dl_badge"
@@ -17,7 +17,7 @@
         android:layout_height="44dp"
         android:gravity="center"
         android:text="FILE"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="10sp"
         android:textStyle="bold"
         android:background="@drawable/bg_glass_button" />
@@ -26,8 +26,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:layout_marginStart="10dp"
-        android:layout_marginEnd="6dp"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="8dp"
         android:orientation="vertical">
 
         <LinearLayout
@@ -41,7 +41,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:textColor="#FFFFFFFF"
+                android:textColor="@color/glass_text_primary"
                 android:textSize="14sp"
                 android:textStyle="bold"
                 android:singleLine="true"
@@ -52,11 +52,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
-                android:paddingStart="7dp"
-                android:paddingEnd="7dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
                 android:paddingTop="2dp"
                 android:paddingBottom="2dp"
-                android:textColor="#FFFFFFFF"
+                android:textColor="@color/glass_text_primary"
                 android:textSize="10sp"
                 android:background="@drawable/bg_chip"
                 android:singleLine="true" />
@@ -67,7 +67,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
-            android:textColor="#99FFFFFF"
+            android:textColor="@color/glass_text_secondary"
             android:textSize="12sp"
             android:singleLine="true"
             android:ellipsize="end" />
@@ -80,8 +80,8 @@
             android:layout_marginTop="6dp"
             android:max="100"
             android:progress="0"
-            android:progressTint="#FFFFFFFF"
-            android:progressBackgroundTint="#22FFFFFF"
+            android:progressTint="@color/glass_accent_blue"
+            android:progressBackgroundTint="#24FFFFFF"
             android:visibility="gone" />
     </LinearLayout>
 
@@ -89,7 +89,8 @@
         android:id="@+id/dl_btn_primary"
         android:layout_width="44dp"
         android:layout_height="44dp"
-        android:layout_marginEnd="4dp"
+        android:padding="10dp"
+        android:layout_marginEnd="6dp"
         android:background="@drawable/bg_glass_button"
         android:scaleType="centerInside"
         android:focusable="false"
@@ -100,6 +101,7 @@
         android:id="@+id/dl_btn_secondary"
         android:layout_width="44dp"
         android:layout_height="44dp"
+        android:padding="10dp"
         android:background="@drawable/bg_glass_button"
         android:scaleType="centerInside"
         android:focusable="false"

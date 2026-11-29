@@ -1392,8 +1392,8 @@ public final class ExtensionManager {
         final LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(c, 12), dp(c, 8), dp(c, 14), dp(c, 8));
-        row.setBackgroundResource(R.drawable.bg_glass_button);
+        row.setPadding(dp(c, 12), dp(c, 10), dp(c, 14), dp(c, 10));
+        row.setBackgroundResource(R.drawable.bg_glass_menu_item);
         row.setClickable(true);
         row.setFocusable(true);
         row.setAlpha(action.enabled == null || action.enabled ? 1f : 0.4f);
@@ -1865,7 +1865,7 @@ public final class ExtensionManager {
     private TextView dialogButton(Context c, String label, boolean red, LayoutParams unused) {
         TextView b = new TextView(c);
         b.setText(label);
-        b.setTextColor(red ? 0xFFFF8888 : 0xFFFFFFFF);
+        b.setTextColor(red ? 0xFFFF5E54 : 0xF5FFFFFF);
         b.setTextSize(14);
         b.setGravity(Gravity.CENTER);
         b.setBackgroundResource(red ? R.drawable.bg_glass_button_red : R.drawable.bg_glass_button);

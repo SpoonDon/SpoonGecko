@@ -5,11 +5,11 @@
     android:minHeight="48dp"
     android:orientation="horizontal"
     android:gravity="center_vertical"
-    android:background="?android:attr/selectableItemBackground"
+    android:background="@drawable/bg_glass_row_selector"
     android:paddingStart="14dp"
     android:paddingEnd="14dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="8dp">
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
 
     <ImageView
         android:id="@+id/row_icon"
@@ -28,7 +28,7 @@
             android:id="@+id/row_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="15sp"
             android:singleLine="true"
             android:ellipsize="end" />
@@ -37,7 +37,7 @@
             android:id="@+id/row_subtitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="#66FFFFFF"
+            android:textColor="@color/glass_text_secondary"
             android:textSize="12sp"
             android:singleLine="true"
             android:ellipsize="middle"

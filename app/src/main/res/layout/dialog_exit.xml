@@ -4,13 +4,14 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_glass_dialog"
+    android:clipToOutline="true"
     android:padding="24dp">
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Exit SpoonGecko?"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="18sp"
         android:textStyle="bold"
         android:gravity="center"
@@ -20,7 +21,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Your session will be saved."
-        android:textColor="#99FFFFFF"
+        android:textColor="@color/glass_text_secondary"
         android:textSize="13sp"
         android:gravity="center"
         android:paddingBottom="20dp" />
@@ -33,10 +34,10 @@
         <TextView
             android:id="@+id/btn_cancel"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:text="Cancel"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"
@@ -47,11 +48,12 @@
         <TextView
             android:id="@+id/btn_exit"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:text="Exit"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
+            android:textStyle="bold"
             android:gravity="center"
             android:background="@drawable/bg_glass_button_red"
             android:layout_marginStart="8dp"

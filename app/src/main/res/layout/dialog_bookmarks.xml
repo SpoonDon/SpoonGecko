@@ -4,17 +4,18 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_glass_dialog"
-    android:padding="16dp">
+    android:clipToOutline="true"
+    android:padding="18dp">
 
     <TextView
         android:id="@+id/dlg_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="Bookmarks"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="17sp"
         android:textStyle="bold"
-        android:paddingBottom="10dp" />
+        android:paddingBottom="12dp" />
 
     <LinearLayout
         android:id="@+id/btn_bookmark_current"
@@ -28,7 +29,7 @@
         android:paddingEnd="14dp"
         android:paddingTop="8dp"
         android:paddingBottom="8dp"
-        android:layout_marginBottom="8dp"
+        android:layout_marginBottom="10dp"
         android:clickable="true"
         android:focusable="true"
         android:visibility="gone">
@@ -50,7 +51,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="Bookmark current page"
-                android:textColor="#FFFFFFFF"
+                android:textColor="@color/glass_text_primary"
                 android:textSize="14sp"
                 android:textStyle="bold"
                 android:singleLine="true" />
@@ -59,7 +60,7 @@
                 android:id="@+id/bookmark_current_subtitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="#88FFFFFF"
+                android:textColor="@color/glass_text_secondary"
                 android:textSize="12sp"
                 android:singleLine="true"
                 android:ellipsize="middle" />
@@ -71,8 +72,8 @@
         android:id="@+id/dlg_list"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:divider="@null"
-        android:dividerHeight="0dp" />
+        android:divider="@color/glass_divider"
+        android:dividerHeight="1dp" />
 
     <TextView
         android:id="@+id/dlg_empty"
@@ -83,14 +84,14 @@
         android:paddingTop="24dp"
         android:paddingBottom="24dp"
         android:text="No bookmarks yet"
-        android:textColor="#66FFFFFF"
+        android:textColor="@color/glass_text_muted"
         android:textSize="14sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingTop="10dp">
+        android:paddingTop="12dp">
 
         <TextView
             android:id="@+id/dlg_negative"
@@ -98,7 +99,7 @@
             android:layout_height="48dp"
             android:layout_weight="1"
             android:text="Close"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"
@@ -112,7 +113,7 @@
             android:layout_height="48dp"
             android:layout_weight="1"
             android:text="Clear all"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"

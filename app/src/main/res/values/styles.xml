@@ -1,11 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.SpoonGecko" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:colorBackground">@android:color/black</item>
+        <item name="android:windowBackground">@color/glass_bg_void</item>
+        <item name="android:colorBackground">@color/glass_bg_void</item>
+        <item name="android:colorPrimary">@color/glass_accent_blue</item>
+        <item name="android:colorAccent">@color/glass_accent_blue</item>
+        <item name="android:colorControlActivated">@color/glass_accent_blue</item>
+        <item name="android:colorControlHighlight">@color/glass_ripple</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="android:textColorPrimary">@color/glass_text_primary</item>
+        <item name="android:textColorSecondary">@color/glass_text_secondary</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenBackground">@color/glass_bg_void</item>
+        <item name="android:alertDialogTheme">@style/Theme.SpoonGecko.Dialog</item>
+        <item name="android:dialogTheme">@style/Theme.SpoonGecko.Dialog</item>
+    </style>
+
+    <style name="Theme.SpoonGecko.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_glass_dialog</item>
+        <item name="android:colorBackground">@color/glass_bg_dialog_bottom</item>
+        <item name="android:colorPrimary">@color/glass_accent_blue</item>
+        <item name="android:colorAccent">@color/glass_accent_blue</item>
+        <item name="android:colorControlActivated">@color/glass_accent_blue</item>
+        <item name="android:colorControlHighlight">@color/glass_ripple</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="android:textColorPrimary">@color/glass_text_primary</item>
+        <item name="android:textColorSecondary">@color/glass_text_secondary</item>
+        <item name="android:backgroundDimAmount">0.7</item>
     </style>
 </resources>

@@ -5,32 +5,34 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_glass_dialog"
-    android:padding="16dp">
+    android:clipToOutline="true"
+    android:padding="18dp">
 
     <TextView
         android:id="@+id/dlg_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="History"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="17sp"
         android:textStyle="bold"
-        android:paddingBottom="10dp" />
+        android:paddingBottom="12dp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingBottom="8dp">
+        android:paddingBottom="10dp">
 
         <TextView
             android:id="@+id/sort_newest"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="36dp"
             android:layout_weight="1"
             android:layout_marginEnd="4dp"
             android:gravity="center"
             android:text="Newest"
+            android:textColor="@color/glass_text_primary"
             android:textSize="13sp"
             android:background="@drawable/bg_chip"
             android:clickable="true"
@@ -39,12 +41,13 @@
         <TextView
             android:id="@+id/sort_oldest"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="36dp"
             android:layout_weight="1"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
             android:gravity="center"
             android:text="Oldest"
+            android:textColor="@color/glass_text_primary"
             android:textSize="13sp"
             android:background="@drawable/bg_chip"
             android:clickable="true"
@@ -53,11 +56,12 @@
         <TextView
             android:id="@+id/sort_site"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="36dp"
             android:layout_weight="1"
             android:layout_marginStart="4dp"
             android:gravity="center"
             android:text="Site"
+            android:textColor="@color/glass_text_primary"
             android:textSize="13sp"
             android:background="@drawable/bg_chip"
             android:clickable="true"
@@ -69,8 +73,8 @@
         android:id="@+id/dlg_list"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:divider="@null"
-        android:dividerHeight="0dp" />
+        android:divider="@color/glass_divider"
+        android:dividerHeight="1dp" />
 
     <TextView
         android:id="@+id/dlg_empty"
@@ -81,22 +85,22 @@
         android:paddingTop="24dp"
         android:paddingBottom="24dp"
         android:text="No history yet"
-        android:textColor="#66FFFFFF"
+        android:textColor="@color/glass_text_muted"
         android:textSize="14sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingTop="10dp">
+        android:paddingTop="12dp">
 
         <TextView
             android:id="@+id/dlg_negative"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:text="Close"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"
@@ -107,10 +111,10 @@
         <TextView
             android:id="@+id/dlg_positive"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:text="Clear"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"

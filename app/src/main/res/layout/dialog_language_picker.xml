@@ -6,25 +6,28 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@drawable/bg_glass_dialog"
-    android:padding="16dp">
+    android:clipToOutline="true"
+    android:padding="18dp">
 
     <TextView
         android:id="@+id/lp_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="17sp"
         android:textStyle="bold"
-        android:paddingBottom="10dp" />
+        android:paddingBottom="12dp" />
 
     <EditText
         android:id="@+id/lp_search"
         android:layout_width="match_parent"
         android:layout_height="44dp"
         android:hint="Search languages"
-        android:textColorHint="#66FFFFFF"
-        android:textColor="#FFFFFFFF"
+        android:textColorHint="@color/glass_text_muted"
+        android:textColor="@color/glass_text_primary"
         android:textSize="14sp"
+        android:drawableStart="@drawable/ic_search"
+        android:drawablePadding="10dp"
         android:paddingStart="14dp"
         android:paddingEnd="14dp"
         android:background="@drawable/bg_glass_input"
@@ -38,9 +41,9 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:layout_marginTop="8dp"
-        android:divider="@null"
-        android:dividerHeight="0dp" />
+        android:layout_marginTop="10dp"
+        android:divider="@color/glass_divider"
+        android:dividerHeight="1dp" />
 
     <TextView
         android:id="@+id/lp_empty"
@@ -50,17 +53,17 @@
         android:gravity="center"
         android:visibility="gone"
         android:text="No matching languages"
-        android:textColor="#66FFFFFF"
+        android:textColor="@color/glass_text_muted"
         android:textSize="14sp" />
 
     <TextView
         android:id="@+id/lp_close"
         android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginTop="10dp"
+        android:layout_height="48dp"
+        android:layout_marginTop="12dp"
         android:gravity="center"
         android:text="Close"
-        android:textColor="#FFFFFFFF"
+        android:textColor="@color/glass_text_primary"
         android:textSize="14sp"
         android:background="@drawable/bg_glass_button"
         android:clickable="true"

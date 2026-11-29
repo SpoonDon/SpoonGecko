@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pure AMOLED Black Surfaces -->
+    <color name="glass_bg_void">#FF000000</color>
+    <color name="glass_bg_surface">#DB060608</color>
+    <color name="glass_bg_surface_solid">#FF000000</color>
+    <color name="glass_bg_dialog_top">#F20D0D10</color>
+    <color name="glass_bg_dialog_bottom">#F7070709</color>
+    <color name="glass_bg_card">#FF0C0C0E</color>
+    <color name="glass_bg_preview">#FF050507</color>
+
+    <!-- Minimal Neutral Glass Controls & Hairline Borders -->
+    <color name="glass_control_fill">#0FFFFFFF</color>
+    <color name="glass_control_fill_elevated">#14FFFFFF</color>
+    <color name="glass_input_bg">#12FFFFFF</color>
+    <color name="glass_input_bg_focused">#1AFFFFFF</color>
+    <color name="glass_search_bg">#14FFFFFF</color>
+    <color name="glass_border_subtle">#1AFFFFFF</color>
+    <color name="glass_border_medium">#24FFFFFF</color>
+    <color name="glass_divider">#14FFFFFF</color>
+    <color name="glass_ripple">#24FFFFFF</color>
+
+    <!-- Minimal Blue Accent (Applied Only Where Needed) -->
+    <color name="glass_accent_blue">#FF0A84FF</color>
+    <color name="glass_accent_blue_soft">#260A84FF</color>
+    <color name="glass_accent_blue_border">#800A84FF</color>
+    <color name="glass_accent_blue_ripple">#380A84FF</color>
+
+    <!-- Incognito Amethyst Glass -->
+    <color name="glass_incognito_top">#FA120B22</color>
+    <color name="glass_incognito_bottom">#DB1E1238</color>
+    <color name="glass_incognito_border">#47A78BFA</color>
+
+    <!-- Minimal Red Accent (Destructive Actions Only) -->
+    <color name="glass_danger_fill">#24FF453A</color>
+    <color name="glass_danger_border">#66FF453A</color>
+    <color name="glass_danger_ripple">#38FF453A</color>
+    <color name="glass_danger_text">#FFFF5E54</color>
+
+    <!-- Neutral High-Contrast Typography -->
+    <color name="glass_text_primary">#F5FFFFFF</color>
+    <color name="glass_text_secondary">#99FFFFFF</color>
+    <color name="glass_text_muted">#5CFFFFFF</color>
+</resources>
