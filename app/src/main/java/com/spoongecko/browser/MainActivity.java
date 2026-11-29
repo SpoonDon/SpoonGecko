@@ -976,7 +976,12 @@ public class MainActivity extends Activity
         // the previous one, unless that one is playing media.
         final Tab previous = lastActiveTab;
         lastActiveTab = tab;
-        if (previous != null && previous != tab) updatePriority(previous);
+        if (previous != null && previous != tab) {
+            if (previous.session != null && previous.session.isOpen()) {
+                previous.session.setActive(false);
+            }
+            updatePriority(previous);
+        }
         updatePriority(tab);
     }
 
@@ -1784,16 +1789,22 @@ public class MainActivity extends Activity
     // ------------------------------------------------------------------
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        persistAllTabsNow();
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            persistAllTabsNow();
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             clearInactiveThumbnails();
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            clearAllThumbnails();
         }
     }
 
     @Override public void onLowMemory() {
         super.onLowMemory();
         persistAllTabsNow();
-        clearInactiveThumbnails();
+        clearAllThumbnails();
     }
 
     private void clearInactiveThumbnails() {
@@ -1801,6 +1812,13 @@ public class MainActivity extends Activity
         final Tab active = tabManager.getActiveTab();
         for (Tab t : tabManager.getTabs()) {
             if (t != active) t.thumbnail = null;
+        }
+    }
+
+    private void clearAllThumbnails() {
+        if (tabManager == null) return;
+        for (Tab t : tabManager.getTabs()) {
+            t.thumbnail = null;
         }
     }
 

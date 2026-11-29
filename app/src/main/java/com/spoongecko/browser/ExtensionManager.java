@@ -156,21 +156,22 @@ public final class ExtensionManager {
                             .enhancedTrackingProtectionLevel(BrowserSettings.getTrackingLevel(app).etpLevel)
                             .build())
                     .trustedRecursiveResolverMode(BrowserSettings.getDohMode(app).trrMode)
-                    .fissionEnabled(true)
+                    // [PERF] Keep Fission off on mobile: Reddit and other infinite-scroll feeds
+                    // embed many cross-origin iframes (RedGIFs, Imgur, YouTube, ads) which spawn
+                    // separate child processes and duplicate SurfaceCache/JS heaps when Fission is on.
+                    .fissionEnabled(false)
+                    .lowMemoryDetection(true)
                     .remoteDebuggingEnabled(false)
                     // --- WebExtensions ---
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs
                     .extensionsProcessEnabled(true)  // run extensions in their own process
-                    // [UPLOAD] GeckoView 160 (bug 1837963) cancels <input type=file>
-                    // pickers unless the page is in a focused desktop-style chrome
-                    // window: CanOpenModalPicker() asks the chrome document for focus,
-                    // and a GeckoView embed has none. The pref
-                    // browser.disable_pickers_background_tabs defaults to true, so
-                    // EVERY file picker was cancelled inside Gecko before the app's
-                    // onFilePrompt ran (no picker, no toast, nothing). A browser app
-                    // shows one page at a time and opens the picker itself, so the
-                    // gate buys nothing here: turn it off.
-                    .configFilePath(getUploadPickerConfig(app))
+                    // [UPLOAD] + [PERF] Runtime-wide Gecko preferences loaded at startup via geckoview.yaml:
+                    //  - allow <input type=file> pickers in single-tab GeckoView embeds
+                    //  - discard off-screen decoded & animated image frames promptly and unmap shared
+                    //    surfaces so infinite-scroll image/GIF feeds don't exhaust memory/shmem
+                    //  - suspend off-screen background video decoders (Reddit GIF loops use <video>)
+                    //  - cap bfcache retained pages to limit historical DOM/image memory
+                    .configFilePath(getGeckoRuntimeConfig(app))
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);
             BrowserSettings.applyDnsPrefs(app);
@@ -179,13 +180,11 @@ public final class ExtensionManager {
     }
 
     /**
-     * [UPLOAD] A tiny geckoview.yaml that overrides the picker gate. Written to
-     * the cache dir (not filesDir, so it is not backed up and never seen by the
-     * user) and re-written on every start, in case the cache was cleared.
-     * Returns the path, or null if it could not be written (the runtime then
-     * simply starts without the override).
+     * Writes geckoview.yaml into the cache dir on every startup so Gecko reads
+     * upload-picker and memory/media-discard preferences before any page loads.
+     * Returns the file path, or null if it could not be written.
      */
-    private static String getUploadPickerConfig(Context context) {
+    private static String getGeckoRuntimeConfig(Context context) {
         final File dir = new File(context.getCacheDir(), "gecko-config");
         if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) {
             Log.w(TAG, "could not create " + dir);
@@ -194,7 +193,15 @@ public final class ExtensionManager {
         final File yaml = new File(dir, "geckoview.yaml");
         try (java.io.FileWriter w = new java.io.FileWriter(yaml, false)) {
             w.write("prefs:\n"
-                    + "  browser.disable_pickers_background_tabs: false\n");
+                    + "  browser.disable_pickers_background_tabs: false\n"
+                    + "  image.mem.discardable: true\n"
+                    + "  image.mem.animated.discardable: true\n"
+                    + "  image.mem.shared.unmap.force: true\n"
+                    + "  image.mem.shared.unmap.min_expiration_ms: 15000\n"
+                    + "  image.mem.surfacecache.min_expiration_ms: 15000\n"
+                    + "  media.suspend-background-video.enabled: true\n"
+                    + "  media.suspend-background-video.delay-ms: 3000\n"
+                    + "  browser.sessionhistory.max_total_viewers: 2\n");
         } catch (Exception e) {
             Log.w(TAG, "could not write " + yaml, e);
             return null;
