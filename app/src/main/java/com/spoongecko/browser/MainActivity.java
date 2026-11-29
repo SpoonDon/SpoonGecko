@@ -531,6 +531,7 @@ public class MainActivity extends Activity
         tab.session.setSelectionActionDelegate(
                 new SearchSelectionDelegate(this, this::searchSelectedText));
         PageTranslator.get().attach(tab);   // [TRANSLATE]
+        ExtensionManager.get().registerTabSession(tab.session);
         if (dragDrop != null) dragDrop.attachSession(tab.session);
     }
 
@@ -1185,19 +1186,44 @@ public class MainActivity extends Activity
     // ExtensionManager.Host
     // ------------------------------------------------------------------
     @Override
-    public GeckoSession openExtensionTab(String url) {
+    public GeckoSession openExtensionTab(String url, boolean active) {
         // Two callers look identical from here:
-        //  - an extension's tabs.create: GeckoView takes the returned session, opens it itself and
-        //    Gecko loads the URL ("there is no need to load the URL manually" per the API docs);
+        //  - an extension's tabs.create / onNewSession: GeckoView takes the returned session,
+        //    opens it itself and Gecko loads the URL;
         //  - the app showing an extension page (its options): nobody else will open the session.
         // The session is therefore returned unopened; if GeckoView has not adopted it after a short
-        // grace period, we open it and load the URL ourselves.
+        // grace period when a URL was provided, we open it and load the URL ourselves.
         // [INCOGNITO] Extension pages are always normal tabs: an extension is not active in
         // incognito tabs unless it was allowed there, and its own pages are not private.
-        final Tab t = createUnopenedTab(false);
+        final boolean shouldActivate = active || tabManager.count() == 0;
+        final Tab t = createUnopenedTab(false, shouldActivate);
         t.pendingUrl = url;
-        showWhenOpened(t, true);
+        showWhenOpened(t, url != null && !url.isEmpty(), shouldActivate);
         return t.session;
+    }
+
+    @Override
+    public boolean activateExtensionTab(GeckoSession session) {
+        if (destroying || tabManager == null || session == null) return false;
+        final Tab t = tabManager.findTabBySession(session);
+        if (t == null) return false;
+        final int idx = tabManager.getTabs().indexOf(t);
+        if (idx < 0) return false;
+        tabManager.switchTo(idx);
+        return true;
+    }
+
+    @Override
+    public boolean closeExtensionTab(GeckoSession session) {
+        if (destroying || tabManager == null || session == null) return false;
+        final Tab t = tabManager.findTabBySession(session);
+        if (t == null) return false;
+        final int idx = tabManager.getTabs().indexOf(t);
+        if (idx < 0) return false;
+        ExtensionManager.get().unregisterTabSession(session);
+        tabManager.closeTab(idx);
+        persistAllTabs();
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -1301,8 +1327,12 @@ public class MainActivity extends Activity
 
     /** Creates a tab whose session is NOT opened (and not attached to the view) yet. */
     private Tab createUnopenedTab(boolean privateMode) {
+        return createUnopenedTab(privateMode, true);
+    }
+
+    private Tab createUnopenedTab(boolean privateMode, boolean activate) {
         final Tab opener = tabManager.getActiveTab();
-        final Tab t = tabManager.createTab(privateMode);   // [INCOGNITO]
+        final Tab t = tabManager.createTab(privateMode, activate);   // [INCOGNITO]
         t.awaitingOpen = true;
         t.opener = opener;
         if (opener != null && opener.desktopMode) setDesktopMode(t, true);   // [DESKTOP] keep the site type
@@ -1321,7 +1351,7 @@ public class MainActivity extends Activity
     }
 
     @Override public void onNewSessionReturned(Tab t) {
-        showWhenOpened(t, false);
+        showWhenOpened(t, false, true);
     }
 
     @Override public void onTabScrollChanged(Tab tab, int scrollX, int scrollY) {
@@ -1338,7 +1368,7 @@ public class MainActivity extends Activity
      *                      load {@code pendingUrl}. false when GeckoView must adopt it: if it never
      *                      does, the empty tab is dropped.
      */
-    private void showWhenOpened(final Tab t, final boolean mayOpenItself) {
+    private void showWhenOpened(final Tab t, final boolean mayOpenItself, final boolean activateOnOpen) {
         SessionAdoption.await(new SessionAdoption.Scheduler() {
             @Override public void post(Runnable r) { uiHandler.post(r); }
             @Override public void postDelayed(Runnable r, long delayMs) { uiHandler.postDelayed(r, delayMs); }
@@ -1352,14 +1382,14 @@ public class MainActivity extends Activity
             @Override public void adopted() {
                 t.awaitingOpen = false;            // GeckoView opened it (and loads the address itself)
                 tabManager.notifyTabsChanged();
-                tabManager.notifyActiveChanged();
+                if (activateOnOpen) tabManager.notifyActiveChanged();
             }
             @Override public void openItself() {
                 t.awaitingOpen = false;
                 t.session.open(sRuntime);
                 if (t.pendingUrl != null && !t.pendingUrl.isEmpty()) t.session.loadUri(t.pendingUrl);
                 tabManager.notifyTabsChanged();
-                tabManager.notifyActiveChanged();
+                if (activateOnOpen) tabManager.notifyActiveChanged();
             }
             @Override public void dropped() {
                 t.awaitingOpen = false;            // GeckoView never took the window
@@ -1689,6 +1719,7 @@ public class MainActivity extends Activity
     private void reviveGoneTab(Tab tab) {
         // The page that was fullscreen is gone: bring the toolbar back before its session is replaced.
         if (fullScreenTab == tab) leaveFullScreen();
+        ExtensionManager.get().unregisterTabSession(tab.session);
         final GeckoSession.SessionState state = tab.latestState;
         tabManager.replaceSession(tab, state);
         tab.priorityHigh = false;          // the new session starts at the default priority
@@ -1841,6 +1872,10 @@ public class MainActivity extends Activity
             ExtensionManager.get().setHost(this);
             ExtensionManager.get().attachToolbar(extensionActions);
             extensionOwner = this;
+            final Tab current = tabManager.getActiveTab();
+            if (current != null && !current.awaitingOpen && current.session.isOpen()) {
+                ExtensionManager.get().syncActiveSession(current.session);
+            }
         }
     }
 
@@ -1865,6 +1900,9 @@ public class MainActivity extends Activity
         if (t != null) {
             t.session.setActive(true);
             updatePriority(t);   // HIGH: it is the visible tab (see updatePriority)
+            if (!t.awaitingOpen && t.session.isOpen()) {
+                ExtensionManager.get().syncActiveSession(t.session);
+            }
         }
         if (prompts != null) prompts.onResume();
         // [LAN] Back from Settings after being sent there to allow local network access.

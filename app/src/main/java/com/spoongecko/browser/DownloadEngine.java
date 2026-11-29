@@ -81,6 +81,10 @@ final class DownloadEngine {
         void onDownloadsChanged();
     }
 
+    interface DownloadObserver {
+        void onUpdated(DownloadEntry snapshot);
+    }
+
     private static final DownloadNames.MimeLookup LOOKUP = new DownloadNames.MimeLookup() {
         @Override public String mimeForExtension(String ext) {
             return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
@@ -130,6 +134,7 @@ final class DownloadEngine {
     private final Map<Long, ActiveJob> activeJobs = new LinkedHashMap<>();
     private final Queue<ActiveJob> waitingQueue = new ArrayDeque<>();
     private final List<Listener> listeners = new ArrayList<>();
+    private final Map<Long, DownloadObserver> observers = new LinkedHashMap<>();
 
     private long nextId;
     private PowerManager.WakeLock wakeLock;
@@ -182,6 +187,19 @@ final class DownloadEngine {
         }
     }
 
+    private void notifyObserver(DownloadEntry e) {
+        if (e == null) return;
+        final DownloadObserver observer = observers.get(e.id);
+        if (observer != null) {
+            try { observer.onUpdated(e.copy()); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    DownloadEntry getEntry(long id) {
+        final DownloadEntry e = entries.get(id);
+        return e != null ? e.copy() : null;
+    }
+
     List<DownloadEntry> getEntries() {
         final List<DownloadEntry> list = new ArrayList<>(entries.size());
         for (DownloadEntry e : entries.values()) list.add(e.copy());
@@ -222,17 +240,27 @@ final class DownloadEngine {
     }
 
     long enqueue(GeckoRuntime runtime, DownloadRequest request) {
+        return enqueue(runtime, request, null);
+    }
+
+    long enqueue(GeckoRuntime runtime, DownloadRequest request, DownloadObserver observer) {
         final long id = nextId++;
         final long now = System.currentTimeMillis();
-        final String name = DownloadNames.fileName(
-                request.url, request.dispositionHint, request.mimeHint, LOOKUP);
+        final String name = request.suggestedFileName != null
+                ? DownloadNames.sanitize(request.suggestedFileName)
+                : DownloadNames.fileName(
+                        request.url, request.dispositionHint, request.mimeHint, LOOKUP);
         final String mime = DownloadNames.effectiveMime(name, request.mimeHint, LOOKUP);
-        final boolean resumable = request.stream == null && isHttpUrl(request.url);
+        final boolean resumable = request.stream == null
+                && request.body == null
+                && (request.method == null || "GET".equalsIgnoreCase(request.method))
+                && isHttpUrl(request.url);
 
         final DownloadEntry entry = new DownloadEntry(
                 id, request.url, request.referrer, mime, request.dispositionHint,
                 name, request.length, resumable, now);
         entries.put(id, entry);
+        if (observer != null) observers.put(id, observer);
 
         final ActiveJob job = new ActiveJob(entry, request, runtime);
         toast("Downloading " + entry.fileName);
@@ -253,6 +281,7 @@ final class DownloadEngine {
             entry.updatedAt = System.currentTimeMillis();
             leave(job);
             persistNow();
+            notifyObserver(entry);
             notifyListeners();
             return;
         }
@@ -305,6 +334,7 @@ final class DownloadEngine {
             entry.updatedAt = System.currentTimeMillis();
             if (nm != null) nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
             persistNow();
+            notifyObserver(entry);
             notifyListeners();
             toast("Download cancelled");
         }
@@ -333,6 +363,7 @@ final class DownloadEngine {
         }
         store.deletePartFile(id);
         entries.remove(id);
+        observers.remove(id);
         if (nm != null) {
             nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
             nm.cancel(DONE_BASE + (int) (id & ID_MASK));
@@ -391,6 +422,7 @@ final class DownloadEngine {
             pinIfNeeded(job);
             updateWakeLock();
             persistNow();
+            notifyObserver(job.entry);
             notifyListeners();
             start(job);
         } else {
@@ -400,6 +432,7 @@ final class DownloadEngine {
             postProgress(job);
             updateWakeLock();
             persistNow();
+            notifyObserver(job.entry);
             notifyListeners();
         }
     }
@@ -428,6 +461,7 @@ final class DownloadEngine {
             pinIfNeeded(next);
             updateWakeLock();
             persistNow();
+            notifyObserver(next.entry);
             notifyListeners();
             start(next);
         }
@@ -475,6 +509,22 @@ final class DownloadEngine {
             if (job.request.referrer != null && !job.request.referrer.isEmpty()) {
                 b.referrer(job.request.referrer);
             }
+            if (job.request.method != null && !job.request.method.isEmpty()) {
+                b.method(job.request.method);
+            }
+            if (job.request.body != null) {
+                b.body(job.request.body);
+            }
+            if (job.request.headers != null && !job.request.headers.isEmpty()) {
+                for (Map.Entry<String, String> h : job.request.headers.entrySet()) {
+                    if (h.getKey() == null || h.getValue() == null) continue;
+                    if (existingBytes > 0 && ("range".equalsIgnoreCase(h.getKey())
+                            || "if-range".equalsIgnoreCase(h.getKey()))) {
+                        continue;
+                    }
+                    b.addHeader(h.getKey(), h.getValue());
+                }
+            }
             if (existingBytes > 0) {
                 b.addHeader("Range", "bytes=" + existingBytes + "-");
                 if (e.eTag != null && !e.eTag.isEmpty()) {
@@ -502,7 +552,7 @@ final class DownloadEngine {
                             fetch(job);
                             return;
                         }
-                        if (resp.statusCode >= 400) {
+                        if (!job.request.allowHttpErrors && resp.statusCode >= 400) {
                             DownloadCore.closeQuietly(resp.body);
                             fail(job, "The server answered HTTP " + resp.statusCode);
                             return;
@@ -548,8 +598,10 @@ final class DownloadEngine {
                         final String disp = header(resp.headers, "content-disposition");
                         final String etag = header(resp.headers, "etag");
                         if (!append) {
-                            e.fileName = DownloadNames.fileName(
-                                    resp.uri != null ? resp.uri : job.request.url, disp, mimeHint, LOOKUP);
+                            if (job.request.suggestedFileName == null) {
+                                e.fileName = DownloadNames.fileName(
+                                        resp.uri != null ? resp.uri : job.request.url, disp, mimeHint, LOOKUP);
+                            }
                             e.mimeType = DownloadNames.effectiveMime(e.fileName, mimeHint, LOOKUP);
                         }
                         if (etag != null && !etag.trim().isEmpty()) e.eTag = etag.trim();
@@ -560,6 +612,7 @@ final class DownloadEngine {
                         job.lastSpeedBytes = initialDone;
                         try { resp.setReadTimeoutMillis(120_000); } catch (RuntimeException ignored) {}
                         postProgress(job);
+                        notifyObserver(e);
                         notifyListeners();
                         submitStagedPart(job, resp.body, partFile, append, initialDone, e.totalBytes);
                     },
@@ -648,6 +701,7 @@ final class DownloadEngine {
                 e.speedBytesPerSec = 0;
                 e.bytesDone = r.bytes;
                 if (e.totalBytes <= 0) e.totalBytes = r.bytes;
+                notifyObserver(e);
                 notifyListeners();
             }
         });
@@ -702,6 +756,7 @@ final class DownloadEngine {
             job.lastPersistMs = now;
             persistAsync();
         }
+        notifyObserver(e);
         notifyListeners();
     }
 
@@ -721,6 +776,7 @@ final class DownloadEngine {
         e.localPath = localPath;
         e.updatedAt = System.currentTimeMillis();
         persistNow();
+        notifyObserver(e);
         notifyListeners();
 
         if (nm != null) {
@@ -746,6 +802,7 @@ final class DownloadEngine {
         e.errorMessage = null;
         e.updatedAt = System.currentTimeMillis();
         persistNow();
+        notifyObserver(e);
         notifyListeners();
         pumpQueue();
     }
@@ -760,6 +817,7 @@ final class DownloadEngine {
         e.errorMessage = reason;
         e.updatedAt = System.currentTimeMillis();
         persistNow();
+        notifyObserver(e);
         notifyListeners();
 
         if (nm != null) {
@@ -789,6 +847,7 @@ final class DownloadEngine {
         e.errorMessage = null;
         e.updatedAt = System.currentTimeMillis();
         persistNow();
+        notifyObserver(e);
         notifyListeners();
         toast("Download cancelled");
         pumpQueue();

@@ -48,12 +48,18 @@ import org.mozilla.geckoview.WebExtensionController;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Owns everything related to WebExtensions:
@@ -72,9 +78,12 @@ public final class ExtensionManager {
 
     private static final String TAG = "SpoonGecko";
 
-    /** Implemented by MainActivity: how the manager opens tabs for extensions. */
+    /** Implemented by MainActivity: how the manager opens, focuses, and closes tabs for extensions. */
     public interface Host {
-        GeckoSession openExtensionTab(String url);
+        GeckoSession openExtensionTab(String url, boolean active);
+        boolean activateExtensionTab(GeckoSession session);
+        boolean closeExtensionTab(GeckoSession session);
+        void openExternalUri(String uri);
     }
 
     /** Implemented by UI components that want to refresh when extensions change. */
@@ -95,6 +104,10 @@ public final class ExtensionManager {
     private interface PermissionOutcome {
         void onOutcome(boolean allow);
     }
+
+    private static final Set<String> POPUP_BROWSER_SCHEMES = new HashSet<>(Arrays.asList(
+            "http", "https", "about", "data", "blob", "file", "ws", "wss", "javascript",
+            "moz-extension", "extension"));
 
     private static final String PREFS_NAME = "spoongecko_prefs";
     private static final String KEY_AUTO_UPDATE = "ext_autoupdate";
@@ -117,6 +130,12 @@ public final class ExtensionManager {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, WebExtension> installed = new LinkedHashMap<>();
     private final Map<String, WebExtension.Action> toolbarActions = new LinkedHashMap<>();
+    private final Map<String, WebExtension.Action> defaultBrowserActions = new LinkedHashMap<>();
+    private final Map<String, WebExtension.Action> defaultPageActions = new LinkedHashMap<>();
+    private final Map<GeckoSession, Map<String, WebExtension.Action>> sessionBrowserActions = new WeakHashMap<>();
+    private final Map<GeckoSession, Map<String, WebExtension.Action>> sessionPageActions = new WeakHashMap<>();
+    private final Set<GeckoSession> trackedSessions = Collections.newSetFromMap(new WeakHashMap<>());
+    private final AtomicInteger nextExtDownloadId = new AtomicInteger(1);
     private final Map<Activity, List<Dialog>> dialogsByActivity = new HashMap<>();
     private final List<Listener> listeners = new ArrayList<>();
     private final Map<GeckoSession, WebExtension.MessageDelegate> dropDelegates = new WeakHashMap<>();
@@ -131,6 +150,10 @@ public final class ExtensionManager {
     private LinearLayout toolbarContainer;
     private GeckoSession activeSession;
     private int toolbarGeneration = 0;
+
+    private Dialog activePopupDialog;
+    private GeckoSession activePopupSession;
+    private String activePopupExtensionId;
 
     /** [EXTMENU] The list of active extensions opened by the toolbar's extensions button (null when closed). */
     private PopupWindow extensionMenu;
@@ -321,9 +344,37 @@ public final class ExtensionManager {
                     attachDelegates(ext);
                 }
             }
+            pruneRemovedExtensionActions();
+            syncToolbarActionsForActiveSession();
+            if (activeSession != null && activeSession.isOpen()) {
+                try {
+                    c.setTabActive(activeSession, true);
+                } catch (Exception e) {
+                    Log.w(TAG, "setTabActive sync in refresh failed", e);
+                }
+            }
             rebuildToolbar();
             notifyListeners();
         }, error -> Log.w(TAG, "listing extensions failed", error));
+    }
+
+    public void registerTabSession(GeckoSession session) {
+        if (session == null) return;
+        trackedSessions.add(session);
+        for (WebExtension ext : new ArrayList<>(installed.values())) {
+            attachSessionDelegates(session, ext);
+        }
+    }
+
+    public void unregisterTabSession(GeckoSession session) {
+        if (session == null) return;
+        trackedSessions.remove(session);
+        sessionBrowserActions.remove(session);
+        sessionPageActions.remove(session);
+        if (session == activeSession) {
+            syncToolbarActionsForActiveSession();
+            rebuildToolbar();
+        }
     }
 
     private void attachDelegates(WebExtension ext) {
@@ -331,8 +382,25 @@ public final class ExtensionManager {
         try {
             ext.setTabDelegate(tabDelegate);
             ext.setActionDelegate(actionDelegate);
+            ext.setDownloadDelegate(downloadDelegate);
         } catch (Exception e) {
             Log.w(TAG, "attachDelegates failed for " + ext.id, e);
+        }
+        for (GeckoSession session : new ArrayList<>(trackedSessions)) {
+            if (session != null) {
+                attachSessionDelegates(session, ext);
+            }
+        }
+    }
+
+    private void attachSessionDelegates(GeckoSession session, WebExtension ext) {
+        if (session == null || ext == null || DROP_HELPER_ID.equals(ext.id)) return;
+        try {
+            final WebExtension.SessionController sc = session.getWebExtensionController();
+            sc.setTabDelegate(ext, sessionTabDelegate);
+            sc.setActionDelegate(ext, actionDelegate);
+        } catch (Exception e) {
+            Log.w(TAG, "attachSessionDelegates failed for " + ext.id, e);
         }
     }
 
@@ -413,6 +481,7 @@ public final class ExtensionManager {
                 installed.put(updated.id, updated);
                 attachDelegates(updated);
             }
+            syncToolbarActionsForActiveSession();
             rebuildToolbar();
             notifyListeners();
             if (onDone != null) onDone.accept(updated);
@@ -424,11 +493,31 @@ public final class ExtensionManager {
         });
     }
 
+    /** Allows/disallows an extension in Private/Incognito tabs. */
+    public void setAllowedInPrivateBrowsing(WebExtension ext, boolean allowed,
+                                            GeckoResult.Consumer<WebExtension> onDone) {
+        if (controller == null || ext == null) return;
+        controller.setAllowedInPrivateBrowsing(ext, allowed).accept(updated -> {
+            if (updated != null) {
+                installed.put(updated.id, updated);
+                attachDelegates(updated);
+            }
+            syncToolbarActionsForActiveSession();
+            rebuildToolbar();
+            notifyListeners();
+            if (onDone != null) onDone.accept(updated);
+        }, error -> {
+            Log.w(TAG, "setAllowedInPrivateBrowsing failed", error);
+            toast("Could not change private browsing setting");
+            notifyListeners();
+            if (onDone != null) onDone.accept(null);
+        });
+    }
+
     public void uninstall(WebExtension ext, GeckoResult.Consumer<Void> onDone) {
         if (controller == null || ext == null) return;
         controller.uninstall(ext).accept(v -> {
-            installed.remove(ext.id);
-            toolbarActions.remove(ext.id);
+            removeExtensionState(ext.id);
             rebuildToolbar();
             notifyListeners();
             if (onDone != null) onDone.accept(v);
@@ -739,8 +828,7 @@ public final class ExtensionManager {
         @Override public void onEnabled(WebExtension ext) { refresh(); }
         @Override public void onUninstalling(WebExtension ext) {}
         @Override public void onUninstalled(WebExtension ext) {
-            installed.remove(ext.id);
-            toolbarActions.remove(ext.id);
+            if (ext != null) removeExtensionState(ext.id);
             rebuildToolbar();
             notifyListeners();
         }
@@ -799,16 +887,15 @@ public final class ExtensionManager {
             GeckoSession session = null;
             Host h = host;
             if (h != null) {
-                try { session = h.openExtensionTab(details.url); } catch (Exception e) {
+                final String url = details != null ? details.url : null;
+                final boolean active = details == null || details.active == null || details.active;
+                try { session = h.openExtensionTab(url, active); } catch (Exception e) {
                     Log.w(TAG, "openExtensionTab failed", e);
                 }
             }
             // [FIX] GeckoView opens the returned session itself and refuses one that is already
-            // open ("Must use an unopened GeckoSession instance"), so there is no fallback for
-            // when no window can show the tab. The old one opened a session and loaded the URL
-            // in it: GeckoView rejected it, so tabs.create() failed anyway, and the session it
-            // had opened stayed open for good, with no tab showing or closing it. Null is what
-            // GeckoView documents for "the page will not be opened".
+            // open ("Must use an unopened GeckoSession instance"), so null when no window can show
+            // the tab.
             return session != null ? GeckoResult.fromValue(session) : null;
         }
 
@@ -819,36 +906,100 @@ public final class ExtensionManager {
         }
     };
 
+    /** Extensions that update or close existing tabs (browser.tabs.update / tabs.remove). */
+    private final WebExtension.SessionTabDelegate sessionTabDelegate = new WebExtension.SessionTabDelegate() {
+        @Override
+        public GeckoResult<AllowOrDeny> onUpdateTab(WebExtension extension,
+                                                    GeckoSession session,
+                                                    WebExtension.UpdateTabDetails details) {
+            final GeckoResult<AllowOrDeny> result = new GeckoResult<>();
+            runOnMain(() -> {
+                if (session == null || details == null) {
+                    result.complete(AllowOrDeny.DENY);
+                    return;
+                }
+                try {
+                    if (details.url != null && !details.url.isEmpty()) {
+                        session.loadUri(details.url);
+                    }
+                    if (Boolean.TRUE.equals(details.active)) {
+                        final Host h = host;
+                        if (h != null) h.activateExtensionTab(session);
+                    }
+                    result.complete(AllowOrDeny.ALLOW);
+                } catch (Exception e) {
+                    Log.w(TAG, "onUpdateTab failed", e);
+                    result.complete(AllowOrDeny.DENY);
+                }
+            });
+            return result;
+        }
+
+        @Override
+        public GeckoResult<AllowOrDeny> onCloseTab(WebExtension extension, GeckoSession session) {
+            final GeckoResult<AllowOrDeny> result = new GeckoResult<>();
+            runOnMain(() -> {
+                final Host h = host;
+                boolean closed = false;
+                if (h != null && session != null) {
+                    try { closed = h.closeExtensionTab(session); } catch (Exception e) {
+                        Log.w(TAG, "closeExtensionTab failed", e);
+                    }
+                }
+                result.complete(closed ? AllowOrDeny.ALLOW : AllowOrDeny.DENY);
+            });
+            return result;
+        }
+    };
+
     /** Toolbar buttons + popups for browser/page actions. */
     private final WebExtension.ActionDelegate actionDelegate = new WebExtension.ActionDelegate() {
         @Override
         public void onBrowserAction(WebExtension extension, GeckoSession session,
                                     WebExtension.Action action) {
-            if (action == null) return;
+            if (extension == null || action == null) return;
             if (session == null) {
-                toolbarActions.put(extension.id, action);
-            } else if (session == activeSession) {
-                WebExtension.Action merged = action;
-                try {
-                    WebExtension.Action def = toolbarActions.get(extension.id);
-                    if (def != null) merged = action.withDefault(def);
-                } catch (IllegalArgumentException ignored) {}
-                toolbarActions.put(extension.id, merged);
+                defaultBrowserActions.put(extension.id, action);
+            } else {
+                Map<String, WebExtension.Action> perTab = sessionBrowserActions.get(session);
+                if (perTab == null) {
+                    perTab = new LinkedHashMap<>();
+                    sessionBrowserActions.put(session, perTab);
+                }
+                perTab.put(extension.id, action);
             }
+            syncToolbarActionsForActiveSession();
             rebuildToolbar();
         }
 
         @Override
         public void onPageAction(WebExtension extension, GeckoSession session,
                                  WebExtension.Action action) {
-            if (action == null || session != null) return;
-            toolbarActions.put(extension.id, action);
+            if (extension == null || action == null) return;
+            if (session == null) {
+                defaultPageActions.put(extension.id, action);
+            } else {
+                Map<String, WebExtension.Action> perTab = sessionPageActions.get(session);
+                if (perTab == null) {
+                    perTab = new LinkedHashMap<>();
+                    sessionPageActions.put(session, perTab);
+                }
+                perTab.put(extension.id, action);
+            }
+            syncToolbarActionsForActiveSession();
             rebuildToolbar();
         }
 
         @Override
         public GeckoResult<GeckoSession> onTogglePopup(WebExtension extension,
                                                        WebExtension.Action action) {
+            if (extension != null
+                    && activePopupDialog != null
+                    && activePopupDialog.isShowing()
+                    && extension.id.equals(activePopupExtensionId)) {
+                dismissActiveActionPopup();
+                return null;
+            }
             return openActionPopup(extension, action);
         }
 
@@ -858,6 +1009,171 @@ public final class ExtensionManager {
             return openActionPopup(extension, action);
         }
     };
+
+    /** Extension-initiated downloads (browser.downloads.download). */
+    private final WebExtension.DownloadDelegate downloadDelegate = new WebExtension.DownloadDelegate() {
+        @Override
+        public GeckoResult<WebExtension.DownloadInitData> onDownload(
+                WebExtension extension, WebExtension.DownloadRequest request) {
+            final GeckoResult<WebExtension.DownloadInitData> result = new GeckoResult<>();
+            runOnMain(() -> {
+                final WebExtensionController c = controller;
+                final Context ctx = appContext;
+                if (c == null || ctx == null || request == null || request.request == null
+                        || request.request.uri == null || request.request.uri.trim().isEmpty()) {
+                    result.completeExceptionally(new IllegalArgumentException("Invalid download request"));
+                    return;
+                }
+                try {
+                    final int gvId = nextExtDownloadId.getAndIncrement();
+                    final WebExtension.Download gvDownload = c.createDownload(gvId);
+                    final DownloadEngine engine = DownloadEngine.get(ctx);
+                    final DownloadRequest dlReq = DownloadRequest.forWebExtension(request);
+                    final boolean[] ready = {false};
+                    final DownloadEngine.DownloadObserver observer = snapshot -> {
+                        if (ready[0] && snapshot != null) {
+                            gvDownload.update(toExtensionDownloadInfo(snapshot));
+                        }
+                    };
+                    final long engineId = engine.enqueue(runtime, dlReq, observer);
+                    final DownloadEntry initial = engine.getEntry(engineId);
+                    final WebExtension.Download.Info initInfo = toExtensionDownloadInfo(initial);
+                    result.complete(new WebExtension.DownloadInitData(gvDownload, initInfo));
+                    ready[0] = true;
+                } catch (Exception e) {
+                    Log.w(TAG, "extension download failed", e);
+                    result.completeExceptionally(e);
+                }
+            });
+            return result;
+        }
+    };
+
+    private static WebExtension.Download.Info toExtensionDownloadInfo(final DownloadEntry e) {
+        return new WebExtension.Download.Info() {
+            @Override public long bytesReceived() { return e != null ? e.bytesDone : 0L; }
+            @Override public boolean canResume() { return e != null && e.canResume(); }
+            @Override public Long endTime() {
+                if (e == null) return null;
+                return (e.status == DownloadEntry.Status.COMPLETED
+                        || e.status == DownloadEntry.Status.FAILED
+                        || e.status == DownloadEntry.Status.CANCELLED)
+                        ? e.updatedAt : null;
+            }
+            @Override public Integer error() {
+                if (e == null) return null;
+                if (e.status == DownloadEntry.Status.CANCELLED) {
+                    return WebExtension.Download.INTERRUPT_REASON_USER_CANCELED;
+                }
+                if (e.status == DownloadEntry.Status.FAILED) {
+                    return WebExtension.Download.INTERRUPT_REASON_NETWORK_FAILED;
+                }
+                return null;
+            }
+            @Override public boolean fileExists() {
+                return e != null && e.status == DownloadEntry.Status.COMPLETED;
+            }
+            @Override public String filename() {
+                if (e == null) return "";
+                if (e.localPath != null && !e.localPath.isEmpty()) return e.localPath;
+                return e.fileName != null ? e.fileName : "";
+            }
+            @Override public long fileSize() {
+                return (e != null && e.status == DownloadEntry.Status.COMPLETED) ? e.bytesDone : -1L;
+            }
+            @Override public String mime() {
+                return e != null && e.mimeType != null ? e.mimeType : "";
+            }
+            @Override public boolean paused() {
+                return e != null && e.status == DownloadEntry.Status.PAUSED;
+            }
+            @Override public String referrer() {
+                return e != null && e.referrer != null ? e.referrer : "";
+            }
+            @Override public long startTime() {
+                return e != null ? e.createdAt : System.currentTimeMillis();
+            }
+            @Override public int state() {
+                if (e == null) return WebExtension.Download.STATE_INTERRUPTED;
+                switch (e.status) {
+                    case COMPLETED:
+                        return WebExtension.Download.STATE_COMPLETE;
+                    case FAILED:
+                    case CANCELLED:
+                        return WebExtension.Download.STATE_INTERRUPTED;
+                    default:
+                        return WebExtension.Download.STATE_IN_PROGRESS;
+                }
+            }
+            @Override public long totalBytes() {
+                return e != null ? e.totalBytes : -1L;
+            }
+        };
+    }
+
+    private void removeExtensionState(String id) {
+        if (id == null) return;
+        installed.remove(id);
+        toolbarActions.remove(id);
+        defaultBrowserActions.remove(id);
+        defaultPageActions.remove(id);
+        for (Map<String, WebExtension.Action> map : sessionBrowserActions.values()) {
+            if (map != null) map.remove(id);
+        }
+        for (Map<String, WebExtension.Action> map : sessionPageActions.values()) {
+            if (map != null) map.remove(id);
+        }
+        if (id.equals(activePopupExtensionId)) {
+            dismissActiveActionPopup();
+        }
+    }
+
+    private void pruneRemovedExtensionActions() {
+        defaultBrowserActions.keySet().retainAll(installed.keySet());
+        defaultPageActions.keySet().retainAll(installed.keySet());
+        for (Map<String, WebExtension.Action> map : sessionBrowserActions.values()) {
+            if (map != null) map.keySet().retainAll(installed.keySet());
+        }
+        for (Map<String, WebExtension.Action> map : sessionPageActions.values()) {
+            if (map != null) map.keySet().retainAll(installed.keySet());
+        }
+    }
+
+    private static WebExtension.Action resolveAction(WebExtension.Action perTab, WebExtension.Action def) {
+        if (perTab != null && def != null) {
+            try {
+                return perTab.withDefault(def);
+            } catch (IllegalArgumentException ignored) {
+                return perTab;
+            }
+        }
+        return perTab != null ? perTab : def;
+    }
+
+    private void syncToolbarActionsForActiveSession() {
+        toolbarActions.clear();
+        final Map<String, WebExtension.Action> tabBA =
+                activeSession != null ? sessionBrowserActions.get(activeSession) : null;
+        final Map<String, WebExtension.Action> tabPA =
+                activeSession != null ? sessionPageActions.get(activeSession) : null;
+        for (WebExtension ext : installed.values()) {
+            if (ext == null) continue;
+            if (ext.metaData != null && !ext.metaData.enabled) continue;
+            final WebExtension.Action effBA = resolveAction(
+                    tabBA != null ? tabBA.get(ext.id) : null,
+                    defaultBrowserActions.get(ext.id));
+            if (effBA != null) {
+                toolbarActions.put(ext.id, effBA);
+                continue;
+            }
+            final WebExtension.Action effPA = resolveAction(
+                    tabPA != null ? tabPA.get(ext.id) : null,
+                    defaultPageActions.get(ext.id));
+            if (effPA != null && !Boolean.FALSE.equals(effPA.enabled)) {
+                toolbarActions.put(ext.id, effPA);
+            }
+        }
+    }
 
     // ------------------------------------------------------------------
     // Toolbar
@@ -1105,6 +1421,25 @@ public final class ExtensionManager {
         lp.setMarginStart(dp(c, 12));
         row.addView(label, lp);
 
+        if (action.badgeText != null && !action.badgeText.isEmpty()) {
+            final TextView badge = new TextView(c);
+            badge.setText(action.badgeText);
+            badge.setTextSize(11);
+            badge.setSingleLine(true);
+            badge.setPadding(dp(c, 6), dp(c, 2), dp(c, 6), dp(c, 2));
+            badge.setTextColor(action.badgeTextColor != null ? action.badgeTextColor : 0xFFFFFFFF);
+            final android.graphics.drawable.GradientDrawable bg =
+                    new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(c, 8));
+            bg.setColor(action.badgeBackgroundColor != null
+                    ? action.badgeBackgroundColor : 0xFF4A90E2);
+            badge.setBackground(bg);
+            final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMarginStart(dp(c, 8));
+            row.addView(badge, blp);
+        }
+
         row.setOnClickListener(v -> {
             dismissExtensionMenu();
             try {
@@ -1133,6 +1468,16 @@ public final class ExtensionManager {
         }
     }
 
+    private void dismissActiveActionPopup() {
+        final Dialog d = activePopupDialog;
+        activePopupDialog = null;
+        activePopupSession = null;
+        activePopupExtensionId = null;
+        if (d != null) {
+            try { if (d.isShowing()) d.dismiss(); } catch (Exception ignored) {}
+        }
+    }
+
     /**
      * Popup display follows GeckoView's contract: the embedder supplies an
      * already-open GeckoSession; GeckoView then calls loadUri(popupUri) on it.
@@ -1141,20 +1486,23 @@ public final class ExtensionManager {
                                                       WebExtension.Action action) {
         final Activity activity = currentActivity;
         if (!isUiAvailable(activity) || runtime == null) return null;
+        dismissActiveActionPopup();
         try {
             final GeckoSession popupSession = new GeckoSession();
-            if (activity instanceof MainActivity) {
-                final BrowserPrompts prompts = ((MainActivity) activity).getPrompts();
-                if (prompts != null) popupSession.setPromptDelegate(prompts);
-            }
             final Dialog dialog = new Dialog(activity);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            attachPopupDelegates(activity, popupSession, dialog);
+
             GeckoView surface = new GeckoView(activity);
             surface.setBackgroundColor(Color.TRANSPARENT);
             dialog.setContentView(surface);
             if (dialog.getWindow() != null) {
                 dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             }
+
+            activePopupDialog = dialog;
+            activePopupSession = popupSession;
+            activePopupExtensionId = extension != null ? extension.id : null;
 
             surface.setSession(popupSession);
             popupSession.open(runtime);
@@ -1166,11 +1514,142 @@ public final class ExtensionManager {
             // [P3] One tracker owns the dismiss event: it closes the popup
             // session AND removes the dialog from dialogsByActivity.
             trackDialog(activity, dialog, () -> {
+                if (activePopupDialog == dialog) {
+                    activePopupDialog = null;
+                    activePopupSession = null;
+                    activePopupExtensionId = null;
+                }
                 try { popupSession.close(); } catch (Exception ignored) {}
             });
             return GeckoResult.fromValue(popupSession);
         } catch (Exception e) {
             Log.w(TAG, "could not open extension popup", e);
+            dismissActiveActionPopup();
+            return null;
+        }
+    }
+
+    private void attachPopupDelegates(final Activity activity,
+                                      final GeckoSession popupSession,
+                                      final Dialog dialog) {
+        if (activity instanceof MainActivity) {
+            final MainActivity mainAct = (MainActivity) activity;
+            final BrowserPrompts prompts = mainAct.getPrompts();
+            if (prompts != null) popupSession.setPromptDelegate(prompts);
+            popupSession.setSelectionActionDelegate(
+                    new SearchSelectionDelegate(activity,
+                            text -> openInBrowserTab(BrowserSettings.searchUrlForQuery(activity, text))));
+            popupSession.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
+                @Override
+                public void onAndroidPermissionsRequest(
+                        GeckoSession session, String[] permissions, Callback callback) {
+                    mainAct.requestAndroidPermissions(permissions, callback);
+                }
+
+                @Override
+                public GeckoResult<Integer> onContentPermissionRequest(
+                        GeckoSession session, ContentPermission perm) {
+                    if (perm == null) {
+                        return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
+                    }
+                    final GeckoResult<Integer> res = new GeckoResult<>();
+                    main.post(() -> mainAct.showContentPermissionDialog(perm.uri, perm.permission, res));
+                    return res;
+                }
+
+                @Override
+                public void onMediaPermissionRequest(
+                        GeckoSession session, String uri, MediaSource[] video,
+                        MediaSource[] audio, MediaCallback callback) {
+                    main.post(() -> mainAct.showMediaPermissionDialog(uri, video, audio, callback));
+                }
+            });
+        }
+
+        popupSession.setContentDelegate(new GeckoSession.ContentDelegate() {
+            @Override
+            public void onCloseRequest(GeckoSession session) {
+                main.post(() -> {
+                    try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
+                });
+            }
+
+            @Override
+            public void onExternalResponse(GeckoSession session, org.mozilla.geckoview.WebResponse response) {
+                if (response == null) return;
+                main.post(() -> {
+                    final Context ctx = appContext != null ? appContext : activity.getApplicationContext();
+                    if (ctx != null) {
+                        try {
+                            DownloadEngine.get(ctx).enqueue(runtime,
+                                    DownloadEngine.requestFromResponse(response, null));
+                        } catch (Exception e) {
+                            Log.w(TAG, "popup external download failed", e);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onCrash(GeckoSession session) {
+                main.post(() -> {
+                    try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
+                });
+            }
+
+            @Override
+            public void onKill(GeckoSession session) {
+                main.post(() -> {
+                    try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
+                });
+            }
+        });
+
+        popupSession.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Override
+            public GeckoResult<AllowOrDeny> onLoadRequest(
+                    GeckoSession session, LoadRequest request) {
+                final String uri = request != null ? request.uri : null;
+                final String scheme = uriScheme(uri);
+                if (scheme == null || POPUP_BROWSER_SCHEMES.contains(scheme)) {
+                    return null;
+                }
+                main.post(() -> {
+                    final Host h = host;
+                    if (h != null) h.openExternalUri(uri);
+                });
+                return GeckoResult.deny();
+            }
+
+            @Override
+            public GeckoResult<GeckoSession> onNewSession(GeckoSession source, String finalUri) {
+                final GeckoResult<GeckoSession> result = new GeckoResult<>();
+                main.post(() -> {
+                    final Host h = host;
+                    GeckoSession tabSession = null;
+                    if (h != null) {
+                        try { tabSession = h.openExtensionTab(null, true); } catch (Exception e) {
+                            Log.w(TAG, "popup onNewSession failed", e);
+                        }
+                    }
+                    if (tabSession != null) {
+                        result.complete(tabSession);
+                        try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
+                    } else {
+                        result.completeExceptionally(new IllegalStateException("No host window"));
+                    }
+                });
+                return result;
+            }
+        });
+    }
+
+    private static String uriScheme(String uri) {
+        if (uri == null) return null;
+        try {
+            final String scheme = Uri.parse(uri).getScheme();
+            return scheme == null ? null : scheme.toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
             return null;
         }
     }
@@ -1189,8 +1668,19 @@ public final class ExtensionManager {
 
     /** Notifies extensions about the active tab (tabs.onActivated). */
     public void setActiveSession(GeckoSession session) {
-        GeckoSession old = activeSession;
+        updateActiveSession(session, false);
+    }
+
+    /** Re-asserts active tab state with GeckoView even if {@code session} matches the cached reference. */
+    public void syncActiveSession(GeckoSession session) {
+        updateActiveSession(session, true);
+    }
+
+    private void updateActiveSession(GeckoSession session, boolean force) {
+        final GeckoSession old = activeSession;
         activeSession = session;
+        syncToolbarActionsForActiveSession();
+        rebuildToolbar();
         if (controller == null) return;
         // [KILL] Two separate guards: the previous session may already be closed (a tab that was
         // closed, or whose page process died), and that must not stop the new one being activated.
@@ -1201,7 +1691,7 @@ public final class ExtensionManager {
                 Log.w(TAG, "setTabActive(false) failed", e);
             }
         }
-        if (session != null) {
+        if (session != null && (force || old != session) && session.isOpen()) {
             try {
                 controller.setTabActive(session, true);
             } catch (Exception e) {
@@ -1259,7 +1749,7 @@ public final class ExtensionManager {
         if (url == null || url.isEmpty()) return;
         Host h = host;
         if (h != null) {
-            h.openExtensionTab(url);
+            h.openExtensionTab(url, true);
         } else if (appContext != null && isHttpUrl(url)) {
             try {
                 appContext.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -1269,6 +1759,11 @@ public final class ExtensionManager {
                 Log.w(TAG, "open url failed", e);
             }
         }
+    }
+
+    private void runOnMain(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+        else main.post(r);
     }
 
     // ------------------------------------------------------------------

@@ -44,12 +44,26 @@ public class TabManager {
      * decided here, before the session exists: GeckoView cannot make an existing session private.
      */
     public Tab createTab(boolean privateMode) {
+        return createTab(privateMode, true);
+    }
+
+    public Tab createTab(boolean privateMode, boolean activate) {
         GeckoSession session = newSession(privateMode);
         Tab tab = new Tab(session);
         tab.isPrivate = privateMode;
         tabs.add(tab);
-        activeIndex = tabs.size() - 1;
+        if (activate || activeIndex < 0) {
+            activeIndex = tabs.size() - 1;
+        }
         return tab;
+    }
+
+    public Tab findTabBySession(GeckoSession session) {
+        if (session == null) return null;
+        for (Tab t : tabs) {
+            if (t.session == session) return t;
+        }
+        return null;
     }
 
     /** [INCOGNITO] The one place a GeckoSession is made, so private and normal ones can't be mixed up. */

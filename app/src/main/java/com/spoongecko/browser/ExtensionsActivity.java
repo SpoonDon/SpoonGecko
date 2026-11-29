@@ -273,8 +273,11 @@ public class ExtensionsActivity extends Activity {
         }
 
         if (ext.metaData != null) {
-            String[] perms = ExtensionManager.concat(
+            String[] required = ExtensionManager.concat(
                     ext.metaData.requiredPermissions, ext.metaData.requiredOrigins, null);
+            String[] grantedOpt = ExtensionManager.concat(
+                    ext.metaData.grantedOptionalPermissions, ext.metaData.grantedOptionalOrigins, null);
+            String[] perms = ExtensionManager.concat(required, grantedOpt, null);
             TextView permHeader = text(
                     perms.length == 0 ? "Permissions: none" : "Permissions:",
                     0xB3FFFFFF, 12, true);
@@ -292,6 +295,40 @@ public class ExtensionsActivity extends Activity {
                 enabled ? 0xB3FFFFFF : 0xFFFF8888, 12, true);
         state.setPadding(0, dp(10), 0, 0);
         content.addView(state);
+
+        if (ext.metaData != null && !"not_allowed".equalsIgnoreCase(ext.metaData.incognito)) {
+            LinearLayout pbRow = new LinearLayout(this);
+            pbRow.setOrientation(LinearLayout.HORIZONTAL);
+            pbRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(10);
+            pbRow.setLayoutParams(rlp);
+
+            TextView pbLabel = text("Allow in private browsing", 0xFFFFFFFF, 13, false);
+            pbRow.addView(pbLabel, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            final Switch pbSwitch = new Switch(this);
+            pbSwitch.setChecked(ext.metaData.allowedInPrivateBrowsing);
+            final android.widget.CompoundButton.OnCheckedChangeListener[] pbListener = new android.widget.CompoundButton.OnCheckedChangeListener[1];
+            pbListener[0] = (btn, isChecked) -> {
+                pbSwitch.setEnabled(false);
+                em.setAllowedInPrivateBrowsing(ext, isChecked, updated -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        pbSwitch.setEnabled(true);
+                        if (updated == null) {
+                            pbSwitch.setOnCheckedChangeListener(null);
+                            pbSwitch.setChecked(!isChecked);
+                            pbSwitch.setOnCheckedChangeListener(pbListener[0]);
+                        }
+                    }
+                });
+            };
+            pbSwitch.setOnCheckedChangeListener(pbListener[0]);
+            pbRow.addView(pbSwitch);
+            content.addView(pbRow);
+        }
 
         TextView update = button("Check for update", false);
         content.addView(update);
