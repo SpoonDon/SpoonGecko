@@ -640,12 +640,26 @@ public class SettingsActivity extends Activity {
             if (delSiteData) {
                 clearFlags |= StorageController.ClearFlags.COOKIES
                         | StorageController.ClearFlags.SITE_DATA
-                        | StorageController.ClearFlags.SITE_SETTINGS;
+                        | StorageController.ClearFlags.SITE_SETTINGS
+                        | StorageController.ClearFlags.AUTH_SESSIONS;
             }
             if (clearFlags != 0L) {
                 try {
                     final GeckoRuntime rt = ExtensionManager.ensureRuntime(this);
-                    rt.getStorageController().clearData(clearFlags);
+                    rt.getStorageController().clearData(clearFlags).accept(
+                            v2 -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                refreshValues();
+                                Toast.makeText(this, "Selected browsing data cleared",
+                                        Toast.LENGTH_SHORT).show();
+                            },
+                            err -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                refreshValues();
+                                Toast.makeText(this, "Could not clear all site data",
+                                        Toast.LENGTH_SHORT).show();
+                            });
+                    return;
                 } catch (RuntimeException ignored) {}
             }
             refreshValues();

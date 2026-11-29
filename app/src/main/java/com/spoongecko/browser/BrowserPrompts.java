@@ -356,7 +356,27 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onPopupPrompt(
             GeckoSession session, final PopupPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        result.complete(prompt.confirm(AllowOrDeny.DENY));
+        if (cannotShowDialogs()) {
+            result.complete(prompt.confirm(AllowOrDeny.DENY));
+            return result;
+        }
+        final Once once = new Once();
+        final String msg = (prompt.targetUri != null && !prompt.targetUri.isEmpty())
+                ? "This site wants to open a pop-up window:\n" + prompt.targetUri
+                : "This site wants to open a pop-up window.";
+        track(new AlertDialog.Builder(activity)
+                .setTitle("Allow pop-up?")
+                .setMessage(msg)
+                .setPositiveButton("Allow", (d, w) -> {
+                    if (once.fire()) result.complete(prompt.confirm(AllowOrDeny.ALLOW));
+                })
+                .setNegativeButton("Block", (d, w) -> {
+                    if (once.fire()) result.complete(prompt.confirm(AllowOrDeny.DENY));
+                })
+                .setOnCancelListener(d -> {
+                    if (once.fire()) result.complete(prompt.confirm(AllowOrDeny.DENY));
+                })
+                .show());
         return result;
     }
 

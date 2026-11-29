@@ -169,8 +169,9 @@ public final class BrowserDelegates {
             @Override
             public void onCloseRequest(GeckoSession sess) {
                 activity.runOnUiThread(() -> {
+                    if (sess != tab.session) return;
                     int idx = host.getTabManager().getTabs().indexOf(tab);
-                    if (idx >= 0) host.getTabManager().closeTab(idx);
+                    if (idx >= 0) host.getTabManager().closeTab(idx, 350L);
                 });
             }
 

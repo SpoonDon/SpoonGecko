@@ -925,6 +925,7 @@ public class MainActivity extends Activity
     private void leaveWithNoTabs() {
         if (destroying) return;
         leavingWithNoTabs = true;      // onTabsChanged() must not open a replacement tab
+        if (geckoView != null) geckoView.releaseSession();
         tabManager.closeAll();
         persistAllTabsNow();
         finishAndRemoveTask();
@@ -962,6 +963,7 @@ public class MainActivity extends Activity
         if (pullRefresh != null) pullRefresh.cancelPendingPull();
         openSessionIfNeeded(tab);
         geckoView.setSession(tab.session);
+        tab.session.setActive(resumed);
         CompositorController cc = tab.session.getCompositorController();
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
         suggestions.hide();
@@ -1990,6 +1992,7 @@ public class MainActivity extends Activity
         if (lastWindow) MediaPlaybackController.get().shutdown();
         // Fix for the exit crash (C3): GeckoView.setSession() is @NonNull and
         // throws on null — the view is being torn down, nothing to detach.
+        if (geckoView != null) geckoView.releaseSession();
         if (tabManager != null) {
             tabManager.setListener(null);   // fix for the destroy-revive loop (C4)
             tabManager.closeAll();

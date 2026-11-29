@@ -1,8 +1,12 @@
 package com.spoongecko.browser;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -15,6 +19,8 @@ public class TabManager {
     }
 
     private final List<Tab> tabs = new ArrayList<>();
+    private final List<GeckoSession> pendingCloseSessions = new ArrayList<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int activeIndex = -1;
     private Listener listener;
 
@@ -55,11 +61,11 @@ public class TabManager {
     public Tab createTabWithState(GeckoSession.SessionState state) {
         GeckoSession session = new GeckoSession();
         if (state != null) {
-            try { 
+            try {
                 // CRITICAL: restoreState MUST be called BEFORE open()
-                session.restoreState(state); 
-            } catch (Exception e) { 
-                Log.w(TAG, "restoreState failed", e); 
+                session.restoreState(state);
+            } catch (Exception e) {
+                Log.w(TAG, "restoreState failed", e);
             }
         }
         Tab tab = new Tab(session);
@@ -89,7 +95,7 @@ public class TabManager {
             }
         }
         tab.session = fresh;
-        try { old.close(); } catch (Exception e) { Log.w(TAG, "close", e); }
+        closeSessionQuietly(old);
         return fresh;
     }
 
@@ -100,26 +106,78 @@ public class TabManager {
     }
 
     public void closeTab(int index) {
+        closeTab(index, 0L);
+    }
+
+    /**
+     * Closes a tab, detaching the UI onto the replacement/opener tab BEFORE closing the old
+     * GeckoSession so GeckoView's SessionStore never observes a closed active window.
+     * When {@code sessionCloseDelayMs > 0} (e.g. a page-initiated {@code window.close()}),
+     * closing the underlying GeckoSession is deferred briefly so any in-flight logout XHR,
+     * beacon, or {@code window.opener} hand-off completes cleanly.
+     */
+    public void closeTab(int index, long sessionCloseDelayMs) {
         if (index < 0 || index >= tabs.size()) return;
-        Tab t = tabs.remove(index);
+        final boolean closingActive = (index == activeIndex);
+        final Tab t = tabs.remove(index);
         t.thumbnail = null;
-        try { t.session.close(); } catch (Exception e) { Log.w(TAG, "close", e); }
-        if (tabs.isEmpty()) activeIndex = -1;
-        else if (activeIndex >= tabs.size()) activeIndex = tabs.size() - 1;
-        else if (index < activeIndex) activeIndex--;
+
+        if (tabs.isEmpty()) {
+            activeIndex = -1;
+        } else if (closingActive && t.opener != null) {
+            final int openerIdx = tabs.indexOf(t.opener);
+            if (openerIdx >= 0) {
+                activeIndex = openerIdx;
+            } else if (activeIndex >= tabs.size()) {
+                activeIndex = tabs.size() - 1;
+            }
+        } else if (activeIndex >= tabs.size()) {
+            activeIndex = tabs.size() - 1;
+        } else if (index < activeIndex) {
+            activeIndex--;
+        }
+
+        // Switch GeckoView / UI onto the next tab BEFORE closing t.session.
         notifyChanged();
         notifyActive();
+
+        final GeckoSession session = t.session;
+        if (session == null) return;
+        if (sessionCloseDelayMs > 0L) {
+            pendingCloseSessions.add(session);
+            mainHandler.postDelayed(() -> {
+                if (pendingCloseSessions.remove(session)) {
+                    closeSessionQuietly(session);
+                }
+            }, sessionCloseDelayMs);
+        } else {
+            closeSessionQuietly(session);
+        }
     }
 
     public void closeAll() {
+        mainHandler.removeCallbacksAndMessages(null);
+        for (GeckoSession s : new ArrayList<>(pendingCloseSessions)) {
+            closeSessionQuietly(s);
+        }
+        pendingCloseSessions.clear();
         for (Tab t : tabs) {
             t.thumbnail = null;
-            try { t.session.close(); } catch (Exception ignored) {}
+            closeSessionQuietly(t.session);
         }
         tabs.clear();
         activeIndex = -1;
         notifyChanged();
         notifyActive();
+    }
+
+    private static void closeSessionQuietly(GeckoSession session) {
+        if (session == null) return;
+        try {
+            if (session.isOpen()) session.close();
+        } catch (Exception e) {
+            Log.w(TAG, "close", e);
+        }
     }
 
     public void notifyTabsChanged() { notifyChanged(); }
