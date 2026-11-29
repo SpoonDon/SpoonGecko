@@ -54,8 +54,10 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -95,6 +97,7 @@ final class FilePicker {
 
     enum PickerMode {
         OPEN_DOCUMENT("ACTION_OPEN_DOCUMENT"),
+        OPEN_DOCUMENT_TREE("ACTION_OPEN_DOCUMENT_TREE"),
         PICK_IMAGES("ACTION_PICK_IMAGES"),
         GALLERY_PICK("ACTION_PICK"),
         GET_CONTENT("ACTION_GET_CONTENT"),
@@ -160,13 +163,14 @@ final class FilePicker {
         final boolean multiple;
         final PickerMode pickerMode;
         final int intentFlags;
+        final Uri folderUri;
         final List<Uri> localUris;
         final int failed;
         final AttachmentDiagnostic diagnostic;
 
         PendingDelivery(FilePrompt prompt, GeckoResult<PromptResponse> result,
                         String[] types, boolean multiple, PickerMode pickerMode,
-                        int intentFlags, List<Uri> localUris, int failed,
+                        int intentFlags, Uri folderUri, List<Uri> localUris, int failed,
                         AttachmentDiagnostic diagnostic) {
             this.prompt = prompt;
             this.result = result;
@@ -174,6 +178,7 @@ final class FilePicker {
             this.multiple = multiple;
             this.pickerMode = pickerMode;
             this.intentFlags = intentFlags;
+            this.folderUri = folderUri;
             this.localUris = localUris;
             this.failed = failed;
             this.diagnostic = diagnostic;
@@ -318,9 +323,15 @@ final class FilePicker {
         final PendingDelivery delivery = pendingDelivery;
         if (delivery != null) {
             pendingDelivery = null;
-            deliver(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
-                    delivery.pickerMode, delivery.intentFlags, delivery.localUris,
-                    delivery.failed, delivery.diagnostic);
+            if (delivery.folderUri != null) {
+                deliverFolder(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
+                        delivery.pickerMode, delivery.intentFlags, delivery.folderUri,
+                        delivery.localUris, delivery.failed, delivery.diagnostic);
+            } else {
+                deliver(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
+                        delivery.pickerMode, delivery.intentFlags, delivery.localUris,
+                        delivery.failed, delivery.diagnostic);
+            }
         }
     }
 
@@ -387,17 +398,19 @@ final class FilePicker {
             completeDismissed(prompt, result);
             return result;
         }
-        if (prompt.type == FilePrompt.Type.FOLDER) {
-            toast("Uploading a whole folder isn't supported");
-            completeDismissed(prompt, result);
-            return result;
-        }
-
         dismissPending();
         final long nowMs = SystemClock.elapsedRealtime();
         if (nowMs - lastCleanupMs >= CLEANUP_INTERVAL_MS) {
             lastCleanupMs = nowMs;
             worker.execute(this::deleteOldUploads);
+        }
+
+        if (prompt.type == FilePrompt.Type.FOLDER) {
+            if (!launchFolderPicker(prompt, result)) {
+                toast("No folder picker available on this device");
+                completeDismissed(prompt, result);
+            }
+            return result;
         }
 
         final boolean multiple = prompt.type == FilePrompt.Type.MULTIPLE;
@@ -535,6 +548,17 @@ final class FilePicker {
         return true;
     }
 
+    private boolean launchFolderPicker(FilePrompt prompt, GeckoResult<PromptResponse> result) {
+        final int slot = nextSlot();
+        final Intent intent = buildOpenDocumentTreeIntent();
+        if (!launch(intent, slot)) {
+            return false;
+        }
+        setPendingPicker(prompt, result, null, false, PickerMode.OPEN_DOCUMENT_TREE, slot,
+                null, null, null, null);
+        return true;
+    }
+
     private boolean launchPickerMode(FilePrompt prompt, GeckoResult<PromptResponse> result,
                                      String[] types, boolean multiple, PickerMode mode) {
         final int slot = nextSlot();
@@ -542,6 +566,9 @@ final class FilePicker {
         switch (mode) {
             case OPEN_DOCUMENT:
                 intent = buildOpenDocumentIntent(types, multiple, defaultInitialDocumentUri(types));
+                break;
+            case OPEN_DOCUMENT_TREE:
+                intent = buildOpenDocumentTreeIntent();
                 break;
             case PICK_IMAGES:
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
@@ -609,6 +636,13 @@ final class FilePicker {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialUri != null) {
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri);
         }
+        return intent;
+    }
+
+    private static Intent buildOpenDocumentTreeIntent() {
+        final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         return intent;
     }
 
@@ -821,6 +855,16 @@ final class FilePicker {
             }));
         }
 
+        if (multiple && canResolve(buildOpenDocumentTreeIntent())) {
+            options.add(new SourceOption("Browse folder (all files inside)", () -> {
+                handedOff[0] = true;
+                if (!launchFolderPicker(prompt, result)) {
+                    toast("Folder picker unavailable");
+                    launchPrimaryDocumentPicker(prompt, result, types, multiple);
+                }
+            }));
+        }
+
         if (UploadFiles.allowsImage(types)
                 && canResolve(new Intent(MediaStore.ACTION_IMAGE_CAPTURE))) {
             options.add(new SourceOption("Take photo", () -> {
@@ -998,6 +1042,7 @@ final class FilePicker {
         final ContentResolver activityCr = activity.getContentResolver();
         final ContentResolver appCr = appContext.getContentResolver();
         final List<OpenedSource> openedSources = new ArrayList<>(picked.size());
+        final List<Uri> folderUris = new ArrayList<>();
         boolean big = false;
 
         // Acquire source streams synchronously inside onActivityResult while transient Intent URI
@@ -1017,6 +1062,19 @@ final class FilePicker {
                 if (vidFile.length() >= BIG_FILE_BYTES) big = true;
                 openedSources.add(new OpenedSource(
                         u, Uri.fromFile(vidFile), null, null, null, null, null, null));
+                continue;
+            }
+
+            if (pickerMode == PickerMode.OPEN_DOCUMENT_TREE
+                    || isDirectoryUri(appContext, activityCr, appCr, u)) {
+                if (takePersistable && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())) {
+                    try {
+                        activityCr.takePersistableUriPermission(
+                                u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                folderUris.add(u);
                 continue;
             }
 
@@ -1061,6 +1119,78 @@ final class FilePicker {
                         streamErr.stage, streamErr.summary, streamErr.cause));
             }
         }
+
+        if (!folderUris.isEmpty()) {
+            toast("Preparing folder\u2026");
+            worker.execute(() -> {
+                File primaryStagedDir = null;
+                final List<Uri> stagedFileUris = new ArrayList<>();
+                int failed = 0;
+                AttachmentDiagnostic lastDiag = null;
+
+                for (Uri dirUri : folderUris) {
+                    final StagedFolder staged = stageFolderFromUri(
+                            appContext, activityCr, appCr, dirUri,
+                            pickerMode, intentFlags, MAX_FOLDER_BYTES);
+                    if (primaryStagedDir == null && staged.rootDir != null) {
+                        primaryStagedDir = staged.rootDir;
+                    }
+                    stagedFileUris.addAll(staged.fileUris);
+                    failed += staged.failed;
+                    if (staged.diagnostic != null) {
+                        lastDiag = staged.diagnostic;
+                    }
+                }
+
+                for (OpenedSource src : openedSources) {
+                    final StreamError err = new StreamError();
+                    Uri copy = null;
+                    if (src.readyLocalUri != null) {
+                        copy = src.readyLocalUri;
+                    } else if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())) {
+                        copy = copyLocalFileToCache(appContext, activityCr, appCr, src.source, err);
+                    } else if (src.stream != null) {
+                        copy = writeStreamToCache(appContext, src.stream, src.name, src.mime, err);
+                    }
+                    if (copy != null) {
+                        stagedFileUris.add(copy);
+                    } else {
+                        failed++;
+                        lastDiag = new AttachmentDiagnostic(
+                                src.openStage != null ? src.openStage : err.stage,
+                                pickerMode, src.source, intentFlags,
+                                src.openError != null ? src.openError : err.summary,
+                                src.openCause != null ? src.openCause : err.cause);
+                    }
+                }
+
+                final int failedCount = failed;
+                final AttachmentDiagnostic diag = lastDiag;
+                if (prompt.type == FilePrompt.Type.FOLDER) {
+                    final Uri folderFileUri = primaryStagedDir != null ? Uri.fromFile(primaryStagedDir) : null;
+                    activity.runOnUiThread(() -> deliverFolderOrQueue(
+                            prompt, result, types, multiple, pickerMode, intentFlags,
+                            folderFileUri, stagedFileUris, failedCount, diag));
+                } else {
+                    if (prompt.type == FilePrompt.Type.SINGLE && stagedFileUris.size() > 1) {
+                        final AttachmentDiagnostic singleErr = new AttachmentDiagnostic(
+                                "FilePicker.folderToSingleInput",
+                                pickerMode, folderUris.get(0), intentFlags,
+                                "This upload field only accepts a single file, not a folder", null);
+                        stagedFileUris.clear();
+                        activity.runOnUiThread(() -> deliverOrQueue(
+                                prompt, result, types, multiple, pickerMode, intentFlags,
+                                stagedFileUris, 1, singleErr));
+                    } else {
+                        activity.runOnUiThread(() -> deliverOrQueue(
+                                prompt, result, types, multiple, pickerMode, intentFlags,
+                                stagedFileUris, failedCount, diag));
+                    }
+                }
+            });
+            return true;
+        }
+
         if (big) toast("Preparing file\u2026");
 
         worker.execute(() -> {
@@ -1132,11 +1262,75 @@ final class FilePicker {
         if (!activityResumed) {
             pendingDelivery = new PendingDelivery(
                     prompt, result, types, multiple, pickerMode,
-                    intentFlags, localUris, failed, diagnostic);
+                    intentFlags, null, localUris, failed, diagnostic);
             return;
         }
         deliver(prompt, result, types, multiple, pickerMode, intentFlags,
                 localUris, failed, diagnostic);
+    }
+
+    private void deliverFolderOrQueue(FilePrompt prompt, GeckoResult<PromptResponse> result,
+                                      String[] types, boolean multiple, PickerMode pickerMode,
+                                      int intentFlags, Uri folderUri, List<Uri> stagedFileUris,
+                                      int failed, AttachmentDiagnostic diagnostic) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            completeDismissed(prompt, result);
+            return;
+        }
+        if (prompt.isComplete()) {
+            return;
+        }
+        if (!activityResumed) {
+            pendingDelivery = new PendingDelivery(
+                    prompt, result, types, multiple, pickerMode,
+                    intentFlags, folderUri, stagedFileUris, failed, diagnostic);
+            return;
+        }
+        deliverFolder(prompt, result, types, multiple, pickerMode, intentFlags,
+                folderUri, stagedFileUris, failed, diagnostic);
+    }
+
+    private void deliverFolder(FilePrompt prompt, GeckoResult<PromptResponse> result,
+                               String[] types, boolean multiple, PickerMode pickerMode,
+                               int intentFlags, Uri folderUri, List<Uri> stagedFileUris,
+                               int failed, AttachmentDiagnostic diagnostic) {
+        if (prompt.isComplete()) return;
+        if (folderUri == null || (stagedFileUris.isEmpty() && failed > 0)) {
+            final AttachmentDiagnostic report = diagnostic != null
+                    ? diagnostic
+                    : new AttachmentDiagnostic("attachFolder", pickerMode, folderUri, intentFlags,
+                    "No readable folder returned", null);
+            showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+            return;
+        }
+
+        final Context appContext = activity.getApplicationContext();
+        try {
+            Log.i(TAG, "file picker confirming folder URI: " + folderUri);
+            result.complete(prompt.confirm(appContext, folderUri));
+            if (failed > 0) {
+                toast(failed == 1 ? "1 file in folder couldn't be attached"
+                        : failed + " files in folder couldn't be attached");
+            }
+        } catch (RuntimeException primaryError) {
+            Log.w(TAG, "FilePrompt.confirm with folder URI failed, trying staged files", primaryError);
+            if (!stagedFileUris.isEmpty()) {
+                try {
+                    result.complete(prompt.confirm(appContext, stagedFileUris.toArray(new Uri[0])));
+                    if (failed > 0) {
+                        toast(failed == 1 ? "1 file in folder couldn't be attached"
+                                : failed + " files in folder couldn't be attached");
+                    }
+                    return;
+                } catch (RuntimeException fallbackError) {
+                    Log.w(TAG, "FilePrompt.confirm folder file-list fallback failed", fallbackError);
+                }
+            }
+            final AttachmentDiagnostic report = new AttachmentDiagnostic(
+                    "FilePrompt.confirm (folder)", pickerMode, folderUri, intentFlags,
+                    primaryError.getClass().getSimpleName(), primaryError);
+            showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+        }
     }
 
     private void deliver(FilePrompt prompt, GeckoResult<PromptResponse> result,
@@ -1236,11 +1430,21 @@ final class FilePicker {
         final LinearLayout root = dialogContainer();
         final boolean[] handedOff = {false};
 
-        root.addView(dialogTitleView("Couldn't attach file"));
+        root.addView(dialogTitleView(prompt.type == FilePrompt.Type.FOLDER
+                ? "Couldn't attach folder" : "Couldn't attach file"));
 
         final TextView subtitle = new TextView(activity);
         final String subtitleText;
-        if (diagnostic.isDownloadsProviderSecurityError()) {
+        if (diagnostic.pickerMode == PickerMode.OPEN_DOCUMENT_TREE
+                || prompt.type == FilePrompt.Type.FOLDER) {
+            subtitleText = diagnostic.isSecurityError()
+                    ? "Android denied permission to read that folder. Note that Android blocks selecting "
+                    + "the top-level Internal Storage or Download folder itself \u2014 pick a subfolder "
+                    + "inside Download or Documents instead."
+                    : "The selected folder couldn't be attached ("
+                    + (diagnostic.summary != null ? diagnostic.summary : "error")
+                    + "). Try picking another folder below.";
+        } else if (diagnostic.isDownloadsProviderSecurityError()) {
             subtitleText = diagnostic.causeMentionsMediaUri()
                     ? "Android's Downloads/Recent picker couldn't read that media file "
                     + "(system Downloads provider permission bug).\n\n"
@@ -1481,6 +1685,18 @@ final class FilePicker {
                                                     final boolean[] handedOff) {
         final List<SourceOption> out = new ArrayList<>();
         final PickerMode failedMode = diagnostic.pickerMode;
+        if (prompt.type == FilePrompt.Type.FOLDER) {
+            if (canResolve(buildOpenDocumentTreeIntent())) {
+                out.add(new SourceOption("Choose another folder (System Files)", () -> {
+                    handedOff[0] = true;
+                    if (!launchFolderPicker(prompt, result)) {
+                        toast("Folder picker unavailable");
+                        completeDismissed(prompt, result);
+                    }
+                }));
+            }
+            return out;
+        }
         final boolean downloadsBug = diagnostic.isDownloadsProviderSecurityError();
         final boolean canPhotoPicker = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && (UploadFiles.allowsImage(types) || UploadFiles.allowsVideo(types))
@@ -1576,6 +1792,16 @@ final class FilePicker {
                 handedOff[0] = true;
                 if (!launchPickerMode(prompt, result, types, multiple, PickerMode.GET_CONTENT)) {
                     toast("No file chooser available");
+                    completeDismissed(prompt, result);
+                }
+            }));
+        }
+
+        if (multiple && canResolve(buildOpenDocumentTreeIntent())) {
+            out.add(new SourceOption("Browse folder (all files inside)", () -> {
+                handedOff[0] = true;
+                if (!launchFolderPicker(prompt, result)) {
+                    toast("Folder picker unavailable");
                     completeDismissed(prompt, result);
                 }
             }));
@@ -1885,6 +2111,461 @@ final class FilePicker {
             if (dir != null) deleteRecursively(dir);
             return null;
         }
+    }
+
+    private static final int MAX_FOLDER_DEPTH = 32;
+    private static final int MAX_FOLDER_FILES = 2000;
+    private static final long MAX_FOLDER_BYTES = 512L * 1024 * 1024;
+
+    static final class StagedFolder {
+        final File rootDir;
+        final List<Uri> fileUris;
+        final List<String> fileMimes;
+        final int failed;
+        final AttachmentDiagnostic diagnostic;
+
+        StagedFolder(File rootDir, List<Uri> fileUris, List<String> fileMimes,
+                     int failed, AttachmentDiagnostic diagnostic) {
+            this.rootDir = rootDir;
+            this.fileUris = fileUris;
+            this.fileMimes = fileMimes;
+            this.failed = failed;
+            this.diagnostic = diagnostic;
+        }
+    }
+
+    private static final class TreeChild {
+        final String docId;
+        final String name;
+        final String mime;
+        final long size;
+
+        TreeChild(String docId, String name, String mime, long size) {
+            this.docId = docId;
+            this.name = name;
+            this.mime = mime;
+            this.size = size;
+        }
+    }
+
+    static boolean isDirectoryUri(Context context, ContentResolver cr1, ContentResolver cr2, Uri u) {
+        if (u == null) return false;
+        if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(u.getScheme())) {
+            final String path = u.getPath();
+            return path != null && new File(path).isDirectory();
+        }
+        if (!ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())) {
+            return false;
+        }
+        try {
+            if (DocumentsContract.isTreeUri(u)) return true;
+        } catch (RuntimeException ignored) {
+        }
+        String mime = null;
+        if (cr1 != null) {
+            try { mime = cr1.getType(u); } catch (RuntimeException ignored) {}
+        }
+        if (mime == null && cr2 != null && cr2 != cr1) {
+            try { mime = cr2.getType(u); } catch (RuntimeException ignored) {}
+        }
+        if (DocumentsContract.Document.MIME_TYPE_DIR.equalsIgnoreCase(mime)) return true;
+        final ContentResolver cr = cr1 != null ? cr1 : cr2;
+        if (cr != null) {
+            try (Cursor c = cr.query(u, new String[]{DocumentsContract.Document.COLUMN_MIME_TYPE},
+                    null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                    return DocumentsContract.Document.MIME_TYPE_DIR.equalsIgnoreCase(c.getString(0));
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return false;
+    }
+
+    static StagedFolder stageFolderFromUri(Context appContext, ContentResolver activityCr,
+                                           ContentResolver appCr, Uri sourceUri,
+                                           PickerMode mode, int intentFlags,
+                                           long maxTotalBytes) {
+        final List<Uri> fileUris = new ArrayList<>();
+        final List<String> fileMimes = new ArrayList<>();
+        final StreamError err = new StreamError();
+
+        if (sourceUri == null) {
+            return new StagedFolder(null, fileUris, fileMimes, 1,
+                    new AttachmentDiagnostic("stageFolder", mode, null, intentFlags,
+                            "null folder URI", null));
+        }
+
+        if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(sourceUri.getScheme())) {
+            final String path = sourceUri.getPath();
+            final File srcDir = path != null ? new File(path) : null;
+            if (srcDir == null || !srcDir.isDirectory() || isRestrictedLocalFile(appContext, srcDir)) {
+                return new StagedFolder(null, fileUris, fileMimes, 1,
+                        new AttachmentDiagnostic("stageLocalDirectory", mode, sourceUri, intentFlags,
+                                "restricted or unreadable folder", null));
+            }
+            final File batchDir = new File(uploadRoot(appContext), UUID.randomUUID().toString());
+            final File stagedDir = new File(batchDir, UploadFiles.safeFileName(srcDir.getName()));
+            if (!stagedDir.mkdirs() && !stagedDir.isDirectory()) {
+                return new StagedFolder(null, fileUris, fileMimes, 1,
+                        new AttachmentDiagnostic("stageLocalDirectory", mode, sourceUri, intentFlags,
+                                "cache dir unavailable", null));
+            }
+            final long[] bytesUsed = {0L};
+            final int[] failed = {0};
+            final Set<String> visitedCanon = new HashSet<>();
+            copyLocalDirRecursive(appContext, srcDir, stagedDir, 0, maxTotalBytes,
+                    bytesUsed, visitedCanon, fileUris, fileMimes, failed, err);
+            final AttachmentDiagnostic diag = err.cause != null || err.summary != null
+                    ? new AttachmentDiagnostic(
+                    err.stage != null ? err.stage : "stageLocalDirectory",
+                    mode, sourceUri, intentFlags,
+                    err.summary != null ? err.summary : "could not copy folder",
+                    err.cause)
+                    : null;
+            return new StagedFolder(stagedDir, fileUris, fileMimes, failed[0], diag);
+        }
+
+        boolean isTree = false;
+        try {
+            isTree = DocumentsContract.isTreeUri(sourceUri);
+        } catch (RuntimeException ignored) {
+        }
+
+        if (isTree) {
+            final String rootDocId;
+            try {
+                rootDocId = DocumentsContract.getTreeDocumentId(sourceUri);
+            } catch (RuntimeException e) {
+                return new StagedFolder(null, fileUris, fileMimes, 1,
+                        new AttachmentDiagnostic("DocumentsContract.getTreeDocumentId", mode,
+                                sourceUri, intentFlags, e.getClass().getSimpleName(), e));
+            }
+            final Uri rootDocUri = DocumentsContract.buildDocumentUriUsingTree(sourceUri, rootDocId);
+            String folderName = queryDocumentDisplayName(activityCr, rootDocUri);
+            if (folderName == null && appCr != activityCr) {
+                folderName = queryDocumentDisplayName(appCr, rootDocUri);
+            }
+            if (folderName == null || folderName.trim().isEmpty()) {
+                folderName = "folder";
+            }
+            final File batchDir = new File(uploadRoot(appContext), UUID.randomUUID().toString());
+            final File stagedDir = new File(batchDir, UploadFiles.safeFileName(folderName));
+            if (!stagedDir.mkdirs() && !stagedDir.isDirectory()) {
+                return new StagedFolder(null, fileUris, fileMimes, 1,
+                        new AttachmentDiagnostic("stageDocumentTree", mode, sourceUri, intentFlags,
+                                "cache dir unavailable", null));
+            }
+            final long[] bytesUsed = {0L};
+            final int[] failed = {0};
+            final Set<String> visitedDocIds = new HashSet<>();
+            visitedDocIds.add(rootDocId);
+            copyTreeRecursive(appContext, activityCr, appCr, sourceUri, rootDocId, stagedDir,
+                    0, maxTotalBytes, bytesUsed, visitedDocIds, fileUris, fileMimes, failed, err);
+            final AttachmentDiagnostic diag = err.cause != null || err.summary != null
+                    ? new AttachmentDiagnostic(
+                    err.stage != null ? err.stage : "stageDocumentTree",
+                    mode, sourceUri, intentFlags,
+                    err.summary != null ? err.summary : "could not read folder",
+                    err.cause)
+                    : null;
+            return new StagedFolder(stagedDir, fileUris, fileMimes, failed[0], diag);
+        }
+
+        // Non-tree document directory URI (e.g., returned by a file manager or drag-and-drop)
+        String docId = null;
+        try {
+            docId = DocumentsContract.getDocumentId(sourceUri);
+        } catch (RuntimeException ignored) {
+        }
+        if (docId == null || sourceUri.getAuthority() == null) {
+            return new StagedFolder(null, fileUris, fileMimes, 1,
+                    new AttachmentDiagnostic("stageDocumentDirectory", mode, sourceUri, intentFlags,
+                            "Android only allows reading folders chosen via Browse folder", null));
+        }
+
+        String folderName = queryDocumentDisplayName(activityCr, sourceUri);
+        if (folderName == null && appCr != activityCr) {
+            folderName = queryDocumentDisplayName(appCr, sourceUri);
+        }
+        if (folderName == null || folderName.trim().isEmpty()) folderName = "folder";
+
+        final Uri childrenUri = DocumentsContract.buildChildDocumentsUri(
+                sourceUri.getAuthority(), docId);
+        final List<TreeChild> children = queryChildren(activityCr, appCr, childrenUri, err);
+        if (children == null) {
+            return new StagedFolder(null, fileUris, fileMimes, 1,
+                    new AttachmentDiagnostic(
+                            err.stage != null ? err.stage : "DocumentsContract.queryChildren",
+                            mode, sourceUri, intentFlags,
+                            err.summary != null ? err.summary
+                                    : "Permission denied for folder; use Browse folder instead",
+                            err.cause));
+        }
+
+        final File batchDir = new File(uploadRoot(appContext), UUID.randomUUID().toString());
+        final File stagedDir = new File(batchDir, UploadFiles.safeFileName(folderName));
+        if (!stagedDir.mkdirs() && !stagedDir.isDirectory()) {
+            return new StagedFolder(null, fileUris, fileMimes, 1,
+                    new AttachmentDiagnostic("stageDocumentDirectory", mode, sourceUri, intentFlags,
+                            "cache dir unavailable", null));
+        }
+        long bytesUsed = 0L;
+        int failed = 0;
+        for (TreeChild child : children) {
+            if (fileUris.size() >= MAX_FOLDER_FILES) break;
+            if (".nomedia".equalsIgnoreCase(child.name)) continue;
+            if (DocumentsContract.Document.MIME_TYPE_DIR.equalsIgnoreCase(child.mime)) continue;
+            final Uri childUri = DocumentsContract.buildDocumentUri(
+                    sourceUri.getAuthority(), child.docId);
+            if (child.size > 0 && bytesUsed + child.size > maxTotalBytes) {
+                failed++;
+                continue;
+            }
+            ResolvedStream stream = openBestStreamInternal(appContext, activityCr, childUri, err);
+            if (stream == null && activityCr != appCr) {
+                stream = openBestStreamInternal(appContext, appCr, childUri, err);
+            }
+            if (stream == null) {
+                failed++;
+                continue;
+            }
+            final File written = writeStreamIntoDirectory(
+                    stagedDir, stream, child.name, child.mime, err);
+            if (written != null) {
+                bytesUsed += written.length();
+                fileUris.add(Uri.fromFile(written));
+                fileMimes.add(child.mime != null ? child.mime : "application/octet-stream");
+            } else {
+                failed++;
+            }
+        }
+        final AttachmentDiagnostic diag = err.cause != null || err.summary != null
+                ? new AttachmentDiagnostic(
+                err.stage != null ? err.stage : "stageDocumentDirectory",
+                mode, sourceUri, intentFlags, err.summary, err.cause)
+                : null;
+        return new StagedFolder(stagedDir, fileUris, fileMimes, failed, diag);
+    }
+
+    private static void copyLocalDirRecursive(Context appContext, File srcDir, File destDir,
+                                              int depth, long maxTotalBytes, long[] bytesUsed,
+                                              Set<String> visitedCanon, List<Uri> fileUris,
+                                              List<String> fileMimes, int[] failed,
+                                              StreamError errOut) {
+        try {
+            if (!visitedCanon.add(srcDir.getCanonicalPath())) return;
+        } catch (IOException e) {
+            return;
+        }
+        final File[] children = srcDir.listFiles();
+        if (children == null) {
+            failed[0]++;
+            errOut.stage = "File.listFiles";
+            errOut.summary = "Permission denied";
+            return;
+        }
+        for (File child : children) {
+            if (fileUris.size() >= MAX_FOLDER_FILES) break;
+            if (isRestrictedLocalFile(appContext, child)) continue;
+            final String safeName = UploadFiles.safeFileName(child.getName());
+            if (child.isDirectory()) {
+                if (depth < MAX_FOLDER_DEPTH) {
+                    final File subDir = uniqueDirInDir(destDir, safeName);
+                    if (subDir.isDirectory() || subDir.mkdirs()) {
+                        copyLocalDirRecursive(appContext, child, subDir, depth + 1,
+                                maxTotalBytes, bytesUsed, visitedCanon,
+                                fileUris, fileMimes, failed, errOut);
+                    }
+                }
+            } else if (child.isFile()) {
+                if (".nomedia".equalsIgnoreCase(child.getName())) continue;
+                final long len = child.length();
+                if (len > 0 && bytesUsed[0] + len > maxTotalBytes) {
+                    failed[0]++;
+                    errOut.stage = "stageFolder";
+                    errOut.summary = "folder size limit exceeded";
+                    continue;
+                }
+                final File outFile = uniqueFileInDir(destDir, safeName);
+                try (InputStream in = new FileInputStream(child);
+                     OutputStream os = new FileOutputStream(outFile)) {
+                    copyStream(in, os);
+                    bytesUsed[0] += outFile.length();
+                    fileUris.add(Uri.fromFile(outFile));
+                    final String ext = UploadFiles.extensionOf(outFile.getName());
+                    final String mime = ext.isEmpty() ? null
+                            : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                    fileMimes.add(mime != null ? mime : "application/octet-stream");
+                } catch (Exception | OutOfMemoryError e) {
+                    failed[0]++;
+                    errOut.record("copyLocalFile", e);
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+            }
+        }
+    }
+
+    private static void copyTreeRecursive(Context appContext, ContentResolver activityCr,
+                                          ContentResolver appCr, Uri treeUri, String parentDocId,
+                                          File destDir, int depth, long maxTotalBytes,
+                                          long[] bytesUsed, Set<String> visitedDocIds,
+                                          List<Uri> fileUris, List<String> fileMimes,
+                                          int[] failed, StreamError errOut) {
+        final Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, parentDocId);
+        final List<TreeChild> children = queryChildren(activityCr, appCr, childrenUri, errOut);
+        if (children == null) {
+            failed[0]++;
+            return;
+        }
+        for (TreeChild child : children) {
+            if (fileUris.size() >= MAX_FOLDER_FILES) break;
+            if (child.docId == null || !visitedDocIds.add(child.docId)) continue;
+            final String safeName = UploadFiles.safeFileName(child.name);
+            if (DocumentsContract.Document.MIME_TYPE_DIR.equalsIgnoreCase(child.mime)) {
+                if (depth < MAX_FOLDER_DEPTH) {
+                    final File subDir = uniqueDirInDir(destDir, safeName);
+                    if (subDir.isDirectory() || subDir.mkdirs()) {
+                        copyTreeRecursive(appContext, activityCr, appCr, treeUri, child.docId,
+                                subDir, depth + 1, maxTotalBytes, bytesUsed,
+                                visitedDocIds, fileUris, fileMimes, failed, errOut);
+                    }
+                }
+            } else {
+                if (".nomedia".equalsIgnoreCase(child.name)) continue;
+                if (child.size > 0 && bytesUsed[0] + child.size > maxTotalBytes) {
+                    failed[0]++;
+                    errOut.stage = "stageFolder";
+                    errOut.summary = "folder size limit exceeded";
+                    continue;
+                }
+                final Uri childDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                        treeUri, child.docId);
+                ResolvedStream stream = openBestStreamInternal(appContext, activityCr, childDocUri, errOut);
+                if (stream == null && activityCr != appCr) {
+                    stream = openBestStreamInternal(appContext, appCr, childDocUri, errOut);
+                }
+                if (stream == null) {
+                    failed[0]++;
+                    continue;
+                }
+                final File outFile = writeStreamIntoDirectory(
+                        destDir, stream, child.name, child.mime, errOut);
+                if (outFile != null) {
+                    bytesUsed[0] += outFile.length();
+                    fileUris.add(Uri.fromFile(outFile));
+                    final String resolvedMime = child.mime != null ? child.mime : stream.mimeType;
+                    fileMimes.add(resolvedMime != null ? resolvedMime : "application/octet-stream");
+                } else {
+                    failed[0]++;
+                }
+            }
+        }
+    }
+
+    private static List<TreeChild> queryChildren(ContentResolver cr1, ContentResolver cr2,
+                                                 Uri childrenUri, StreamError errOut) {
+        final String[] cols = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        List<TreeChild> result = queryChildrenSingle(cr1, childrenUri, cols, errOut);
+        if (result == null && cr2 != null && cr2 != cr1) {
+            result = queryChildrenSingle(cr2, childrenUri, cols, errOut);
+        }
+        return result;
+    }
+
+    private static List<TreeChild> queryChildrenSingle(ContentResolver cr, Uri childrenUri,
+                                                       String[] cols, StreamError errOut) {
+        if (cr == null) return null;
+        try (Cursor c = cr.query(childrenUri, cols, null, null, null)) {
+            if (c == null) return null;
+            final int idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            final int nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            final int mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            final int sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+            final List<TreeChild> out = new ArrayList<>();
+            while (c.moveToNext()) {
+                final String id = idIdx >= 0 && !c.isNull(idIdx) ? c.getString(idIdx) : null;
+                final String name = nameIdx >= 0 && !c.isNull(nameIdx) ? c.getString(nameIdx) : "file";
+                final String mime = mimeIdx >= 0 && !c.isNull(mimeIdx) ? c.getString(mimeIdx) : null;
+                final long size = sizeIdx >= 0 && !c.isNull(sizeIdx) ? c.getLong(sizeIdx) : -1L;
+                if (id != null) out.add(new TreeChild(id, name, mime, size));
+            }
+            return out;
+        } catch (Throwable t) {
+            if (errOut != null) errOut.record("DocumentsContract.queryChildren", t);
+            Log.w(TAG, "could not list folder children: " + childrenUri, t);
+            return null;
+        }
+    }
+
+    private static String queryDocumentDisplayName(ContentResolver cr, Uri docUri) {
+        if (cr == null || docUri == null) return null;
+        try (Cursor c = cr.query(docUri,
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) {
+                return c.getString(0);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    private static File writeStreamIntoDirectory(File destDir, ResolvedStream resolved,
+                                                 String rawName, String fallbackMime,
+                                                 StreamError errOut) {
+        File out = null;
+        try (ResolvedStream stream = resolved) {
+            String name = UploadFiles.safeFileName(rawName);
+            final String resolvedMime = resolved.mimeType != null ? resolved.mimeType : fallbackMime;
+            if (resolvedMime != null
+                    && !"application/octet-stream".equalsIgnoreCase(resolvedMime)
+                    && !DocumentsContract.Document.MIME_TYPE_DIR.equalsIgnoreCase(resolvedMime)) {
+                name = UploadFiles.withExtension(name,
+                        MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime));
+            }
+            out = uniqueFileInDir(destDir, name);
+            try (OutputStream os = new FileOutputStream(out)) {
+                copyStream(stream.inputStream, os);
+            }
+            return out;
+        } catch (Exception | OutOfMemoryError e) {
+            Log.w(TAG, "could not write folder file to cache", e);
+            if (errOut != null) errOut.record("writeStreamIntoDirectory", e);
+            if (out != null) //noinspection ResultOfMethodCallIgnored
+                out.delete();
+            return null;
+        }
+    }
+
+    private static File uniqueFileInDir(File dir, String name) {
+        File f = new File(dir, name);
+        if (!f.exists()) return f;
+        final int dot = name.lastIndexOf('.');
+        final String stem = dot > 0 ? name.substring(0, dot) : name;
+        final String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            f = new File(dir, stem + " (" + i + ")" + ext);
+            if (!f.exists()) return f;
+        }
+        return new File(dir, stem + " (" + System.currentTimeMillis() + ")" + ext);
+    }
+
+    private static File uniqueDirInDir(File parent, String name) {
+        File d = new File(parent, name);
+        if (!d.exists()) return d;
+        for (int i = 1; i < 1000; i++) {
+            d = new File(parent, name + " (" + i + ")");
+            if (!d.exists()) return d;
+        }
+        return new File(parent, name + " (" + System.currentTimeMillis() + ")");
     }
 
     private static void copyStream(InputStream in, OutputStream os) throws IOException {

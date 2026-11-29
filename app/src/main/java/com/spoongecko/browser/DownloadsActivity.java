@@ -3,10 +3,13 @@ package com.spoongecko.browser;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
@@ -37,6 +40,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     private enum Filter { ALL, ACTIVE, COMPLETED }
 
     private static final int REQ_POST_NOTIFICATIONS = 4201;
+    private static final int REQ_UNKNOWN_APP_SOURCES = 4202;
 
     private DownloadEngine engine;
     private Adapter adapter;
@@ -52,6 +56,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
 
     private Filter currentFilter = Filter.ALL;
     private final List<Dialog> activeDialogs = new ArrayList<>();
+    private DownloadEntry pendingInstallEntry;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,7 +97,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             final DownloadEntry item = adapter.getItem(position);
             if (item == null) return;
             if (item.status == DownloadEntry.Status.COMPLETED && engine.isBackedFilePresent(item)) {
-                engine.openDownloadedFile(this, item);
+                openEntry(item);
             } else {
                 showDetailsDialog(item);
             }
@@ -127,7 +132,78 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             } catch (Exception ignored) {}
         }
         activeDialogs.clear();
+        pendingInstallEntry = null;
         super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_UNKNOWN_APP_SOURCES) {
+            final DownloadEntry entry = pendingInstallEntry;
+            pendingInstallEntry = null;
+            if (entry != null && !isFinishing() && !isDestroyed()
+                    && DownloadEngine.canRequestPackageInstalls(this)) {
+                engine.openDownloadedFile(this, entry);
+            }
+        }
+    }
+
+    private void openEntry(final DownloadEntry item) {
+        if (item == null) return;
+        if (!engine.isBackedFilePresent(item)) {
+            Toast.makeText(this, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && DownloadEngine.isApkEntry(item)
+                && !DownloadEngine.canRequestPackageInstalls(this)) {
+            showAllowUnknownAppsDialog(item);
+            return;
+        }
+        engine.openDownloadedFile(this, item);
+    }
+
+    private void showAllowUnknownAppsDialog(final DownloadEntry item) {
+        final LinearLayout content = dialogContent(20);
+        content.addView(text("Allow app installs?", 0xFFFFFFFF, 17, true));
+
+        final TextView msg = text(
+                "To open APK files with the system Package Installer, allow SpoonGecko "
+                        + "under \"Install unknown apps\" in Settings.",
+                0xCCFFFFFF, 13, false);
+        msg.setPadding(0, dp(6), 0, dp(8));
+        content.addView(msg);
+
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+
+        final TextView settingsBtn = button("Open Settings", false);
+        settingsBtn.setOnClickListener(v -> {
+            dialogRef[0].dismiss();
+            pendingInstallEntry = item;
+            try {
+                final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", getPackageName(), null));
+                startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
+            } catch (Exception e) {
+                pendingInstallEntry = null;
+                engine.openDownloadedFile(this, item);
+            }
+        });
+        content.addView(settingsBtn);
+
+        final TextView tryAnywayBtn = button("Open with another app", false);
+        tryAnywayBtn.setOnClickListener(v -> {
+            dialogRef[0].dismiss();
+            engine.openDownloadedFile(this, item);
+        });
+        content.addView(tryAnywayBtn);
+
+        final TextView cancelBtn = button("Cancel", false);
+        cancelBtn.setOnClickListener(v -> dialogRef[0].dismiss());
+        content.addView(cancelBtn);
+
+        dialogRef[0] = glassDialog(content);
     }
 
     @Override
@@ -300,7 +376,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             final TextView openBtn = button("Open file", false);
             openBtn.setOnClickListener(v -> {
                 dialogRef[0].dismiss();
-                engine.openDownloadedFile(this, e);
+                openEntry(e);
             });
             content.addView(openBtn);
 

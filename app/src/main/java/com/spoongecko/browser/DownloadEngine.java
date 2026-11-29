@@ -1,10 +1,12 @@
 package com.spoongecko.browser;
 
+import android.app.Activity;
 import android.app.DownloadManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -59,6 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class DownloadEngine {
 
     private static final String TAG = "SpoonGecko";
+    private static final String APK_MIME = "application/vnd.android.package-archive";
 
     static final String CHANNEL_ID = "spoongecko_downloads";
     static final String ACTION_PAUSE = "com.spoongecko.browser.action.DOWNLOAD_PAUSE";
@@ -926,8 +929,10 @@ final class DownloadEngine {
     private PendingIntent openPending(DownloadEntry e, Uri uri) {
         final Intent open;
         if (uri != null) {
-            open = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, e.mimeType)
+            open = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, effectiveViewMime(e))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            open.setClipData(ClipData.newRawUri("", uri));
         } else {
             open = new Intent(app, DownloadsActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -939,6 +944,27 @@ final class DownloadEngine {
     // ------------------------------------------------------------------
     // Open / Share / Delete / Folder helpers
     // ------------------------------------------------------------------
+
+    static boolean isApkEntry(DownloadEntry e) {
+        if (e == null) return false;
+        if (APK_MIME.equalsIgnoreCase(e.mimeType)) return true;
+        return e.fileName != null && e.fileName.toLowerCase(Locale.ROOT).endsWith(".apk");
+    }
+
+    static String effectiveViewMime(DownloadEntry e) {
+        if (isApkEntry(e)) return APK_MIME;
+        return (e != null && e.mimeType != null && !e.mimeType.isEmpty())
+                ? e.mimeType : DownloadNames.GENERIC_MIME;
+    }
+
+    static boolean canRequestPackageInstalls(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        try {
+            return ctx.getPackageManager().canRequestPackageInstalls();
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
 
     Uri resolveViewUri(DownloadEntry e) {
         if (e == null) return null;
@@ -970,18 +996,25 @@ final class DownloadEngine {
             Toast.makeText(ctx, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
             return false;
         }
+        final String mime = effectiveViewMime(e);
+        final int baseFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | (ctx instanceof Activity ? 0 : Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             final Intent view = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, e.mimeType)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    .setDataAndType(uri, mime)
+                    .addFlags(baseFlags);
+            view.setClipData(ClipData.newRawUri("", uri));
             ctx.startActivity(view);
             return true;
         } catch (Exception ex) {
             try {
                 final Intent generic = new Intent(Intent.ACTION_VIEW)
                         .setDataAndType(uri, "*/*")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(Intent.createChooser(generic, "Open with"));
+                        .addFlags(baseFlags);
+                generic.setClipData(ClipData.newRawUri("", uri));
+                final Intent chooser = Intent.createChooser(generic, "Open with")
+                        .addFlags(baseFlags);
+                ctx.startActivity(chooser);
                 return true;
             } catch (Exception ex2) {
                 Toast.makeText(ctx, "No app available to open this file", Toast.LENGTH_SHORT).show();

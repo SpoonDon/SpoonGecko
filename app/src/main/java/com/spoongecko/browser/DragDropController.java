@@ -315,6 +315,7 @@ final class DragDropController {
         boolean big = false;
 
         final String ownUploadAuthority = UploadFileProvider.authority(appContext);
+        final List<Uri> folderUris = new ArrayList<>();
         for (Uri u : uris) {
             Log.i(TAG, "drag drop URI scheme=" + u.getScheme() + " authority=" + u.getAuthority());
             if (ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())
@@ -322,6 +323,11 @@ final class DragDropController {
                 openedSources.add(new FilePicker.OpenedSource(
                         u, null, null, null, null,
                         "dragDrop", "internal upload URI blocked", null));
+                continue;
+            }
+            if (FilePicker.isDirectoryUri(appContext, activityCr, appCr, u)) {
+                folderUris.add(u);
+                big = true;
                 continue;
             }
             if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(u.getScheme())) {
@@ -379,6 +385,17 @@ final class DragDropController {
             FilePicker.AttachmentDiagnostic lastDiag = null;
 
             try {
+                for (Uri dirUri : folderUris) {
+                    final FilePicker.StagedFolder staged = FilePicker.stageFolderFromUri(
+                            appContext, activityCr, appCr, dirUri,
+                            FilePicker.PickerMode.DRAG_DROP, 0, MAX_IPC_DROP_BYTES);
+                    localUris.addAll(staged.fileUris);
+                    localMimes.addAll(staged.fileMimes);
+                    failed += staged.failed;
+                    if (staged.diagnostic != null) {
+                        lastDiag = staged.diagnostic;
+                    }
+                }
                 for (FilePicker.OpenedSource src : openedSources) {
                     if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())) {
                         final FilePicker.StreamError localErr = new FilePicker.StreamError();
