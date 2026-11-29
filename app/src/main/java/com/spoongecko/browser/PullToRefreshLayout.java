@@ -40,11 +40,12 @@ public class PullToRefreshLayout extends FrameLayout {
     }
 
     private static final long REFRESH_TIMEOUT_MS = 2500L;
-    private static final long DETAIL_WAIT_FALLBACK_MS = 100L;
+    private static final long DETAIL_WAIT_FALLBACK_MS = 500L;
 
     private final int touchSlop;
     private final float disarmUpSlop;
     private final float stepDisarmSlop;
+    private final float moveQuerySlop;
     private final float pullStartSlop;
     private final float triggerDistance;
     private final float maxDropPx;
@@ -61,7 +62,9 @@ public class PullToRefreshLayout extends FrameLayout {
     private OnRefreshListener refreshListener;
 
     private long activeDownTime = -1L;
+    private long firstDownwardMoveTime = -1L;
     private boolean gotDownDetail = false;
+    private boolean gotMoveDetail = false;
     private boolean detailSafe = false;
     private boolean armed = false;
     private boolean disarmed = true;
@@ -89,6 +92,7 @@ public class PullToRefreshLayout extends FrameLayout {
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         disarmUpSlop = Math.max(touchSlop * 0.45f, dpF(4f));
         stepDisarmSlop = Math.max(touchSlop * 0.75f, dpF(6f));
+        moveQuerySlop = Math.max(touchSlop * 0.5f, dpF(4f));
         pullStartSlop = Math.max(touchSlop * 1.75f, dpF(14f));
         triggerDistance = dpF(88f);
         maxDropPx = dpF(76f);
@@ -155,16 +159,21 @@ public class PullToRefreshLayout extends FrameLayout {
             }
 
             @Override
-            public void onInputResultDetail(long downTime, int actionMasked,
+            public void onInputResultDetail(long downTime, int actionMasked, long eventTime,
                                             PanZoomController.InputResultDetail detail) {
-                handleInputResultDetail(downTime, actionMasked, detail);
+                handleInputResultDetail(downTime, actionMasked, eventTime, detail);
             }
 
             @Override
-            public void onInputResultUnavailable(long downTime) {
-                if (downTime == activeDownTime && !disarmed) {
+            public void onInputResultUnavailable(long downTime, int actionMasked, long eventTime) {
+                if (downTime != activeDownTime || disarmed) return;
+                if (actionMasked == MotionEvent.ACTION_DOWN) {
                     gotDownDetail = true;
                     detailSafe = true;
+                } else if (actionMasked == MotionEvent.ACTION_MOVE
+                        && firstDownwardMoveTime >= 0L
+                        && eventTime >= firstDownwardMoveTime) {
+                    gotMoveDetail = true;
                 }
             }
         });
@@ -213,13 +222,14 @@ public class PullToRefreshLayout extends FrameLayout {
         setRefreshing(false);
     }
 
-    private void handleInputResultDetail(long downTime, int actionMasked,
+    private void handleInputResultDetail(long downTime, int actionMasked, long eventTime,
                                          PanZoomController.InputResultDetail detail) {
         if (downTime != activeDownTime || disarmed || pulling || refreshing) return;
         // Do NOT disarm on INPUT_RESULT_HANDLED_CONTENT: pages with touchstart/touchmove
         // listeners (e.g. reader tap/swipe handlers or ad scripts) report HANDLED_CONTENT
         // even when at the top of the page and vertical pull-to-refresh should still work.
-        // Only disarm when Gecko reports the touched scroll container can scroll upward.
+        // Only disarm when Gecko reports the touched scroll container (or its handoff target)
+        // can scroll upward.
         final boolean canScrollUp = (detail.scrollableDirections()
                 & PanZoomController.SCROLLABLE_FLAG_TOP) != 0;
 
@@ -231,6 +241,10 @@ public class PullToRefreshLayout extends FrameLayout {
         if (actionMasked == MotionEvent.ACTION_DOWN) {
             gotDownDetail = true;
             detailSafe = true;
+        } else if (actionMasked == MotionEvent.ACTION_MOVE
+                && firstDownwardMoveTime >= 0L
+                && eventTime >= firstDownwardMoveTime) {
+            gotMoveDetail = true;
         }
     }
 
@@ -244,7 +258,9 @@ public class PullToRefreshLayout extends FrameLayout {
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 activeDownTime = ev.getDownTime();
+                firstDownwardMoveTime = -1L;
                 gotDownDetail = false;
+                gotMoveDetail = false;
                 detailSafe = false;
                 pulling = false;
                 currentRawPull = 0f;
@@ -289,23 +305,28 @@ public class PullToRefreshLayout extends FrameLayout {
                     return false;
                 }
 
-                // Wait briefly for GeckoView's InputResultDetail on ACTION_DOWN so inner
-                // scrollable containers are respected, but don't stall on heavy pages.
-                final boolean detailReady = gotDownDetail && detailSafe;
-                final boolean fallbackReady = !gotDownDetail
-                        && ((ev.getEventTime() - ev.getDownTime()) >= DETAIL_WAIT_FALLBACK_MS
-                                || dy > pullStartSlop * 1.8f);
+                if (dy >= moveQuerySlop && firstDownwardMoveTime < 0L) {
+                    firstDownwardMoveTime = ev.getEventTime();
+                }
+
+                // Wait for GeckoView's InputResultDetail on both ACTION_DOWN and a downward
+                // ACTION_MOVE so inner scrollable containers (like desktop webmail bodies)
+                // and scroll-handoff targets are respected even during fast swipes or heavy JS.
+                final boolean detailReady = gotDownDetail && gotMoveDetail && detailSafe;
+                final boolean fallbackReady = (!gotDownDetail || !gotMoveDetail)
+                        && firstDownwardMoveTime >= 0L
+                        && (ev.getEventTime() - firstDownwardMoveTime) >= DETAIL_WAIT_FALLBACK_MS;
                 if (!detailReady && !fallbackReady) {
                     return false;
                 }
 
                 if (dy > pullStartSlop && dy > Math.abs(dx) * 1.4f && stepY > 0f) {
                     pulling = true;
-                    pullStartY = y;
-                    currentRawPull = 0f;
+                    pullStartY = Math.min(y, downY + pullStartSlop);
+                    currentRawPull = Math.max(0f, y - pullStartY);
                     final ViewParent p = getParent();
                     if (p != null) p.requestDisallowInterceptTouchEvent(true);
-                    updatePullVisual(0f);
+                    updatePullVisual(currentRawPull);
                     return true;
                 }
                 return false;
