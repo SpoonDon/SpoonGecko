@@ -29,12 +29,15 @@ final class BookmarksDialog {
 
     private static final int LIST_MAX_DP = 360;
     private static final int LIST_MIN_DP = 96;
-    private static final int CHROME_DP = 210;
+    private static final int CHROME_DP = 270;
     private static final float WIDTH_FRACTION = 0.9f;
     private static final float HEIGHT_FRACTION = 0.92f;
 
     private final Activity activity;
     private final BookmarkRepository repository;
+    private Runnable onImportRequested;
+    private Runnable onExportRequested;
+    private Runnable reloadShowing;
     private Dialog dialog;
     private View.OnLayoutChangeListener windowWatcher;
     private boolean refitQueued;
@@ -42,6 +45,17 @@ final class BookmarksDialog {
     BookmarksDialog(Activity activity, BookmarkRepository repository) {
         this.activity = activity;
         this.repository = repository;
+    }
+
+    void setTransferHandlers(Runnable onImportRequested, Runnable onExportRequested) {
+        this.onImportRequested = onImportRequested;
+        this.onExportRequested = onExportRequested;
+    }
+
+    void refreshIfShowing() {
+        if (dialog != null && dialog.isShowing() && reloadShowing != null) {
+            reloadShowing.run();
+        }
     }
 
     void show(final String currentUrl, final String currentTitle,
@@ -63,6 +77,8 @@ final class BookmarksDialog {
         final TextView saveCurrentSubtitle = d.findViewById(R.id.bookmark_current_subtitle);
         final ListView list = d.findViewById(R.id.dlg_list);
         final TextView empty = d.findViewById(R.id.dlg_empty);
+        final TextView importBtn = d.findViewById(R.id.btn_bookmarks_import);
+        final TextView exportBtn = d.findViewById(R.id.btn_bookmarks_export);
         final TextView neg = d.findViewById(R.id.dlg_negative);
         final TextView pos = d.findViewById(R.id.dlg_positive);
 
@@ -76,6 +92,10 @@ final class BookmarksDialog {
             list.setVisibility(none ? View.GONE : View.VISIBLE);
             pos.setEnabled(!none);
             pos.setAlpha(none ? 0.4f : 1f);
+            if (exportBtn != null) {
+                exportBtn.setEnabled(!none);
+                exportBtn.setAlpha(none ? 0.4f : 1f);
+            }
             if (canBookmarkCurrent && !repository.isCachedBookmarked(currentUrl)) {
                 saveCurrentRow.setVisibility(View.VISIBLE);
                 saveCurrentSubtitle.setText(SuggestionRanker.shortUrl(currentUrl));
@@ -92,6 +112,7 @@ final class BookmarksDialog {
             adapter.setItems(items);
             updateUiState.run();
         });
+        reloadShowing = reload;
 
         saveCurrentRow.setOnClickListener(v -> repository.saveBookmark(currentUrl, currentTitle, saved -> {
             if (dialog != d || activity.isFinishing() || activity.isDestroyed()) return;
@@ -121,6 +142,17 @@ final class BookmarksDialog {
             }
         });
 
+        if (importBtn != null) {
+            importBtn.setOnClickListener(v -> {
+                if (onImportRequested != null) onImportRequested.run();
+            });
+        }
+        if (exportBtn != null) {
+            exportBtn.setOnClickListener(v -> {
+                if (adapter.getCount() == 0) return;
+                if (onExportRequested != null) onExportRequested.run();
+            });
+        }
         neg.setOnClickListener(v -> d.dismiss());
         pos.setOnClickListener(v -> {
             if (adapter.getCount() == 0) return;
@@ -131,7 +163,10 @@ final class BookmarksDialog {
         });
 
         d.setOnDismissListener(x -> {
-            if (dialog == d) dialog = null;
+            if (dialog == d) {
+                dialog = null;
+                reloadShowing = null;
+            }
             stopFollowingWindowSize();
         });
 
@@ -144,6 +179,7 @@ final class BookmarksDialog {
     void dismiss() {
         final Dialog d = dialog;
         dialog = null;
+        reloadShowing = null;
         stopFollowingWindowSize();
         if (d != null) {
             try {

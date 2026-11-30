@@ -56,6 +56,7 @@ public class SettingsActivity extends Activity {
     private BookmarkRepository bookmarkRepo;
     private HistoryDialog historyDialog;
     private BookmarksDialog bookmarksDialog;
+    private BookmarkSync bookmarkSync;
     private TranslateDialogs translateDialogs;
     private final List<Dialog> activeDialogs = new ArrayList<>();
 
@@ -74,6 +75,10 @@ public class SettingsActivity extends Activity {
         bookmarkRepo = BookmarkRepository.get(this);
         historyDialog = new HistoryDialog(this, historyStore);
         bookmarksDialog = new BookmarksDialog(this, bookmarkRepo);
+        bookmarkSync = new BookmarkSync(this, bookmarkRepo, () -> {
+            if (bookmarksDialog != null) bookmarksDialog.refreshIfShowing();
+        });
+        bookmarksDialog.setTransferHandlers(bookmarkSync::startImport, bookmarkSync::startExport);
         translateDialogs = new TranslateDialogs(this, PageTranslator.get());
 
         findViewById(R.id.btn_settings_back).setOnClickListener(v -> finish());
@@ -191,6 +196,14 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (bookmarkSync != null && bookmarkSync.handleActivityResult(requestCode, resultCode, data)) {
+            return;
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         for (Dialog d : new ArrayList<>(activeDialogs)) {
             try {
@@ -201,6 +214,7 @@ public class SettingsActivity extends Activity {
         if (translateDialogs != null) translateDialogs.dismissAll();
         if (historyDialog != null) historyDialog.dismiss();
         if (bookmarksDialog != null) bookmarksDialog.dismiss();
+        if (bookmarkSync != null) bookmarkSync.destroy();
         if (historyStore != null) historyStore.close();
         super.onDestroy();
     }

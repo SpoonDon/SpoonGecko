@@ -5,9 +5,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -189,6 +192,81 @@ public final class BookmarkRepository {
             }
             if (onDone != null) {
                 mainHandler.post(onDone);
+            }
+        });
+    }
+
+    public static final class ImportSummary {
+        public final int added;
+        public final int updated;
+        public final int skipped;
+
+        ImportSummary(int added, int updated, int skipped) {
+            this.added = added;
+            this.updated = updated;
+            this.skipped = skipped;
+        }
+    }
+
+    public void importBookmarks(final List<BookmarkEntity> entries,
+                                final Consumer<ImportSummary> callback) {
+        if (entries == null || entries.isEmpty()) {
+            if (callback != null) mainHandler.post(() -> callback.accept(new ImportSummary(0, 0, 0)));
+            return;
+        }
+        final List<BookmarkEntity> snapshot = new ArrayList<>(entries);
+        io.execute(() -> {
+            int added = 0;
+            int updated = 0;
+            int skipped = 0;
+            try {
+                final List<BookmarkEntity> existingList = dao.getAllOrdered();
+                final Map<String, BookmarkEntity> existingByUrl = new HashMap<>();
+                if (existingList != null) {
+                    for (BookmarkEntity existing : existingList) {
+                        if (existing != null && existing.url != null) {
+                            existingByUrl.put(existing.url.trim(), existing);
+                        }
+                    }
+                }
+                final Set<String> seenInImport = new HashSet<>();
+                final long now = System.currentTimeMillis();
+                for (BookmarkEntity raw : snapshot) {
+                    if (raw == null || !isBookmarkable(raw.url, raw.title)) {
+                        skipped++;
+                        continue;
+                    }
+                    final String url = raw.url.trim();
+                    if (!seenInImport.add(url)) {
+                        continue;
+                    }
+                    final String title = normalizeTitle(raw.title, url);
+                    final long createdAt = raw.createdAt > 0L ? raw.createdAt : now;
+                    final BookmarkEntity existing = existingByUrl.get(url);
+                    if (existing == null) {
+                        final BookmarkEntity created = new BookmarkEntity(url, title, createdAt);
+                        dao.insertOrReplace(created);
+                        existingByUrl.put(url, created);
+                        cachedUrls.add(url);
+                        added++;
+                    } else if (!title.equals(existing.title)
+                            && !title.equals(SuggestionRanker.shortUrl(url))) {
+                        final long keepCreated = existing.createdAt > 0L ? existing.createdAt : createdAt;
+                        final BookmarkEntity replacement = new BookmarkEntity(url, title, keepCreated);
+                        dao.insertOrReplace(replacement);
+                        existingByUrl.put(url, replacement);
+                        cachedUrls.add(url);
+                        updated++;
+                    } else {
+                        skipped++;
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "importBookmarks failed", e);
+            }
+            final ImportSummary summary = new ImportSummary(added, updated, skipped);
+            if (callback != null) {
+                mainHandler.post(() -> callback.accept(summary));
             }
         });
     }

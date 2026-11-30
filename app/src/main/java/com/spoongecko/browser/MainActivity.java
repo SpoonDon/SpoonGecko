@@ -151,6 +151,7 @@ public class MainActivity extends Activity
     private HistoryDialog historyDialog;   // [HISTORY] history with Newest / Oldest / Site order
     private BookmarkRepository bookmarks;  // [BOOKMARKS] Room-backed persistent bookmarks
     private BookmarksDialog bookmarksDialog;
+    private BookmarkSync bookmarkSync;
     /** [TABS] Set once the last tab was closed from the tab switcher and the browser is exiting. */
     private boolean leavingWithNoTabs = false;
     private GeckoSession.PermissionDelegate.Callback pendingPermissionCallback;
@@ -300,6 +301,10 @@ public class MainActivity extends Activity
 
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
         bookmarksDialog = new BookmarksDialog(this, bookmarks);   // [BOOKMARKS]
+        bookmarkSync = new BookmarkSync(this, bookmarks, () -> {
+            if (bookmarksDialog != null) bookmarksDialog.refreshIfShowing();
+        });
+        bookmarksDialog.setTransferHandlers(bookmarkSync::startImport, bookmarkSync::startExport);
         // [TRANSLATE] Page translation. Its banner floats over the page; bound before any tab is attached.
         PageTranslator.get().bind(this, (FrameLayout) findViewById(R.id.content_container), tabManager);            
         translatorOwner = this;   // [WINDOW] the translator is set up for this window now
@@ -2026,6 +2031,9 @@ public class MainActivity extends Activity
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (bookmarkSync != null && bookmarkSync.handleActivityResult(requestCode, resultCode, data)) {
+            return;
+        }
         if (prompts != null && prompts.handleActivityResult(requestCode, resultCode, data)) {
             return;
         }
@@ -2214,7 +2222,6 @@ public class MainActivity extends Activity
 
     @Override protected void onPause() {
         if (prompts != null) prompts.onPause();
-        ExtensionManager.get().clearCurrentActivity(this);
         resumed = false;
         final boolean stayVisibleInMultiWindow = !isFinishing() && isInMultiWindowMode();
         if (destroying || isFinishing()) {
@@ -2244,6 +2251,7 @@ public class MainActivity extends Activity
     @Override protected void onStop() {
         started = false;
         resumed = false;
+        ExtensionManager.get().clearCurrentActivity(this);
         persistAllTabsNow();
         if (tabSwitcher == null || !tabSwitcher.isShowing()) {
             clearInactiveThumbnails();
@@ -2370,6 +2378,7 @@ public class MainActivity extends Activity
         if (tabSwitcher != null) tabSwitcher.dismiss();   // [TABS]    
         if (historyDialog != null) historyDialog.dismiss();   // [HISTORY]
         if (bookmarksDialog != null) bookmarksDialog.dismiss();   // [BOOKMARKS]
+        if (bookmarkSync != null) bookmarkSync.destroy();
         if (prompts != null) prompts.dismissAll();   // [UPLOAD] cancels a file pick that is still waiting
         if (dragDrop != null) dragDrop.destroy();
         // [FIX] A dialog that is still up when the window goes away leaks its window ("Activity

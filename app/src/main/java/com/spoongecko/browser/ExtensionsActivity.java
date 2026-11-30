@@ -128,15 +128,21 @@ public class ExtensionsActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        ExtensionManager.get().setCurrentActivity(this);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         ExtensionManager.get().setCurrentActivity(this);
     }
 
     @Override
-    protected void onPause() {
-        ExtensionManager.get().setCurrentActivity(null);
-        super.onPause();
+    protected void onStop() {
+        ExtensionManager.get().clearCurrentActivity(this);
+        super.onStop();
     }
 
     @Override
@@ -364,12 +370,23 @@ public class ExtensionsActivity extends Activity {
         });
         remove.setOnClickListener(v -> {
             dialog.dismiss();
-            trackDialog(new AlertDialog.Builder(ExtensionsActivity.this)
-                    .setTitle("Remove " + ExtensionManager.displayName(ext) + "?")
-                    .setMessage("The extension and its data will be removed.")
-                    .setPositiveButton("Remove", (d, w) -> em.uninstall(ext, null))
-                    .setNegativeButton("Cancel", null)
-                    .show());
+            final LinearLayout confirmContent = dialogContent(20);
+            confirmContent.addView(text("Remove " + ExtensionManager.displayName(ext) + "?",
+                    0xFFFFFFFF, 17, true));
+            final TextView msg = text("The extension and its data will be removed.",
+                    0xB3FFFFFF, 13, false);
+            msg.setPadding(0, dp(6), 0, dp(8));
+            confirmContent.addView(msg);
+            final TextView confirmBtn = button("Remove", true);
+            final TextView cancelBtn = button("Cancel", false);
+            confirmContent.addView(confirmBtn);
+            confirmContent.addView(cancelBtn);
+            final AlertDialog confirmDialog = glassDialog(confirmContent);
+            confirmBtn.setOnClickListener(x -> {
+                confirmDialog.dismiss();
+                em.uninstall(ext, null);
+            });
+            cancelBtn.setOnClickListener(x -> confirmDialog.dismiss());
         });
         close.setOnClickListener(v -> dialog.dismiss());
     }

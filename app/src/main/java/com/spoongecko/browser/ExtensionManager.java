@@ -367,7 +367,9 @@ public final class ExtensionManager {
 
     public void setHost(Host h) { this.host = h; }
 
-    public void addListener(Listener l) { if (l != null) listeners.add(l); }
+    public void addListener(Listener l) {
+        if (l != null && !listeners.contains(l)) listeners.add(l);
+    }
 
     public void removeListener(Listener l) { listeners.remove(l); }
 
@@ -480,7 +482,10 @@ public final class ExtensionManager {
     }
 
     public void installFromUrl(String url, GeckoResult.Consumer<WebExtension> onDone) {
-        if (controller == null || url == null || url.trim().isEmpty()) return;
+        if (controller == null || url == null || url.trim().isEmpty()) {
+            if (onDone != null) onDone.accept(null);
+            return;
+        }
         final String target = url.trim();
         if (!isHttpUrl(target)) {
             toast("Install failed: invalid URL");
@@ -503,7 +508,14 @@ public final class ExtensionManager {
 
     /** Installs a local .xpi copied into the app cache dir (file:// install). */
     public void installFromFile(File xpi, GeckoResult.Consumer<WebExtension> onDone) {
-        if (controller == null || xpi == null || !xpi.exists()) return;
+        if (controller == null || xpi == null || !xpi.exists()) {
+            if (xpi != null && xpi.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                xpi.delete();
+            }
+            if (onDone != null) onDone.accept(null);
+            return;
+        }
         final String uri = Uri.fromFile(xpi).toString();
         controller.install(uri, WebExtensionController.INSTALLATION_METHOD_FROM_FILE)
                 .accept(ext -> {
@@ -521,7 +533,10 @@ public final class ExtensionManager {
     /** Turns an extension on/off (persisted by GeckoView across restarts). */
     public void setExtensionEnabled(WebExtension ext, boolean enabled,
                                     GeckoResult.Consumer<WebExtension> onDone) {
-        if (controller == null || ext == null) return;
+        if (controller == null || ext == null) {
+            if (onDone != null) onDone.accept(null);
+            return;
+        }
         GeckoResult<WebExtension> op = enabled
                 ? controller.enable(ext, WebExtensionController.EnableSource.USER)
                 : controller.disable(ext, WebExtensionController.EnableSource.USER);
@@ -545,7 +560,10 @@ public final class ExtensionManager {
     /** Allows/disallows an extension in Private/Incognito tabs. */
     public void setAllowedInPrivateBrowsing(WebExtension ext, boolean allowed,
                                             GeckoResult.Consumer<WebExtension> onDone) {
-        if (controller == null || ext == null) return;
+        if (controller == null || ext == null) {
+            if (onDone != null) onDone.accept(null);
+            return;
+        }
         controller.setAllowedInPrivateBrowsing(ext, allowed).accept(updated -> {
             if (updated != null) {
                 installed.put(updated.id, updated);
@@ -564,7 +582,10 @@ public final class ExtensionManager {
     }
 
     public void uninstall(WebExtension ext, GeckoResult.Consumer<Void> onDone) {
-        if (controller == null || ext == null) return;
+        if (controller == null || ext == null) {
+            if (onDone != null) onDone.accept(null);
+            return;
+        }
         controller.uninstall(ext).accept(v -> {
             removeExtensionState(ext.id);
             rebuildToolbar();
@@ -579,7 +600,10 @@ public final class ExtensionManager {
 
     /** Updates one extension. GeckoResult resolves null when already current. */
     public void updateExtension(WebExtension ext, GeckoResult.Consumer<WebExtension> onDone) {
-        if (controller == null || ext == null) return;
+        if (controller == null || ext == null) {
+            if (onDone != null) onDone.accept(null);
+            return;
+        }
         controller.update(ext).accept(updated -> {
             if (updated != null) {
                 installed.put(updated.id, updated);
@@ -608,7 +632,7 @@ public final class ExtensionManager {
             final List<WebExtension> snapshot = new ArrayList<>();
             if (extensions != null) {
                 for (WebExtension ext : extensions) {
-                    if (ext != null && !DROP_HELPER_ID.equals(ext.id)) {
+                    if (ext != null && !ext.isBuiltIn && !DROP_HELPER_ID.equals(ext.id)) {
                         snapshot.add(ext);
                     }
                 }
@@ -777,11 +801,15 @@ public final class ExtensionManager {
         final boolean wantEnabled = o.optBoolean("enabled", true);
         final String name = o.optString("name", id);
 
-        WebExtension existing = installed.get(id);
+        WebExtension existing = !id.isEmpty() ? installed.get(id) : null;
         if (existing != null) {
-            boolean isEnabled = existing.metaData != null && existing.metaData.enabled;
-            if (isEnabled != wantEnabled) setExtensionEnabled(existing, wantEnabled, null);
-            restoreNext(entries, index + 1, restored + 1, failed, failures, callback);
+            boolean isEnabled = existing.metaData == null || existing.metaData.enabled;
+            if (isEnabled != wantEnabled) {
+                setExtensionEnabled(existing, wantEnabled, updated ->
+                        restoreNext(entries, index + 1, restored + 1, failed, failures, callback));
+            } else {
+                restoreNext(entries, index + 1, restored + 1, failed, failures, callback);
+            }
             return;
         }
         if (!isHttpUrl(url)) {
@@ -795,10 +823,16 @@ public final class ExtensionManager {
                         recordInstallUrl(ext.id, url);
                         attachDelegates(ext);
                         installed.put(ext.id, ext);
-                        if (!wantEnabled) setExtensionEnabled(ext, false, null);
+                        if (!wantEnabled) {
+                            setExtensionEnabled(ext, false, updated ->
+                                    restoreNext(entries, index + 1, restored + 1, failed, failures, callback));
+                            return;
+                        }
+                        restoreNext(entries, index + 1, restored + 1, failed, failures, callback);
+                    } else {
+                        restoreNext(entries, index + 1, restored, failed + 1,
+                                failures + name + ": install returned no extension\n", callback);
                     }
-                    restoreNext(entries, index + 1, ext != null ? restored + 1 : restored,
-                            failed, failures, callback);
                 }, error -> restoreNext(entries, index + 1, restored, failed + 1,
                         failures + name + ": " + installErrorText(error) + "\n", callback));
     }
@@ -895,6 +929,7 @@ public final class ExtensionManager {
             title.setText("Extensions disabled");
             title.setTextColor(0xFFFFFFFF);
             title.setTextSize(17);
+            title.setTypeface(title.getTypeface(), Typeface.BOLD);
             title.setGravity(Gravity.CENTER);
             content.addView(title);
             TextView msg = new TextView(activity);
@@ -1243,8 +1278,9 @@ public final class ExtensionManager {
     private void rebuildToolbar() {
         final LinearLayout container = toolbarContainer;
         if (container == null) return;
-        final int generation = ++toolbarGeneration;
-        Runnable rebuild = () -> {
+        runOnMain(() -> {
+            if (toolbarContainer != container) return;
+            final int generation = ++toolbarGeneration;
             try {
                 Context c = container.getContext();
                 container.removeAllViews();
@@ -1271,9 +1307,7 @@ public final class ExtensionManager {
             } catch (Exception e) {
                 Log.w(TAG, "rebuildToolbar failed", e);
             }
-        };
-        if (Looper.myLooper() == Looper.getMainLooper()) rebuild.run();
-        else main.post(rebuild);
+        });
     }
 
     /** [EXTMENU] The toolbar actions that are shown: those of extensions that are not turned off. */
@@ -1443,9 +1477,11 @@ public final class ExtensionManager {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(c, 12), dp(c, 10), dp(c, 14), dp(c, 10));
         row.setBackgroundResource(R.drawable.bg_glass_menu_item);
-        row.setClickable(true);
-        row.setFocusable(true);
-        row.setAlpha(action.enabled == null || action.enabled ? 1f : 0.4f);
+        final boolean actionEnabled = !Boolean.FALSE.equals(action.enabled);
+        row.setClickable(actionEnabled);
+        row.setFocusable(actionEnabled);
+        row.setEnabled(actionEnabled);
+        row.setAlpha(actionEnabled ? 1f : 0.4f);
 
         final ImageView icon = new ImageView(c);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -1490,14 +1526,16 @@ public final class ExtensionManager {
             row.addView(badge, blp);
         }
 
-        row.setOnClickListener(v -> {
-            dismissExtensionMenu();
-            try {
-                action.click();   // opens the popup via onTogglePopup if defined
-            } catch (Exception e) {
-                Log.w(TAG, "action click failed", e);
-            }
-        });
+        if (actionEnabled) {
+            row.setOnClickListener(v -> {
+                dismissExtensionMenu();
+                try {
+                    action.click();   // opens the popup via onTogglePopup if defined
+                } catch (Exception e) {
+                    Log.w(TAG, "action click failed", e);
+                }
+            });
+        }
         return row;
     }
 
@@ -1537,44 +1575,55 @@ public final class ExtensionManager {
         final Activity activity = currentActivity;
         if (!isUiAvailable(activity) || runtime == null) return null;
         dismissActiveActionPopup();
+        GeckoSession popupSession = null;
+        GeckoView surface = null;
         try {
-            final GeckoSession popupSession = new GeckoSession();
+            popupSession = new GeckoSession();
             final Dialog dialog = new Dialog(activity);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             attachPopupDelegates(activity, popupSession, dialog);
 
-            GeckoView surface = new GeckoView(activity);
+            surface = new GeckoView(activity);
             surface.setBackgroundColor(Color.TRANSPARENT);
             dialog.setContentView(surface);
             if (dialog.getWindow() != null) {
                 dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             }
 
+            final GeckoSession sessionRef = popupSession;
+            final GeckoView surfaceRef = surface;
             activePopupDialog = dialog;
-            activePopupSession = popupSession;
+            activePopupSession = sessionRef;
             activePopupExtensionId = extension != null ? extension.id : null;
 
-            surface.setSession(popupSession);
-            popupSession.open(runtime);
+            surfaceRef.setSession(sessionRef);
+            sessionRef.open(runtime);
             dialog.show();
             // [RESIZE] 340dp x 420dp, but never more than 90% of the app window, and worked out
             // again if the window is resized while the popup is open.
             fitActionPopup(activity, dialog);
             DialogFit.followResize(activity, dialog, () -> fitActionPopup(activity, dialog));
-            // [P3] One tracker owns the dismiss event: it closes the popup
-            // session AND removes the dialog from dialogsByActivity.
+            // [P3] One tracker owns the dismiss event: releases the view, closes the popup
+            // session, AND removes the dialog from dialogsByActivity.
             trackDialog(activity, dialog, () -> {
                 if (activePopupDialog == dialog) {
                     activePopupDialog = null;
                     activePopupSession = null;
                     activePopupExtensionId = null;
                 }
-                try { popupSession.close(); } catch (Exception ignored) {}
+                try { surfaceRef.releaseSession(); } catch (Exception ignored) {}
+                try { sessionRef.close(); } catch (Exception ignored) {}
             });
-            return GeckoResult.fromValue(popupSession);
+            return GeckoResult.fromValue(sessionRef);
         } catch (Exception e) {
             Log.w(TAG, "could not open extension popup", e);
             dismissActiveActionPopup();
+            if (surface != null) {
+                try { surface.releaseSession(); } catch (Exception ignored) {}
+            }
+            if (popupSession != null) {
+                try { popupSession.close(); } catch (Exception ignored) {}
+            }
             return null;
         }
     }
@@ -1845,6 +1894,7 @@ public final class ExtensionManager {
         titleView.setText(title);
         titleView.setTextColor(0xFFFFFFFF);
         titleView.setTextSize(17);
+        titleView.setTypeface(titleView.getTypeface(), Typeface.BOLD);
         titleView.setGravity(Gravity.CENTER);
         content.addView(titleView);
 
@@ -1881,7 +1931,7 @@ public final class ExtensionManager {
 
         TextView cancel = dialogButton(c, "Cancel", false);
         TextView confirm = dialogButton(c, verb, false);
-        confirm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        confirm.setTypeface(confirm.getTypeface(), Typeface.BOLD);
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(c, 44), 1f);
