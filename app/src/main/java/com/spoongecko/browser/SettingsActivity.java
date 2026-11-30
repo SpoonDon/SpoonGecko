@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -26,6 +27,7 @@ import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.StorageController;
 
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -51,8 +53,11 @@ public class SettingsActivity extends Activity {
     private TextView valAutoplay;
     private TextView valTracking;
     private TextView valDoh;
+    private TextView valAppUpdateStatus;
+    private TextView valAppUpdateInterval;
     private TextView valAbout;
     private TextView valGeckoView;
+    private boolean checkingAppUpdate = false;
 
     private HistoryStore historyStore;
     private BookmarkRepository bookmarkRepo;
@@ -100,6 +105,8 @@ public class SettingsActivity extends Activity {
         valAutoplay = findViewById(R.id.val_autoplay);
         valTracking = findViewById(R.id.val_tracking);
         valDoh = findViewById(R.id.val_doh);
+        valAppUpdateStatus = findViewById(R.id.val_app_update_status);
+        valAppUpdateInterval = findViewById(R.id.val_app_update_interval);
         valAbout = findViewById(R.id.val_about);
         valGeckoView = findViewById(R.id.val_geckoview);
 
@@ -168,6 +175,8 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_clear_data).setOnClickListener(v -> showClearDataDialog());
 
         findViewById(R.id.row_app_permissions).setOnClickListener(v -> openAppPermissions());
+        findViewById(R.id.row_app_update_check).setOnClickListener(v -> checkForAppUpdate());
+        findViewById(R.id.row_app_update_interval).setOnClickListener(v -> pickAppUpdateInterval());
     }
 
     private void wireSwitchRow(int rowId, Switch sw, Consumer<Boolean> onChanged) {
@@ -201,6 +210,9 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (AppUpdateManager.handleActivityResult(this, requestCode)) {
+            return;
+        }
         if (bookmarkSync != null && bookmarkSync.handleActivityResult(requestCode, resultCode, data)) {
             return;
         }
@@ -208,6 +220,7 @@ public class SettingsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        AppUpdateManager.dismissDialogs(this);
         for (Dialog d : new ArrayList<>(activeDialogs)) {
             try {
                 if (d.isShowing()) d.dismiss();
@@ -277,6 +290,34 @@ public class SettingsActivity extends Activity {
         valAutoplay.setText(BrowserSettings.getAutoplayPolicy(this).displayName);
         valTracking.setText(BrowserSettings.getTrackingLevel(this).displayName);
         valDoh.setText(BrowserSettings.dohSummary(this));
+
+        if (valAppUpdateInterval != null) {
+            valAppUpdateInterval.setText(BrowserSettings.getAppUpdateInterval(this).displayName);
+        }
+        if (valAppUpdateStatus != null) {
+            if (checkingAppUpdate) {
+                valAppUpdateStatus.setText("Checking GitHub Releases\u2026");
+                valAppUpdateStatus.setTextColor(0x99FFFFFF);
+            } else {
+                final AppUpdateClient.ReleaseInfo cached =
+                        AppUpdateManager.getCachedAvailableUpdate(this);
+                if (cached != null) {
+                    valAppUpdateStatus.setText("Update available: " + cached.tagName);
+                    valAppUpdateStatus.setTextColor(0xFF64B5FF);
+                } else {
+                    final long lastCheck = BrowserSettings.getLastAppUpdateCheckMs(this);
+                    if (lastCheck > 0L) {
+                        final Date when = new Date(lastCheck);
+                        valAppUpdateStatus.setText("Last checked "
+                                + DateFormat.getMediumDateFormat(this).format(when)
+                                + " " + DateFormat.getTimeFormat(this).format(when));
+                    } else {
+                        valAppUpdateStatus.setText("Check GitHub Releases for a new version");
+                    }
+                    valAppUpdateStatus.setTextColor(0x99FFFFFF);
+                }
+            }
+        }
 
         valAbout.setText(versionLabel());
         if (valGeckoView != null) {
@@ -407,6 +448,67 @@ public class SettingsActivity extends Activity {
             BrowserSettings.setTrackingLevel(this, levels[idx]);
             BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
             refreshValues();
+        });
+    }
+
+    private void pickAppUpdateInterval() {
+        final BrowserSettings.AppUpdateInterval[] intervals =
+                BrowserSettings.AppUpdateInterval.values();
+        final BrowserSettings.AppUpdateInterval current =
+                BrowserSettings.getAppUpdateInterval(this);
+        final String[] labels = new String[intervals.length];
+        int selected = 0;
+        for (int i = 0; i < intervals.length; i++) {
+            labels[i] = intervals[i].displayName;
+            if (intervals[i] == current) selected = i;
+        }
+        showGlassOptionDialog("Auto-update check", labels, selected, idx -> {
+            final BrowserSettings.AppUpdateInterval chosen = intervals[idx];
+            BrowserSettings.setAppUpdateInterval(this, chosen);
+            AppUpdateManager.reschedule(this);
+            if (chosen != BrowserSettings.AppUpdateInterval.NEVER) {
+                AppUpdateManager.requestNotificationPermissionIfNeeded(this, false);
+            }
+            refreshValues();
+        });
+    }
+
+    private void checkForAppUpdate() {
+        if (checkingAppUpdate) return;
+        checkingAppUpdate = true;
+        refreshValues();
+        AppUpdateManager.checkAsync(this, false, outcome -> {
+            checkingAppUpdate = false;
+            if (isFinishing() || isDestroyed()) return;
+            refreshValues();
+            switch (outcome.type) {
+                case UPDATE_AVAILABLE:
+                    AppUpdateManager.showUpdateDialog(
+                            this, outcome.release, outcome.installedVersion, this::refreshValues);
+                    break;
+                case UP_TO_DATE:
+                    Toast.makeText(
+                            this,
+                            "SpoonGecko is up to date ("
+                                    + AppVersion.displayTag(outcome.installedVersion) + ")",
+                            Toast.LENGTH_SHORT).show();
+                    break;
+                case NO_RELEASES:
+                    Toast.makeText(
+                            this,
+                            "No published GitHub releases found yet",
+                            Toast.LENGTH_SHORT).show();
+                    break;
+                case ERROR:
+                default:
+                    final String err = outcome.errorMessage != null && !outcome.errorMessage.isEmpty()
+                            ? outcome.errorMessage : "Network error";
+                    Toast.makeText(
+                            this,
+                            "Update check failed: " + err,
+                            Toast.LENGTH_SHORT).show();
+                    break;
+            }
         });
     }
 

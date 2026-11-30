@@ -341,7 +341,14 @@ public class MainActivity extends Activity
         dragDrop.setFaviconListener(this::onFaviconFromPort);
         // [DOWNLOAD] leftovers of a run that was killed. Only the first window of the process may
         // do this: a window opened later would clear the notifications of downloads in progress.
-        if (firstWindow) DownloadEngine.get(this).clearStaleNotifications();
+        if (firstWindow) {
+            DownloadEngine.get(this).clearStaleNotifications();
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (!destroying && !isFinishing() && !isDestroyed()) {
+                    AppUpdateManager.maybeAutoCheckIfDue(this);
+                }
+            }, 5000L);
+        }
         // -------------------------------------------------------------------------
 
         restoreTabs(savedInstanceState);
@@ -352,14 +359,18 @@ public class MainActivity extends Activity
         // was picked in "Open with"). Only on a fresh start: when Android re-creates the activity
         // it hands back savedInstanceState, and the same intent must not open the page again.
         if (savedInstanceState == null) {
-            final String initialUrl = safeWebUrl(getIntent() != null
-                    ? getIntent().getStringExtra(EXTRA_INITIAL_URL) : null);
+            final Intent launchIntent = getIntent();
+            final String initialUrl = safeWebUrl(launchIntent != null
+                    ? launchIntent.getStringExtra(EXTRA_INITIAL_URL) : null);
             if (initialUrl != null) {
                 navigateToUrl(initialUrl);
                 updateToolbarState();
                 updateTabCount();
+            } else if (launchIntent != null
+                    && AppUpdateManager.ACTION_SHOW_UPDATE.equals(launchIntent.getAction())) {
+                handleShowAppUpdateIntent();
             } else {
-                openLinkFromIntent(getIntent());
+                openLinkFromIntent(launchIntent);
             }
         }
     }
@@ -378,9 +389,37 @@ public class MainActivity extends Activity
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (destroying || tabManager == null) return;
+        if (intent != null && AppUpdateManager.ACTION_SHOW_UPDATE.equals(intent.getAction())) {
+            setIntent(intent);
+            handleShowAppUpdateIntent();
+            return;
+        }
         if (linkFromIntent(intent) == null) return;
         setIntent(intent);
         openLinkFromIntent(intent);
+    }
+
+    private void handleShowAppUpdateIntent() {
+        if (destroying || isFinishing() || isDestroyed()) return;
+        if (tabSwitcher != null) tabSwitcher.dismiss();
+        if (popups != null) popups.dismissAll();
+        if (historyDialog != null) historyDialog.dismiss();
+        if (bookmarksDialog != null) bookmarksDialog.dismiss();
+
+        final AppUpdateClient.ReleaseInfo cached =
+                AppUpdateManager.getCachedAvailableUpdate(this);
+        if (cached != null) {
+            AppUpdateManager.showUpdateDialog(
+                    this, cached, AppUpdateManager.getInstalledVersionName(this), null);
+            return;
+        }
+        AppUpdateManager.checkAsync(this, false, outcome -> {
+            if (destroying || isFinishing() || isDestroyed()) return;
+            if (outcome.type == AppUpdateManager.CheckOutcome.Type.UPDATE_AVAILABLE) {
+                AppUpdateManager.showUpdateDialog(
+                        this, outcome.release, outcome.installedVersion, null);
+            }
+        });
     }
 
     private static String safeWebUrl(String raw) {
@@ -2031,6 +2070,9 @@ public class MainActivity extends Activity
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (AppUpdateManager.handleActivityResult(this, requestCode)) {
+            return;
+        }
         if (bookmarkSync != null && bookmarkSync.handleActivityResult(requestCode, resultCode, data)) {
             return;
         }
@@ -2385,6 +2427,7 @@ public class MainActivity extends Activity
         // has leaked window" in the log). The permission and site dialogs are tracked for exactly
         // this moment but were never closed, and the two local-network ones were not even kept.
         if (dialogs != null) dialogs.dismissAll();
+        AppUpdateManager.dismissDialogs(this);
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window

@@ -58,6 +58,7 @@ public class App extends Application {
                 system.uncaughtException(thread, throwable);
             }
         });
+        AppUpdateManager.ensureScheduled(this);
     }
 
     private static void writeCrash(Context c, Thread thread, Throwable throwable) {

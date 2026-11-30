@@ -35,6 +35,13 @@ final class BrowserSettings {
     private static final String KEY_CUSTOM_DOH_URI = "pref_custom_doh_uri";
     private static final String KEY_DNS_BOOTSTRAP_IP = "pref_dns_bootstrap_ip";
     private static final String KEY_DNS_ALLOW_LOCAL = "pref_dns_allow_local";
+    private static final String KEY_APP_UPDATE_INTERVAL = "pref_app_update_interval";
+    private static final String KEY_APP_UPDATE_LAST_CHECK = "pref_app_update_last_check";
+    private static final String KEY_APP_UPDATE_LAST_NOTIFIED_TAG = "pref_app_update_last_notified_tag";
+    private static final String KEY_APP_UPDATE_SKIPPED_TAG = "pref_app_update_skipped_tag";
+    private static final String KEY_APP_UPDATE_CACHED_JSON = "pref_app_update_cached_json";
+    private static final String KEY_APP_UPDATE_CACHED_ETAG = "pref_app_update_cached_etag";
+    private static final String KEY_APP_UPDATE_NOTIF_ASKED = "pref_app_update_notif_asked";
 
     private static final Pattern NUMERIC_IPV4 = Pattern.compile(
             "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
@@ -178,6 +185,32 @@ final class BrowserSettings {
                 }
             }
             return DEFAULT;
+        }
+    }
+
+    enum AppUpdateInterval {
+        DAILY("daily", "Daily", 1L),
+        WEEKLY("weekly", "Weekly", 7L),
+        MONTHLY("monthly", "Monthly", 30L),
+        NEVER("never", "Never (manual check only)", 0L);
+
+        final String key;
+        final String displayName;
+        final long days;
+
+        AppUpdateInterval(String key, String displayName, long days) {
+            this.key = key;
+            this.displayName = displayName;
+            this.days = days;
+        }
+
+        static AppUpdateInterval fromKey(String key) {
+            if (key != null) {
+                for (AppUpdateInterval interval : values()) {
+                    if (interval.key.equals(key)) return interval;
+                }
+            }
+            return DAILY;
         }
     }
 
@@ -413,5 +446,70 @@ final class BrowserSettings {
         } catch (RuntimeException e) {
             Log.w(TAG, "could not set Gecko pref " + pref, e);
         }
+    }
+
+    // App updates
+    static AppUpdateInterval getAppUpdateInterval(Context ctx) {
+        return AppUpdateInterval.fromKey(
+                prefs(ctx).getString(KEY_APP_UPDATE_INTERVAL, AppUpdateInterval.DAILY.key));
+    }
+
+    static void setAppUpdateInterval(Context ctx, AppUpdateInterval interval) {
+        if (interval == null) return;
+        prefs(ctx).edit().putString(KEY_APP_UPDATE_INTERVAL, interval.key).apply();
+    }
+
+    static long getLastAppUpdateCheckMs(Context ctx) {
+        return prefs(ctx).getLong(KEY_APP_UPDATE_LAST_CHECK, 0L);
+    }
+
+    static void setLastAppUpdateCheckMs(Context ctx, long timeMs) {
+        prefs(ctx).edit().putLong(KEY_APP_UPDATE_LAST_CHECK, Math.max(0L, timeMs)).apply();
+    }
+
+    static String getLastNotifiedAppVersion(Context ctx) {
+        return prefs(ctx).getString(KEY_APP_UPDATE_LAST_NOTIFIED_TAG, "");
+    }
+
+    static void setLastNotifiedAppVersion(Context ctx, String tag) {
+        prefs(ctx).edit().putString(KEY_APP_UPDATE_LAST_NOTIFIED_TAG, tag == null ? "" : tag).apply();
+    }
+
+    static String getSkippedAppVersion(Context ctx) {
+        return prefs(ctx).getString(KEY_APP_UPDATE_SKIPPED_TAG, "");
+    }
+
+    static void setSkippedAppVersion(Context ctx, String tag) {
+        prefs(ctx).edit().putString(KEY_APP_UPDATE_SKIPPED_TAG, tag == null ? "" : tag).apply();
+    }
+
+    static String getCachedReleaseJson(Context ctx) {
+        return prefs(ctx).getString(KEY_APP_UPDATE_CACHED_JSON, "");
+    }
+
+    static String getCachedReleaseEtag(Context ctx) {
+        return prefs(ctx).getString(KEY_APP_UPDATE_CACHED_ETAG, "");
+    }
+
+    static void saveCachedRelease(Context ctx, String etag, String json) {
+        prefs(ctx).edit()
+                .putString(KEY_APP_UPDATE_CACHED_ETAG, etag == null ? "" : etag)
+                .putString(KEY_APP_UPDATE_CACHED_JSON, json == null ? "" : json)
+                .apply();
+    }
+
+    static void clearCachedRelease(Context ctx) {
+        prefs(ctx).edit()
+                .remove(KEY_APP_UPDATE_CACHED_ETAG)
+                .remove(KEY_APP_UPDATE_CACHED_JSON)
+                .apply();
+    }
+
+    static boolean wasAppUpdateNotificationAsked(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_APP_UPDATE_NOTIF_ASKED, false);
+    }
+
+    static void markAppUpdateNotificationAsked(Context ctx) {
+        prefs(ctx).edit().putBoolean(KEY_APP_UPDATE_NOTIF_ASKED, true).apply();
     }
 }

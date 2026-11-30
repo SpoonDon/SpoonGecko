@@ -1,0 +1,300 @@
+package com.spoongecko.browser;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+
+/**
+ * Lightweight GitHub Releases API client for SpoonDon/SpoonGecko.
+ * Fetches the latest published release metadata without requiring GeckoRuntime.
+ */
+final class AppUpdateClient {
+
+    static final String GITHUB_OWNER = "SpoonDon";
+    static final String GITHUB_REPO = "SpoonGecko";
+    static final String GITHUB_LATEST_RELEASE_URL =
+            "https://api.github.com/repos/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases/latest";
+    static final String GITHUB_RELEASES_PAGE_URL =
+            "https://github.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases";
+
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 15_000;
+    private static final int MAX_RESPONSE_BYTES = 1024 * 1024;
+
+    static final class ReleaseInfo {
+        final String tagName;
+        final String versionName;
+        final String releaseName;
+        final String body;
+        final String htmlUrl;
+        final String publishedAt;
+        final String apkDownloadUrl;
+        final String apkFileName;
+        final long apkSizeBytes;
+
+        ReleaseInfo(String tagName, String versionName, String releaseName, String body,
+                    String htmlUrl, String publishedAt, String apkDownloadUrl,
+                    String apkFileName, long apkSizeBytes) {
+            this.tagName = tagName;
+            this.versionName = versionName;
+            this.releaseName = releaseName;
+            this.body = body;
+            this.htmlUrl = htmlUrl;
+            this.publishedAt = publishedAt;
+            this.apkDownloadUrl = apkDownloadUrl;
+            this.apkFileName = apkFileName;
+            this.apkSizeBytes = apkSizeBytes;
+        }
+
+        String toJsonString() {
+            try {
+                final JSONObject o = new JSONObject();
+                o.put("tagName", tagName);
+                o.put("versionName", versionName);
+                o.put("releaseName", releaseName);
+                o.put("body", body);
+                o.put("htmlUrl", htmlUrl);
+                o.put("publishedAt", publishedAt);
+                if (apkDownloadUrl != null) o.put("apkDownloadUrl", apkDownloadUrl);
+                if (apkFileName != null) o.put("apkFileName", apkFileName);
+                o.put("apkSizeBytes", apkSizeBytes);
+                return o.toString();
+            } catch (JSONException e) {
+                return null;
+            }
+        }
+
+        static ReleaseInfo fromJsonString(String json) {
+            if (json == null || json.trim().isEmpty()) return null;
+            try {
+                final JSONObject o = new JSONObject(json);
+                final String tagName = o.optString("tagName", "").trim();
+                final String versionName = o.optString("versionName", "").trim();
+                if (tagName.isEmpty() || versionName.isEmpty()) return null;
+                final String apkUrl = o.optString("apkDownloadUrl", "").trim();
+                final String apkName = o.optString("apkFileName", "").trim();
+                return new ReleaseInfo(
+                        tagName,
+                        versionName,
+                        o.optString("releaseName", tagName),
+                        o.optString("body", ""),
+                        o.optString("htmlUrl", GITHUB_RELEASES_PAGE_URL),
+                        o.optString("publishedAt", ""),
+                        apkUrl.isEmpty() ? null : apkUrl,
+                        apkName.isEmpty() ? null : apkName,
+                        o.optLong("apkSizeBytes", -1L));
+            } catch (JSONException e) {
+                return null;
+            }
+        }
+    }
+
+    static final class FetchResult {
+        enum Status { OK, NOT_MODIFIED, NO_RELEASES, RATE_LIMITED, ERROR }
+
+        final Status status;
+        final ReleaseInfo release;
+        final String etag;
+        final String errorMessage;
+
+        private FetchResult(Status status, ReleaseInfo release, String etag, String errorMessage) {
+            this.status = status;
+            this.release = release;
+            this.etag = etag;
+            this.errorMessage = errorMessage;
+        }
+
+        static FetchResult ok(ReleaseInfo release, String etag) {
+            return new FetchResult(Status.OK, release, etag, null);
+        }
+
+        static FetchResult notModified(String etag) {
+            return new FetchResult(Status.NOT_MODIFIED, null, etag, null);
+        }
+
+        static FetchResult noReleases() {
+            return new FetchResult(Status.NO_RELEASES, null, null, null);
+        }
+
+        static FetchResult rateLimited() {
+            return new FetchResult(Status.RATE_LIMITED, null, null,
+                    "GitHub API rate limit reached. Try again later.");
+        }
+
+        static FetchResult error(String message) {
+            return new FetchResult(Status.ERROR, null, null, message);
+        }
+    }
+
+    private AppUpdateClient() {}
+
+    static FetchResult fetchLatestRelease(String installedVersion, String ifNoneMatchEtag,
+                                            String[] deviceAbis) {
+        HttpURLConnection conn = null;
+        try {
+            final URL url = new URL(GITHUB_LATEST_RELEASE_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            final String uaVer = (installedVersion == null || installedVersion.trim().isEmpty())
+                    ? "0.0.1" : installedVersion.trim();
+            conn.setRequestProperty("User-Agent", "SpoonGecko/" + uaVer + " (Android)");
+            if (ifNoneMatchEtag != null && !ifNoneMatchEtag.trim().isEmpty()) {
+                conn.setRequestProperty("If-None-Match", ifNoneMatchEtag.trim());
+            }
+
+            final int code = conn.getResponseCode();
+            final String responseEtag = conn.getHeaderField("ETag");
+
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                return FetchResult.notModified(responseEtag != null ? responseEtag : ifNoneMatchEtag);
+            }
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                return FetchResult.noReleases();
+            }
+            if (code == 403 || code == 429) {
+                final String remaining = conn.getHeaderField("X-RateLimit-Remaining");
+                if (code == 429 || "0".equals(remaining)) {
+                    return FetchResult.rateLimited();
+                }
+                return FetchResult.error("GitHub returned HTTP " + code);
+            }
+            if (code < 200 || code >= 300) {
+                return FetchResult.error("GitHub returned HTTP " + code);
+            }
+
+            final String body = readFully(conn.getInputStream());
+            final ReleaseInfo info = parseReleaseJson(body, deviceAbis);
+            if (info == null) {
+                return FetchResult.error("Invalid release response from GitHub");
+            }
+            return FetchResult.ok(info, responseEtag);
+        } catch (IOException e) {
+            final String msg = e.getMessage();
+            return FetchResult.error(msg != null && !msg.trim().isEmpty()
+                    ? msg.trim() : "Network error");
+        } catch (RuntimeException e) {
+            return FetchResult.error("Update check failed");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static ReleaseInfo parseReleaseJson(String json, String[] deviceAbis) {
+        if (json == null || json.trim().isEmpty()) return null;
+        try {
+            final JSONObject root = new JSONObject(json);
+            if (root.optBoolean("draft", false)) return null;
+
+            final String tagName = root.optString("tag_name", "").trim();
+            if (tagName.isEmpty()) return null;
+            final String versionName = AppVersion.stripLeadingV(tagName);
+            if (AppVersion.parse(versionName) == null) return null;
+
+            String releaseName = root.optString("name", "").trim();
+            if (releaseName.isEmpty()) releaseName = tagName;
+
+            final String body = root.optString("body", "").trim();
+            String htmlUrl = root.optString("html_url", "").trim();
+            if (!isHttpUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
+            final String publishedAt = root.optString("published_at", "").trim();
+
+            String bestApkUrl = null;
+            String bestApkName = null;
+            long bestApkSize = -1L;
+            int bestScore = Integer.MIN_VALUE;
+
+            final JSONArray assets = root.optJSONArray("assets");
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    final JSONObject asset = assets.optJSONObject(i);
+                    if (asset == null) continue;
+                    final String name = asset.optString("name", "").trim();
+                    final String dlUrl = asset.optString("browser_download_url", "").trim();
+                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isHttpUrl(dlUrl)) {
+                        continue;
+                    }
+                    final int score = scoreApkAsset(name, deviceAbis);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestApkUrl = dlUrl;
+                        bestApkName = name;
+                        final long sz = asset.optLong("size", -1L);
+                        bestApkSize = sz > 0L ? sz : -1L;
+                    }
+                }
+            }
+
+            return new ReleaseInfo(tagName, versionName, releaseName, body, htmlUrl,
+                    publishedAt, bestApkUrl, bestApkName, bestApkSize);
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private static int scoreApkAsset(String fileName, String[] deviceAbis) {
+        final String lower = fileName.toLowerCase(Locale.ROOT);
+        int score = 100;
+        if (lower.contains("unsigned")) score -= 80;
+        if (lower.contains("debug")) score -= 60;
+
+        boolean mentionsKnownAbi = false;
+        if (deviceAbis != null) {
+            for (int i = 0; i < deviceAbis.length; i++) {
+                final String abi = deviceAbis[i] == null ? "" : deviceAbis[i].toLowerCase(Locale.ROOT);
+                if (!abi.isEmpty() && lower.contains(abi)) {
+                    score += (50 - i * 10);
+                    mentionsKnownAbi = true;
+                    break;
+                }
+            }
+        }
+        if (!mentionsKnownAbi) {
+            if (lower.contains("arm64-v8a") || lower.contains("armeabi-v7a")
+                    || lower.contains("x86_64") || lower.contains("x86")) {
+                score -= 30;
+            } else {
+                // Universal / single-ABI release APK such as SpoonGecko-v1.2.3.apk
+                score += 20;
+            }
+        }
+        return score;
+    }
+
+    private static boolean isHttpUrl(String url) {
+        if (url == null) return false;
+        final String lower = url.toLowerCase(Locale.ROOT);
+        return lower.startsWith("https://") || lower.startsWith("http://");
+    }
+
+    private static String readFully(InputStream in) throws IOException {
+        if (in == null) return "";
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        final byte[] buf = new byte[8192];
+        int total = 0;
+        try (InputStream stream = in) {
+            int n;
+            while ((n = stream.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_RESPONSE_BYTES) {
+                    throw new IOException("Release metadata response too large");
+                }
+                out.write(buf, 0, n);
+            }
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+}
