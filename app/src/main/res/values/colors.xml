@@ -25,6 +25,7 @@
     <color name="glass_accent_blue_soft">#260A84FF</color>
     <color name="glass_accent_blue_border">#800A84FF</color>
     <color name="glass_accent_blue_ripple">#380A84FF</color>
+    <color name="glass_accent_blue_text">#FF64B5FF</color>
 
     <!-- Incognito Amethyst Glass -->
     <color name="glass_incognito_top">#FA120B22</color>

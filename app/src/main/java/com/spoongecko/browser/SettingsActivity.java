@@ -22,6 +22,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.mozilla.geckoview.GeckoRuntime;
+import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.StorageController;
 
 import java.util.ArrayList;
@@ -51,6 +52,7 @@ public class SettingsActivity extends Activity {
     private TextView valTracking;
     private TextView valDoh;
     private TextView valAbout;
+    private TextView valGeckoView;
 
     private HistoryStore historyStore;
     private BookmarkRepository bookmarkRepo;
@@ -99,6 +101,7 @@ public class SettingsActivity extends Activity {
         valTracking = findViewById(R.id.val_tracking);
         valDoh = findViewById(R.id.val_doh);
         valAbout = findViewById(R.id.val_about);
+        valGeckoView = findViewById(R.id.val_geckoview);
 
         wireRows();
         refreshValues();
@@ -276,6 +279,9 @@ public class SettingsActivity extends Activity {
         valDoh.setText(BrowserSettings.dohSummary(this));
 
         valAbout.setText(versionLabel());
+        if (valGeckoView != null) {
+            valGeckoView.setText(geckoViewVersionLabel());
+        }
     }
 
     private void setSwitchSilently(Switch sw, boolean checked, Consumer<Boolean> onChanged) {
@@ -306,6 +312,52 @@ public class SettingsActivity extends Activity {
         } catch (Exception e) {
             return "SpoonGecko";
         }
+    }
+
+    private static String geckoViewVersionLabel() {
+        String version = readGeckoBuildConfigField("MOZ_APP_VERSION");
+        if (version == null) version = readGeckoBuildConfigField("MOZILLA_VERSION");
+        if (version == null) version = readGeckoBuildConfigField("GRE_MILESTONE");
+        if (version == null) {
+            version = extractRvVersion(GeckoSession.getDefaultUserAgent());
+        }
+        final String buildId = readGeckoBuildConfigField("MOZ_APP_BUILDID");
+        if (version == null || version.isEmpty()) {
+            return buildId != null && !buildId.isEmpty()
+                    ? "GeckoView (" + buildId + ")"
+                    : "GeckoView";
+        }
+        return buildId != null && !buildId.isEmpty()
+                ? "GeckoView " + version + " (" + buildId + ")"
+                : "GeckoView " + version;
+    }
+
+    private static String readGeckoBuildConfigField(String fieldName) {
+        try {
+            final Object value = Class.forName("org.mozilla.geckoview.BuildConfig")
+                    .getField(fieldName)
+                    .get(null);
+            if (value instanceof String) {
+                final String trimmed = ((String) value).trim();
+                if (!trimmed.isEmpty()) return trimmed;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String extractRvVersion(String userAgent) {
+        if (userAgent == null) return null;
+        final int idx = userAgent.indexOf("rv:");
+        if (idx < 0) return null;
+        int end = idx + 3;
+        while (end < userAgent.length()) {
+            final char ch = userAgent.charAt(end);
+            if (ch == ')' || ch == ';' || Character.isWhitespace(ch)) break;
+            end++;
+        }
+        final String rv = userAgent.substring(idx + 3, end).trim();
+        return rv.isEmpty() ? null : rv;
     }
 
     // ------------------------------------------------------------------
