@@ -10,6 +10,111 @@
   let reconnectTimer = null;
   let reconnectAttempt = 0;
   let pageHidden = false;
+  let lastFaviconSentKey = "";
+  let spaFaviconTimer = null;
+
+  function resolveAbsUrl(raw) {
+    if (!raw) return "";
+    try {
+      const u = new URL(raw, document.baseURI || location.href);
+      if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "data:") {
+        return u.href;
+      }
+    } catch (ignored) {}
+    return "";
+  }
+
+  function isSvgCandidate(href, typeAttr) {
+    if (typeAttr && typeAttr.toLowerCase().indexOf("svg") !== -1) return true;
+    const lower = href.toLowerCase();
+    if (lower.startsWith("data:image/svg+xml")) return true;
+    const q = lower.indexOf("?");
+    const h = lower.indexOf("#");
+    let end = lower.length;
+    if (q !== -1 && q < end) end = q;
+    if (h !== -1 && h < end) end = h;
+    return lower.slice(0, end).endsWith(".svg");
+  }
+
+  function parseMaxIconSize(sizesAttr) {
+    if (!sizesAttr) return 0;
+    const parts = String(sizesAttr).trim().toLowerCase().split(/\s+/);
+    let best = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const m = parts[i].match(/^(\d+)x(\d+)$/);
+      if (m) {
+        const w = parseInt(m[1], 10);
+        const h = parseInt(m[2], 10);
+        const sz = Math.max(w || 0, h || 0);
+        if (sz > best) best = sz;
+      }
+    }
+    return best;
+  }
+
+  function pickBestFaviconUrl() {
+    const links = document.querySelectorAll(
+      'link[rel~="icon"], link[rel~="apple-touch-icon"], link[rel~="apple-touch-icon-precomposed"]'
+    );
+    let bestUrl = "";
+    let bestScore = -1;
+    for (let i = 0; i < links.length; i++) {
+      const link = links[i];
+      const rawHref = link.getAttribute("href");
+      if (!rawHref) continue;
+      const abs = resolveAbsUrl(rawHref.trim());
+      if (!abs) continue;
+      const typeAttr = link.getAttribute("type") || "";
+      if (isSvgCandidate(abs, typeAttr)) continue;
+
+      const rel = (link.getAttribute("rel") || "").toLowerCase();
+      let score = rel.indexOf("apple-touch-icon") !== -1 ? 40 : 60;
+      const sz = parseMaxIconSize(link.getAttribute("sizes"));
+      if (sz >= 32 && sz <= 128) score += 30;
+      else if (sz > 128 && sz <= 256) score += 20;
+      else if (sz > 0 && sz < 32) score += 10;
+      else if (sz > 256) score += 12;
+
+      const lower = abs.toLowerCase();
+      if (lower.indexOf(".png") !== -1 || typeAttr.toLowerCase().indexOf("png") !== -1) score += 8;
+      else if (lower.indexOf(".webp") !== -1 || typeAttr.toLowerCase().indexOf("webp") !== -1) score += 6;
+      else if (lower.indexOf(".ico") !== -1) score += 4;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = abs;
+      }
+    }
+    return bestUrl;
+  }
+
+  function sendFavicon(force) {
+    if (!port || pageHidden) return;
+    const proto = location && location.protocol;
+    if (proto !== "http:" && proto !== "https:") return;
+    const pageUrl = location.href || "";
+    const iconUrl = pickBestFaviconUrl();
+    const fallbackUrl = location.origin ? (location.origin + "/favicon.ico") : "";
+    const key = pageUrl + "|" + iconUrl;
+    if (!force && key === lastFaviconSentKey) return;
+    lastFaviconSentKey = key;
+    try {
+      port.postMessage({
+        type: "favicon",
+        pageUrl: pageUrl,
+        iconUrl: iconUrl,
+        fallbackUrl: fallbackUrl
+      });
+    } catch (ignored) {}
+  }
+
+  function scheduleSpaFaviconCheck() {
+    if (spaFaviconTimer) clearTimeout(spaFaviconTimer);
+    spaFaviconTimer = setTimeout(() => {
+      spaFaviconTimer = null;
+      sendFavicon(false);
+    }, 300);
+  }
 
   function clearReconnectTimer() {
     if (reconnectTimer) {
@@ -29,6 +134,10 @@
 
   function disconnectPort() {
     clearReconnectTimer();
+    if (spaFaviconTimer) {
+      clearTimeout(spaFaviconTimer);
+      spaFaviconTimer = null;
+    }
     if (port) {
       try {
         port.disconnect();
@@ -49,6 +158,7 @@
         pendingDrops.clear();
         scheduleReconnect();
       });
+      sendFavicon(true);
     } catch (e) {
       port = null;
       scheduleReconnect();
@@ -59,7 +169,10 @@
     pageHidden = false;
     reconnectAttempt = 0;
     if (!port) connect();
+    else sendFavicon(false);
   });
+
+  window.addEventListener("popstate", scheduleSpaFaviconCheck);
 
   window.addEventListener("pagehide", () => {
     pageHidden = true;

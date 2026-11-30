@@ -97,11 +97,20 @@ final class DragDropController {
             Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<String, PendingDropOutcome> pendingOutcomes = new HashMap<>();
 
+    interface FaviconListener {
+        void onFaviconMessage(GeckoSession session, String pageUrl, String iconUrl, String fallbackUrl);
+    }
+
     private TextView dropBanner;
+    private FaviconListener faviconListener;
     private boolean dropHandledInCurrentDrag;
     private boolean destroyed;
 
     private final View.OnDragListener dragListener = this::onDragEvent;
+
+    void setFaviconListener(FaviconListener listener) {
+        this.faviconListener = listener;
+    }
 
     DragDropController(Activity activity,
                        GeckoView geckoView,
@@ -142,7 +151,7 @@ final class DragDropController {
                 port.setDelegate(new WebExtension.PortDelegate() {
                     @Override
                     public void onPortMessage(Object message, WebExtension.Port p) {
-                        handlePortMessage(message);
+                        handlePortMessage(sessionRef.get(), message);
                     }
 
                     @Override
@@ -610,10 +619,24 @@ final class DragDropController {
         });
     }
 
-    private void handlePortMessage(Object raw) {
+    private void handlePortMessage(GeckoSession session, Object raw) {
         if (!(raw instanceof JSONObject)) return;
         final JSONObject obj = (JSONObject) raw;
-        if (!"dropResult".equals(obj.optString("type"))) return;
+        final String type = obj.optString("type");
+        if ("favicon".equals(type)) {
+            final String pageUrl = obj.optString("pageUrl", "");
+            final String iconUrl = obj.optString("iconUrl", "");
+            final String fallbackUrl = obj.optString("fallbackUrl", "");
+            if (session != null && !pageUrl.isEmpty()) {
+                main.post(() -> {
+                    if (!destroyed && faviconListener != null) {
+                        faviconListener.onFaviconMessage(session, pageUrl, iconUrl, fallbackUrl);
+                    }
+                });
+            }
+            return;
+        }
+        if (!"dropResult".equals(type)) return;
         final String dropId = obj.optString("dropId", "");
         final boolean handled = obj.optBoolean("handled", false);
         main.post(() -> {

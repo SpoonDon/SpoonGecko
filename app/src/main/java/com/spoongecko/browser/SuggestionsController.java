@@ -33,6 +33,7 @@ public final class SuggestionsController {
 
     public interface Listener {
         void onSuggestionPicked(String url);
+        default void onUrlFocusChanged(boolean hasFocus) {}
     }
 
     private static final class SuggestionItem {
@@ -109,6 +110,7 @@ public final class SuggestionsController {
 
         urlBar.setOnFocusChangeListener((v, hasFocus) -> {
             if (!hasFocus) hide();
+            if (listener != null) listener.onUrlFocusChanged(hasFocus);
         });
 
         this.parentLayoutListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
@@ -283,6 +285,9 @@ public final class SuggestionsController {
 
         ViewHolder(View v) {
             this.icon = v.findViewById(R.id.row_icon);
+            if (this.icon != null) {
+                FaviconStore.applyRoundedOutline(this.icon, 4f);
+            }
             this.title = v.findViewById(R.id.row_title);
             this.sub = v.findViewById(R.id.row_subtitle);
         }
@@ -316,7 +321,13 @@ public final class SuggestionsController {
                 h = (ViewHolder) v.getTag();
             }
             final SuggestionItem item = data.get(pos);
-            h.icon.setImageResource(item.isSearch ? R.drawable.ic_search : R.drawable.ic_history);
+            if (item.isSearch) {
+                h.icon.setTag(R.id.tag_favicon_key, null);
+                h.icon.setImageResource(R.drawable.ic_search);
+                h.icon.setVisibility(View.VISIBLE);
+            } else {
+                FaviconStore.get(activity).bindInto(h.icon, item.targetUrl, R.drawable.ic_history, false);
+            }
             h.title.setText(item.title);
             h.sub.setText(item.subtitle);
             return v;

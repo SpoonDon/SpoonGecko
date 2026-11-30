@@ -23,15 +23,28 @@
             android:background="#14FFFFFF"
             android:paddingStart="10dp">
 
-            <TextView
-                android:id="@+id/card_icon"
+            <FrameLayout
                 android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:gravity="center"
-                android:textColor="@color/glass_text_primary"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:includeFontPadding="false" />
+                android:layout_height="20dp">
+
+                <TextView
+                    android:id="@+id/card_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:textColor="@color/glass_text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:includeFontPadding="false" />
+
+                <ImageView
+                    android:id="@+id/card_favicon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop"
+                    android:visibility="gone"
+                    android:importantForAccessibility="no" />
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/card_title"

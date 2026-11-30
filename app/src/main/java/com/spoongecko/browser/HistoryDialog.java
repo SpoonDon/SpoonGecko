@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -514,6 +515,7 @@ final class HistoryDialog {
         final boolean isHeader;
         final TextView headerText;
         final View mainArea;
+        final ImageView icon;
         final TextView title;
         final TextView sub;
         final TextView time;
@@ -524,6 +526,7 @@ final class HistoryDialog {
             this.isHeader = true;
             this.headerText = (TextView) headerView;
             this.mainArea = null;
+            this.icon = null;
             this.title = null;
             this.sub = null;
             this.time = null;
@@ -534,6 +537,10 @@ final class HistoryDialog {
             this.isHeader = false;
             this.headerText = null;
             this.mainArea = itemView.findViewById(R.id.row_main);
+            this.icon = itemView.findViewById(R.id.row_icon);
+            if (this.icon != null) {
+                FaviconStore.applyRoundedOutline(this.icon, 4f);
+            }
             this.title = itemView.findViewById(R.id.row_title);
             this.sub = itemView.findViewById(R.id.row_subtitle);
             this.time = itemView.findViewById(R.id.row_time);
@@ -662,6 +669,7 @@ final class HistoryDialog {
                 holder.title.setText(e.title == null || e.title.trim().isEmpty() ? shown : e.title);
                 holder.sub.setText(shown);
                 holder.time.setText(row.time);
+                FaviconStore.get(activity).bindInto(holder.icon, e.url, R.drawable.ic_history, true);
             }
             return v;
         }

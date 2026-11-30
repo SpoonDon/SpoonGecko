@@ -11,6 +11,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
+import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -232,6 +233,7 @@ final class BookmarksDialog {
     }
 
     private static final class RowViewHolder {
+        final ImageView icon;
         final TextView title;
         final TextView sub;
         final TextView time;
@@ -239,6 +241,10 @@ final class BookmarksDialog {
         BookmarkEntity bound;
 
         RowViewHolder(View v) {
+            this.icon = v.findViewById(R.id.row_icon);
+            if (this.icon != null) {
+                FaviconStore.applyRoundedOutline(this.icon, 4f);
+            }
             this.title = v.findViewById(R.id.row_title);
             this.sub = v.findViewById(R.id.row_subtitle);
             this.time = v.findViewById(R.id.row_time);
@@ -299,6 +305,7 @@ final class BookmarksDialog {
             holder.time.setText(item.createdAt > 0
                     ? DateFormat.getDateFormat(activity).format(new Date(item.createdAt))
                     : "");
+            FaviconStore.get(activity).bindInto(holder.icon, item.url, R.drawable.ic_globe, true);
             return v;
         }
     }

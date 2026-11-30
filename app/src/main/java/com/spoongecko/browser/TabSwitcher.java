@@ -437,6 +437,7 @@ public final class TabSwitcher {
     private static final class CardViewHolder {
         final TextView title;
         final TextView icon;
+        final ImageView favicon;
         final View preview;
         final ImageView thumb;
         final TextView placeholder;
@@ -449,6 +450,7 @@ public final class TabSwitcher {
         CardViewHolder(View v, SwipeToClose swipe) {
             this.title = v.findViewById(R.id.card_title);
             this.icon = v.findViewById(R.id.card_icon);
+            this.favicon = v.findViewById(R.id.card_favicon);
             this.preview = v.findViewById(R.id.card_preview);
             this.thumb = v.findViewById(R.id.card_thumb);
             this.placeholder = v.findViewById(R.id.card_placeholder);
@@ -456,6 +458,9 @@ public final class TabSwitcher {
             this.dot = new GradientDrawable();
             this.dot.setShape(GradientDrawable.OVAL);
             this.icon.setBackground(this.dot);
+            if (this.favicon != null) {
+                FaviconStore.applyRoundedOutline(this.favicon, 4f);
+            }
             this.swipe = swipe;
         }
     }
@@ -576,6 +581,7 @@ public final class TabSwitcher {
                 h.icon.setText(Character.isLetterOrDigit(c)
                         ? String.valueOf(c).toUpperCase(Locale.ROOT) : "\u2022");
             }
+            FaviconStore.get(activity).bindTabCard(h.favicon, h.icon, t);
 
             // Preview: sized from the column width so every card has the same proportions.
             final ViewGroup.LayoutParams lp = h.preview.getLayoutParams();

@@ -8,6 +8,7 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,6 +28,7 @@ import android.webkit.URLUtil;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -128,6 +130,7 @@ public class MainActivity extends Activity
     private HistoryStore history;
 
     private EditText urlBar;
+    private ImageView urlFavicon;
     private EditText searchBar;
     private FrameLayout tabButton;
     private TextView tabCountText;
@@ -227,6 +230,8 @@ public class MainActivity extends Activity
         geckoView = findViewById(R.id.geckoview);
         pullRefresh = findViewById(R.id.pull_refresh);
         urlBar = findViewById(R.id.url_bar);
+        urlFavicon = findViewById(R.id.url_favicon);
+        if (urlFavicon != null) FaviconStore.applyRoundedOutline(urlFavicon, 4f);
         searchBar = findViewById(R.id.search_bar);
         final String searchHint = BrowserSettings.homeSearchHint(this);
         searchBar.setHint(searchHint);
@@ -328,6 +333,7 @@ public class MainActivity extends Activity
                 screen,
                 tabManager,
                 prompts.getFilePicker());
+        dragDrop.setFaviconListener(this::onFaviconFromPort);
         // [DOWNLOAD] leftovers of a run that was killed. Only the first window of the process may
         // do this: a window opened later would clear the notifications of downloads in progress.
         if (firstWindow) DownloadEngine.get(this).clearStaleNotifications();
@@ -808,9 +814,12 @@ public class MainActivity extends Activity
         Tab t = tabManager.getActiveTab();
         if (t == null) return;
         t.url = "";
+        t.favicon = null;
+        t.faviconOrigin = null;
         t.session.loadUri("about:blank");
         suggestions.setText("");
         screen.showHomePanel(true);
+        updateUrlFavicon();
     }
 
     // ------------------------------------------------------------------
@@ -828,10 +837,13 @@ public class MainActivity extends Activity
         Tab t = tabManager.getActiveTab();
         if (t == null) return;
         t.url = "";
+        t.favicon = null;
+        t.faviconOrigin = null;
         t.session.load(new GeckoSession.Loader().uri("about:blank")
                 .flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY));
         suggestions.setText("");
         screen.showHomePanel(true);
+        updateUrlFavicon();
     }
 
     /**
@@ -984,6 +996,8 @@ public class MainActivity extends Activity
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
         suggestions.hide();
         screen.showHomePanel(tab.url.isEmpty());
+        syncTabFaviconOrigin(tab, tab.url, !tab.isPrivate);
+        updateUrlFavicon();
         updateToolbarState();
         updateTabCount();
         applyPrivacyUi(tab);   // [INCOGNITO]
@@ -1341,6 +1355,11 @@ public class MainActivity extends Activity
         suggestions.hide();
     }
 
+    @Override
+    public void onUrlFocusChanged(boolean hasFocus) {
+        updateUrlFavicon();
+    }
+
     // ------------------------------------------------------------------
     // BrowserDelegates.Host
     // ------------------------------------------------------------------
@@ -1555,6 +1574,7 @@ public class MainActivity extends Activity
         // [BACK] Set by stepHistory(); consumed by the location report that ends that step.
         final boolean afterHistoryStep = tab.historyStepPending;
         tab.historyStepPending = false;
+        syncTabFaviconOrigin(tab, url, false);
         if (tab != tabManager.getActiveTab()) return;
         // [F14] url arrives sanitized ("" for about:blank), so an empty value
         // CLEARS the bar instead of leaving "about:blank" sitting in it.
@@ -1562,6 +1582,7 @@ public class MainActivity extends Activity
         // [BACK] A Back/Forward step that lands on the blank home entry shows the home panel
         // (it used to leave an empty black page); landing on a page hides it.
         if (afterHistoryStep) screen.showHomePanel(url == null || url.isEmpty());
+        updateUrlFavicon();
     }
 
     private static boolean isBlockedExternalScheme(String scheme) {
@@ -1863,7 +1884,8 @@ public class MainActivity extends Activity
     }
 
     @Override public void onPageStarted(Tab tab, String url) {
-        PageTranslator.get().onPageStarted(tab);   // [TRANSLATE] what was known about the old page is void            
+        PageTranslator.get().onPageStarted(tab);   // [TRANSLATE] what was known about the old page is void
+        syncTabFaviconOrigin(tab, url, false);
         if (tab == tabManager.getActiveTab() && !urlBar.hasFocus()
                 && !TextUtils.equals(urlBar.getText(), url)) {
             suggestions.setText(url);
@@ -1871,9 +1893,93 @@ public class MainActivity extends Activity
         suggestions.hide();
         // [BACK] Only the tab on screen may take the home panel away: a page that starts loading
         // in a background tab used to hide the panel of the (empty) tab being shown.
-        if (tab == tabManager.getActiveTab()) screen.showHomePanel(false);
+        if (tab == tabManager.getActiveTab()) {
+            screen.showHomePanel(false);
+            updateUrlFavicon();
+        }
         screen.removeFlashGuard();
         screen.setProgress(0);
+    }
+
+    private void onFaviconFromPort(GeckoSession session, String pageUrl, String iconUrl, String fallbackUrl) {
+        if (destroying || tabManager == null || session == null) return;
+        final Tab tab = tabManager.findTabBySession(session);
+        if (tab != null) {
+            onFaviconDiscovered(tab, pageUrl, iconUrl, fallbackUrl);
+        }
+    }
+
+    @Override
+    public void onFaviconDiscovered(Tab tab, String pageUrl, String iconUrl, String fallbackUrl) {
+        if (destroying || tab == null || tabManager == null) return;
+        final String targetUrl = (pageUrl != null && !pageUrl.isEmpty()) ? pageUrl : tab.url;
+        final String origin = FaviconStore.originKey(targetUrl);
+        if (origin == null) return;
+        final String currentOrigin = FaviconStore.originKey(tab.url);
+        if (currentOrigin != null && !origin.equals(currentOrigin)) return;
+
+        FaviconStore.get(this).resolveForPage(targetUrl, iconUrl, fallbackUrl, tab.isPrivate, bmp -> {
+            if (destroying || bmp == null || bmp.isRecycled() || tabManager == null) return;
+            if (!tabManager.getTabs().contains(tab)) return;
+            final String nowOrigin = FaviconStore.originKey(tab.url);
+            if (nowOrigin != null && !origin.equals(nowOrigin)) return;
+            tab.favicon = bmp;
+            tab.faviconOrigin = origin;
+            if (tab == tabManager.getActiveTab()) updateUrlFavicon();
+            if (tabSwitcher != null && tabSwitcher.isShowing()) tabSwitcher.refresh();
+        });
+    }
+
+    @Override
+    public void onPageFaviconFallback(Tab tab, String pageUrl) {
+        if (destroying || tab == null || tab.favicon != null) return;
+        onFaviconDiscovered(tab, pageUrl, null, null);
+    }
+
+    private void syncTabFaviconOrigin(Tab tab, String url, boolean resolveIfMissing) {
+        if (tab == null) return;
+        final String origin = FaviconStore.originKey(url);
+        if (origin == null) {
+            tab.favicon = null;
+            tab.faviconOrigin = null;
+            return;
+        }
+        if (!origin.equals(tab.faviconOrigin)) {
+            tab.favicon = null;
+            tab.faviconOrigin = null;
+        }
+        if (!tab.isPrivate && tab.favicon == null) {
+            final Bitmap mem = FaviconStore.get(this).getCachedMemory(url);
+            if (mem != null && !mem.isRecycled()) {
+                tab.favicon = mem;
+                tab.faviconOrigin = origin;
+            } else if (resolveIfMissing) {
+                onFaviconDiscovered(tab, url, null, null);
+            }
+        }
+    }
+
+    private void updateUrlFavicon() {
+        if (urlFavicon == null || tabManager == null || screen == null) return;
+        final Tab t = tabManager.getActiveTab();
+        final boolean show = !destroying
+                && t != null
+                && !urlBar.hasFocus()
+                && !screen.isHomePanelVisible()
+                && !TextUtils.isEmpty(t.url)
+                && t.favicon != null
+                && !t.favicon.isRecycled();
+        if (show) {
+            urlFavicon.setImageBitmap(t.favicon);
+            if (urlFavicon.getVisibility() != View.VISIBLE) {
+                urlFavicon.setVisibility(View.VISIBLE);
+            }
+        } else {
+            urlFavicon.setImageDrawable(null);
+            if (urlFavicon.getVisibility() != View.GONE) {
+                urlFavicon.setVisibility(View.GONE);
+            }
+        }
     }
 
     @Override
@@ -1936,10 +2042,12 @@ public class MainActivity extends Activity
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             clearAllThumbnails();
+            FaviconStore.get(this).trimMemory();
             hibernateIdleBackgroundTabs();
             releaseBackgroundPriorityNow();
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             clearAllThumbnails();
+            FaviconStore.get(this).trimMemory();
             final boolean freedIdleTabs = hibernateIdleBackgroundTabs();
             if (freedIdleTabs) {
                 backgroundTrimWarnings = 0;
@@ -1967,6 +2075,7 @@ public class MainActivity extends Activity
         super.onLowMemory();
         persistAllTabsNow();
         clearAllThumbnails();
+        FaviconStore.get(this).trimMemory();
         hibernateIdleBackgroundTabs();
         releaseBackgroundPriorityNow();
     }

@@ -16,7 +16,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:orientation="vertical"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
         android:background="@drawable/bg_glass_row_selector"
         android:clickable="true"
         android:longClickable="true"
@@ -26,42 +27,58 @@
         android:paddingTop="10dp"
         android:paddingBottom="10dp">
 
+        <ImageView
+            android:id="@+id/row_icon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_marginEnd="12dp"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_history"
+            android:contentDescription="@null" />
+
         <LinearLayout
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/row_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textColor="@color/glass_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:singleLine="true"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/row_time"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:textColor="@color/glass_text_muted"
+                    android:textSize="12sp"
+                    android:singleLine="true" />
+            </LinearLayout>
 
             <TextView
-                android:id="@+id/row_title"
-                android:layout_width="0dp"
+                android:id="@+id/row_subtitle"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:textColor="@color/glass_text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold"
+                android:textColor="@color/glass_text_secondary"
+                android:textSize="13sp"
                 android:singleLine="true"
-                android:ellipsize="end" />
-
-            <TextView
-                android:id="@+id/row_time"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:textColor="@color/glass_text_muted"
-                android:textSize="12sp"
-                android:singleLine="true" />
+                android:ellipsize="middle"
+                android:layout_marginTop="2dp" />
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/row_subtitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="@color/glass_text_secondary"
-            android:textSize="13sp"
-            android:singleLine="true"
-            android:ellipsize="middle"
-            android:layout_marginTop="2dp" />
     </LinearLayout>
 
     <!-- Not focusable: a tap on the row itself must still open the page (the list's item click). -->

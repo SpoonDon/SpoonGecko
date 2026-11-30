@@ -5,12 +5,16 @@ import android.net.Uri;
 import android.text.TextUtils;
 import android.util.Log;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest;
 import org.mozilla.geckoview.WebRequestError;
 import org.mozilla.geckoview.WebResponse;
+
+import java.net.URI;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -73,6 +77,8 @@ public final class BrowserDelegates {
         /** [POPUP] The new tab has been handed to GeckoView, which opens its session itself. */
         void onNewSessionReturned(Tab tab);
         void onTabScrollChanged(Tab tab, int scrollX, int scrollY);
+        void onFaviconDiscovered(Tab tab, String pageUrl, String iconUrl, String fallbackUrl);
+        void onPageFaviconFallback(Tab tab, String pageUrl);
     }
 
     private final Activity activity;
@@ -157,7 +163,13 @@ public final class BrowserDelegates {
                             tab.url, tab.title, System.currentTimeMillis());
                 }
                 lastProgress[0] = -1;
-                activity.runOnUiThread(() -> host.setProgressBarVisible(false));
+                final String loadedUrl = (success && !tab.hasLoadError) ? tab.url : null;
+                activity.runOnUiThread(() -> {
+                    host.setProgressBarVisible(false);
+                    if (loadedUrl != null && !loadedUrl.isEmpty()) {
+                        host.onPageFaviconFallback(tab, loadedUrl);
+                    }
+                });
             }
         });
     }
@@ -173,6 +185,16 @@ public final class BrowserDelegates {
             public void onFirstContentfulPaint(GeckoSession session) {
                 tab.hasContent = true;
                 host.removeFlashGuard();
+            }
+
+            @Override
+            public void onWebAppManifest(GeckoSession sess, JSONObject manifest) {
+                final String iconUrl = pickManifestIcon(manifest, tab.url);
+                if (iconUrl != null && !iconUrl.isEmpty()) {
+                    final String pageUrl = tab.url;
+                    activity.runOnUiThread(() ->
+                            host.onFaviconDiscovered(tab, pageUrl, iconUrl, null));
+                }
             }
 
             @Override
@@ -412,5 +434,59 @@ public final class BrowserDelegates {
             }
         }
         return null;
+    }
+
+    private static String pickManifestIcon(JSONObject manifest, String baseUrl) {
+        if (manifest == null) return null;
+        final JSONArray icons = manifest.optJSONArray("icons");
+        if (icons == null || icons.length() == 0) return null;
+        String bestUrl = null;
+        int bestScore = -1;
+        for (int i = 0; i < icons.length(); i++) {
+            final JSONObject icon = icons.optJSONObject(i);
+            if (icon == null) continue;
+            final String src = icon.optString("src", "").trim();
+            if (src.isEmpty()) continue;
+            final String type = icon.optString("type", "").toLowerCase(Locale.ROOT);
+            if (type.contains("svg")) continue;
+            final String resolved = resolveManifestUrl(baseUrl, src);
+            if (resolved == null) continue;
+            final String lower = resolved.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".svg") || lower.contains(".svg?")) continue;
+
+            int score = 10;
+            final String sizes = icon.optString("sizes", "");
+            if (!sizes.isEmpty()) {
+                for (String token : sizes.trim().toLowerCase(Locale.ROOT).split("\\s+")) {
+                    final int x = token.indexOf('x');
+                    if (x > 0 && x + 1 < token.length()) {
+                        try {
+                            final int w = Integer.parseInt(token.substring(0, x));
+                            if (w >= 48 && w <= 192) score = Math.max(score, 50);
+                            else if (w > 0) score = Math.max(score, 30);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestUrl = resolved;
+            }
+        }
+        return bestUrl;
+    }
+
+    private static String resolveManifestUrl(String baseUrl, String rawSrc) {
+        if (rawSrc.startsWith("http://") || rawSrc.startsWith("https://")
+                || rawSrc.startsWith("data:image/")) {
+            return rawSrc;
+        }
+        if (baseUrl == null || baseUrl.isEmpty()) return null;
+        try {
+            return URI.create(baseUrl).resolve(rawSrc).toString();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

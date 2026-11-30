@@ -135,6 +135,8 @@ public class TabManager {
         final boolean closingActive = (index == activeIndex);
         final Tab t = tabs.remove(index);
         t.thumbnail = null;
+        t.favicon = null;
+        t.faviconOrigin = null;
 
         if (tabs.isEmpty()) {
             activeIndex = -1;
@@ -177,6 +179,8 @@ public class TabManager {
         pendingCloseSessions.clear();
         for (Tab t : tabs) {
             t.thumbnail = null;
+            t.favicon = null;
+            t.faviconOrigin = null;
             closeSessionQuietly(t.session);
         }
         tabs.clear();
