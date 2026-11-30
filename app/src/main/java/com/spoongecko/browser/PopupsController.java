@@ -360,6 +360,7 @@ public final class PopupsController {
         TextView item = new TextView(activity);
         item.setText(label);
         item.setTextSize(14);
+        item.setTypeface(item.getTypeface(), android.graphics.Typeface.BOLD);
         item.setGravity(Gravity.CENTER_VERTICAL);
         item.setPadding(dp(14), dp(11), dp(14), dp(11));
         item.setTextColor(red ? 0xFFFF5E54 : 0xF5FFFFFF);

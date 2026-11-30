@@ -741,7 +741,7 @@ public class ExtensionsActivity extends Activity {
     }
 
     private TextView button(String label, boolean red) {
-        TextView b = text(label, red ? 0xFFFF5E54 : 0xF5FFFFFF, 13, false);
+        TextView b = text(label, red ? 0xFFFF5E54 : 0xF5FFFFFF, 13, true);
         b.setGravity(Gravity.CENTER);
         b.setBackgroundResource(red ? R.drawable.bg_glass_button_red : R.drawable.bg_glass_button);
         b.setClickable(true);

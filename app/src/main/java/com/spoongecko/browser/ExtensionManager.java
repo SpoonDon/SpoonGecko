@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Handler;
@@ -1414,6 +1415,7 @@ public final class ExtensionManager {
         label.setText(extensionLabel(ext, action));
         label.setTextColor(0xFFFFFFFF);
         label.setTextSize(14);
+        label.setTypeface(label.getTypeface(), Typeface.BOLD);
         label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1867,6 +1869,7 @@ public final class ExtensionManager {
         b.setText(label);
         b.setTextColor(red ? 0xFFFF5E54 : 0xF5FFFFFF);
         b.setTextSize(14);
+        b.setTypeface(b.getTypeface(), Typeface.BOLD);
         b.setGravity(Gravity.CENTER);
         b.setBackgroundResource(red ? R.drawable.bg_glass_button_red : R.drawable.bg_glass_button);
         b.setClickable(true);

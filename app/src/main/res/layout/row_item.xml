@@ -15,6 +15,7 @@
         android:layout_height="wrap_content"
         android:textColor="@color/glass_text_primary"
         android:textSize="15sp"
+        android:textStyle="bold"
         android:singleLine="true"
         android:ellipsize="end" />
 

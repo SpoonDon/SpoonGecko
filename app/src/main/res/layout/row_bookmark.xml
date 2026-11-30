@@ -29,6 +29,7 @@
                 android:layout_weight="1"
                 android:textColor="@color/glass_text_primary"
                 android:textSize="15sp"
+                android:textStyle="bold"
                 android:singleLine="true"
                 android:ellipsize="end" />
 

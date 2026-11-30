@@ -69,6 +69,7 @@
             android:text="Check updates"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
+            android:textStyle="bold"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
             android:focusable="true" />
@@ -83,6 +84,7 @@
             android:text="Backup"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
+            android:textStyle="bold"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
             android:focusable="true" />
@@ -97,6 +99,7 @@
             android:text="Restore"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
+            android:textStyle="bold"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
             android:focusable="true" />
@@ -110,6 +113,7 @@
             android:text="Auto-update: ON"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
+            android:textStyle="bold"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
             android:focusable="true" />

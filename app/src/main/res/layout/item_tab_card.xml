@@ -42,7 +42,8 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/glass_text_primary"
-                android:textSize="13sp" />
+                android:textSize="13sp"
+                android:textStyle="bold" />
 
             <ImageButton
                 android:id="@+id/card_close"

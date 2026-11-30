@@ -7,7 +7,7 @@
         <item name="android:colorAccent">@color/glass_accent_blue</item>
         <item name="android:colorControlActivated">@color/glass_accent_blue</item>
         <item name="android:colorControlHighlight">@color/glass_ripple</item>
-        <item name="android:fontFamily">@font/inter</item>
+        <item name="android:fontFamily">@font/rubik</item>
         <item name="android:textColorPrimary">@color/glass_text_primary</item>
         <item name="android:textColorSecondary">@color/glass_text_secondary</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
@@ -25,7 +25,7 @@
         <item name="android:colorAccent">@color/glass_accent_blue</item>
         <item name="android:colorControlActivated">@color/glass_accent_blue</item>
         <item name="android:colorControlHighlight">@color/glass_ripple</item>
-        <item name="android:fontFamily">@font/inter</item>
+        <item name="android:fontFamily">@font/rubik</item>
         <item name="android:textColorPrimary">@color/glass_text_primary</item>
         <item name="android:textColorSecondary">@color/glass_text_secondary</item>
         <item name="android:backgroundDimAmount">0.7</item>

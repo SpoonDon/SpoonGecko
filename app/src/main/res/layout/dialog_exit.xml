@@ -39,6 +39,7 @@
             android:text="Cancel"
             android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
+            android:textStyle="bold"
             android:gravity="center"
             android:background="@drawable/bg_glass_button"
             android:layout_marginEnd="8dp"
