@@ -163,6 +163,11 @@ public class MainActivity extends Activity
 
     /** [MEDIA] True between onResume and onPause. */
     private boolean resumed = false;
+    /** [WINDOW] True between onStart and onStop so visible split-screen windows stay active. */
+    private boolean started = false;
+    /** [PERF] Cached toolbar chrome state to avoid re-applying identical insets/backgrounds on resume. */
+    private Boolean appliedBottomToolbar;
+    private Boolean appliedPrivateChrome;
     /** [MEDIA] The tab that was active before the current one (its priority is lowered on a switch). */
     private Tab lastActiveTab;
 
@@ -266,7 +271,7 @@ public class MainActivity extends Activity
         tabManager.setListener(this);
 
         popups = new PopupsController(this, geckoView, menuButton, this);
-        dialogs = new BrowserDialogs(this, tabManager, history);
+        dialogs = new BrowserDialogs(this);
         prompts = new BrowserPrompts(this);
         delegates = new BrowserDelegates(this, this, prompts);
         
@@ -964,7 +969,7 @@ public class MainActivity extends Activity
         if (pullRefresh != null) pullRefresh.cancelPendingPull();
         openSessionIfNeeded(tab);
         geckoView.setSession(tab.session);
-        tab.session.setActive(resumed);
+        tab.session.setActive(isTabForegrounded());
         CompositorController cc = tab.session.getCompositorController();
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
         suggestions.hide();
@@ -993,7 +998,15 @@ public class MainActivity extends Activity
 
     private void applyToolbarChrome() {
         final boolean bottom = BrowserSettings.isBottomToolbar(this);
-        if (screen != null) screen.applyToolbarPosition(bottom);
+        if (appliedBottomToolbar != null
+                && appliedBottomToolbar == bottom
+                && appliedPrivateChrome != null
+                && appliedPrivateChrome == privateUiShown) {
+            return;
+        }
+        if (screen != null && (appliedBottomToolbar == null || appliedBottomToolbar != bottom)) {
+            screen.applyToolbarPosition(bottom);
+        }
         final View bar = findViewById(R.id.url_bar_panel);
         if (bar != null) {
             if (privateUiShown) {
@@ -1006,6 +1019,8 @@ public class MainActivity extends Activity
                         : R.drawable.bg_glass_url_bar);
             }
         }
+        appliedBottomToolbar = bottom;
+        appliedPrivateChrome = privateUiShown;
     }
 
     /**
@@ -1059,9 +1074,14 @@ public class MainActivity extends Activity
      * background, which is what keeps playback alive when the app is not on
      * screen. Everything else stays at the default.
      */
+    private boolean isTabForegrounded() {
+        return !destroying && !isFinishing()
+                && (resumed || (started && isInMultiWindowMode()));
+    }
+
     private void updatePriority(Tab t) {
         if (t == null || !t.session.isOpen()) return;
-        final boolean high = (resumed && t == tabManager.getActiveTab())
+        final boolean high = (isTabForegrounded() && t == tabManager.getActiveTab())
                 || MediaPlaybackController.get().wantsHighPriority(t.session);
         if (high == t.priorityHigh) return;
         t.priorityHigh = high;
@@ -1484,8 +1504,13 @@ public class MainActivity extends Activity
                 final Intent intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
                 intent.setComponent(null);
                 intent.setSelector(null);
+                intent.setClipData(null);
+                intent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
                 intent.addCategory(Intent.CATEGORY_BROWSABLE);
-                if (getPackageName().equals(intent.getPackage())) return;
+                if (getPackageName().equalsIgnoreCase(intent.getPackage())) return;
                 final Uri dataUri = intent.getData();
                 if (dataUri != null && isBlockedExternalScheme(dataUri.getScheme())) return;
                 startActivity(intent);
@@ -1496,7 +1521,7 @@ public class MainActivity extends Activity
             intent.addCategory(Intent.CATEGORY_BROWSABLE);
             startActivity(intent);
         } catch (Exception e) {
-            Log.e(TAG, "open external uri failed", e);
+            Log.e(TAG, "open external uri failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -1646,11 +1671,12 @@ public class MainActivity extends Activity
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(webUrl));
             if (mime != null) req.setMimeType(mime);
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            String fileName = URLUtil.guessFileName(webUrl, contentDisposition, mime);
+            String fileName = DownloadNames.sanitize(
+                    URLUtil.guessFileName(webUrl, contentDisposition, mime));
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
             dm.enqueue(req);
         } catch (Exception e) {
-            Log.e(TAG, "download failed", e);
+            Log.e(TAG, "download failed: " + e.getClass().getSimpleName());
         }
     }
 
@@ -1860,21 +1886,36 @@ public class MainActivity extends Activity
      * window that comes back to the front takes them over, so its translate banner and extension
      * buttons work, and the previous window's are taken down.
      */
-    private void claimSharedServices() {
-        if (destroying || tabManager == null) return;
+    private boolean claimSharedServices() {
+        if (destroying || tabManager == null) return false;
         if (translatorOwner != this) {
             PageTranslator.get().bind(this, (FrameLayout) findViewById(R.id.content_container), tabManager);
             translatorOwner = this;
             final Tab current = tabManager.getActiveTab();
             if (current != null) PageTranslator.get().onActiveTabChanged(current);   // show the banner of this window's page
         }
+        boolean claimedExtension = false;
         if (extensionOwner != this) {
             ExtensionManager.get().setHost(this);
             ExtensionManager.get().attachToolbar(extensionActions);
             extensionOwner = this;
+            claimedExtension = true;
             final Tab current = tabManager.getActiveTab();
             if (current != null && !current.awaitingOpen && current.session.isOpen()) {
                 ExtensionManager.get().syncActiveSession(current.session);
+            }
+        }
+        return claimedExtension;
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        if (!destroying && tabManager != null && isInMultiWindowMode()) {
+            final Tab t = tabManager.getActiveTab();
+            if (t != null && !t.awaitingOpen && t.session.isOpen()) {
+                t.session.setActive(true);
+                updatePriority(t);
             }
         }
     }
@@ -1889,7 +1930,7 @@ public class MainActivity extends Activity
         }
         ExtensionManager.get().setCurrentActivity(this);   // for extension prompts/popups
         resumed = true;
-        claimSharedServices();   // [WINDOW]
+        final boolean claimedExtension = claimSharedServices();   // [WINDOW]
         Tab t = tabManager == null ? null : tabManager.getActiveTab();
         // [KILL] The page process of the tab on screen was reclaimed while the app was in the
         // background (see onSessionGone): it was kept as an unopened tab, so open it again now
@@ -1900,8 +1941,8 @@ public class MainActivity extends Activity
         if (t != null) {
             t.session.setActive(true);
             updatePriority(t);   // HIGH: it is the visible tab (see updatePriority)
-            if (!t.awaitingOpen && t.session.isOpen()) {
-                ExtensionManager.get().syncActiveSession(t.session);
+            if (!claimedExtension && !t.awaitingOpen && t.session.isOpen()) {
+                ExtensionManager.get().setActiveSession(t.session);
             }
         }
         if (prompts != null) prompts.onResume();
@@ -1919,21 +1960,39 @@ public class MainActivity extends Activity
 
     @Override protected void onPause() {
         if (prompts != null) prompts.onPause();
-        persistAllTabsNow();
-        ExtensionManager.get().setCurrentActivity(null);
+        ExtensionManager.get().clearCurrentActivity(this);
         resumed = false;
-        Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        if (t != null) {
-            t.session.setActive(false);
-            // [MEDIA] Back to the default priority — unless this tab is playing media,
-            // in which case it must stay high or Android reclaims it within a minute or two.
-            updatePriority(t);
+        final boolean stayVisibleInMultiWindow = !isFinishing() && isInMultiWindowMode();
+        if (stayVisibleInMultiWindow) {
+            // Keep visible split-screen windows active and avoid synchronous tab serialization
+            // on every focus tap between windows; full deactivation/flush runs in onStop().
+            persistAllTabs();
+        } else {
+            persistAllTabsNow();
+            Tab t = tabManager == null ? null : tabManager.getActiveTab();
+            if (t != null) {
+                t.session.setActive(false);
+                // [MEDIA] Back to the default priority — unless this tab is playing media,
+                // in which case it must stay high or Android reclaims it within a minute or two.
+                updatePriority(t);
+            }
+            MediaPlaybackController.get().onAppBackgrounded();   // [MEDIA] make sure the service is up
         }
-        MediaPlaybackController.get().onAppBackgrounded();   // [MEDIA] make sure the service is up
         super.onPause();
     }
 
-    @Override protected void onStop() { persistAllTabsNow(); super.onStop(); }
+    @Override protected void onStop() {
+        started = false;
+        resumed = false;
+        persistAllTabsNow();
+        Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        if (t != null && t.session.isOpen()) {
+            t.session.setActive(false);
+            updatePriority(t);
+        }
+        MediaPlaybackController.get().onAppBackgrounded();
+        super.onStop();
+    }
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);

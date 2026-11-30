@@ -29,9 +29,6 @@ final class DownloadPolicy {
 
     private DownloadPolicy() {}
 
-    /** Master switch default: overridden at runtime by {@link BrowserSettings#isAutoDownloadLinks}. */
-    static final boolean AUTO_DOWNLOAD_LINKS = true;
-
     private static final Set<String> FILE_EXTENSIONS = new HashSet<>(Arrays.asList(
             // audio
             "mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "flac", "wma", "aiff", "aif",
@@ -51,9 +48,6 @@ final class DownloadPolicy {
             "ttf", "otf", "torrent"));
 
     /** Whether this navigation should be turned into a download. */
-    static boolean shouldInterceptNavigation(String url, boolean initiatedByPage) {
-        return AUTO_DOWNLOAD_LINKS && initiatedByPage && isDownloadLinkUrl(url);
-    }
 
     static boolean shouldInterceptNavigation(android.content.Context context, String url, boolean initiatedByPage) {
         return BrowserSettings.isAutoDownloadLinks(context) && initiatedByPage && isDownloadLinkUrl(url);

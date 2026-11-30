@@ -277,12 +277,6 @@ final class DragDropController {
             if (u == null && item.getIntent() != null) {
                 u = item.getIntent().getData();
             }
-            if (u == null && item.getText() != null) {
-                final String raw = item.getText().toString().trim();
-                if (raw.startsWith("content://")) {
-                    u = Uri.parse(raw);
-                }
-            }
             if (u != null && !uris.contains(u)) {
                 uris.add(u);
             }
@@ -317,7 +311,7 @@ final class DragDropController {
         final String ownUploadAuthority = UploadFileProvider.authority(appContext);
         final List<Uri> folderUris = new ArrayList<>();
         for (Uri u : uris) {
-            Log.i(TAG, "drag drop URI scheme=" + u.getScheme() + " authority=" + u.getAuthority());
+            Log.i(TAG, "drag drop URI scheme=" + u.getScheme());
             if (ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())
                     && ownUploadAuthority.equalsIgnoreCase(u.getAuthority())) {
                 openedSources.add(new FilePicker.OpenedSource(

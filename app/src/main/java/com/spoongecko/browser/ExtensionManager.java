@@ -107,7 +107,7 @@ public final class ExtensionManager {
     }
 
     private static final Set<String> POPUP_BROWSER_SCHEMES = new HashSet<>(Arrays.asList(
-            "http", "https", "about", "data", "blob", "file", "ws", "wss", "javascript",
+            "http", "https", "about", "data", "blob", "ws", "wss", "javascript",
             "moz-extension", "extension"));
 
     private static final String PREFS_NAME = "spoongecko_prefs";
@@ -225,7 +225,32 @@ public final class ExtensionManager {
                     + "  image.mem.surfacecache.min_expiration_ms: 15000\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
-                    + "  browser.sessionhistory.max_total_viewers: 2\n");
+                    + "  browser.sessionhistory.max_total_viewers: 2\n"
+                    + "  dom.ipc.processCount: 4\n"
+                    + "  javascript.options.mem.gc_incremental_slice_ms: 4\n"
+                    + "  datareporting.policy.dataSubmissionEnabled: false\n"
+                    + "  datareporting.healthreport.uploadEnabled: false\n"
+                    + "  toolkit.telemetry.enabled: false\n"
+                    + "  toolkit.telemetry.unified: false\n"
+                    + "  toolkit.telemetry.archive.enabled: false\n"
+                    + "  toolkit.telemetry.bhrPing.enabled: false\n"
+                    + "  toolkit.telemetry.firstShutdownPing.enabled: false\n"
+                    + "  toolkit.telemetry.newProfilePing.enabled: false\n"
+                    + "  toolkit.telemetry.shutdownPingSender.enabled: false\n"
+                    + "  toolkit.telemetry.updatePing.enabled: false\n"
+                    + "  toolkit.telemetry.server: \"\"\n"
+                    + "  toolkit.telemetry.user_characteristics_ping.opt-out: true\n"
+                    + "  app.normandy.enabled: false\n"
+                    + "  app.shield.optoutstudies.enabled: false\n"
+                    + "  browser.discovery.enabled: false\n"
+                    + "  browser.ping-centre.telemetry: false\n"
+                    + "  breakpad.reportURL: \"\"\n"
+                    + "  network.captive-portal-service.enabled: false\n"
+                    + "  network.connectivity-service.enabled: false\n"
+                    + "  network.prefetch-next: false\n"
+                    + "  network.predictor.enabled: false\n"
+                    + "  network.dns.disablePrefetch: true\n"
+                    + "  network.http.speculative-parallel-limit: 0\n");
         } catch (Exception e) {
             Log.w(TAG, "could not write " + yaml, e);
             return null;
@@ -447,7 +472,7 @@ public final class ExtensionManager {
                     }
                     if (onDone != null) onDone.accept(ext);
                 }, error -> {
-                    Log.w(TAG, "install failed: " + target, error);
+                    Log.w(TAG, "extension install from url failed: " + installErrorText(error));
                     toast("Install failed: " + installErrorText(error));
                     if (onDone != null) onDone.accept(null);
                 });
@@ -463,7 +488,7 @@ public final class ExtensionManager {
                     xpi.delete();
                     if (onDone != null) onDone.accept(ext);
                 }, error -> {
-                    Log.w(TAG, "install failed: " + uri, error);
+                    Log.w(TAG, "extension install from file failed: " + installErrorText(error));
                     toast("Install failed: " + installErrorText(error));
                     xpi.delete();
                     if (onDone != null) onDone.accept(null);
@@ -857,8 +882,8 @@ public final class ExtensionManager {
             msg.setPadding(0, dp(activity, 8), 0, 0);
             content.addView(msg);
 
-            TextView reenable = dialogButton(activity, "Re-enable", false, null);
-            TextView keep = dialogButton(activity, "Keep disabled", true, null);
+            TextView reenable = dialogButton(activity, "Re-enable", false);
+            TextView keep = dialogButton(activity, "Keep disabled", true);
             LinearLayout row = new LinearLayout(activity);
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(activity, 44), 1f);
@@ -1613,7 +1638,16 @@ public final class ExtensionManager {
                     GeckoSession session, LoadRequest request) {
                 final String uri = request != null ? request.uri : null;
                 final String scheme = uriScheme(uri);
+                if ("file".equals(scheme)) {
+                    return GeckoResult.deny();
+                }
                 if (scheme == null || POPUP_BROWSER_SCHEMES.contains(scheme)) {
+                    if (LocalNetworkAccess.needsPermissionFor(activity, uri)) {
+                        if (activity instanceof MainActivity) {
+                            main.post(() -> ((MainActivity) activity).requestLocalNetworkAccess(uri));
+                        }
+                        return GeckoResult.deny();
+                    }
                     return null;
                 }
                 main.post(() -> {
@@ -1680,6 +1714,7 @@ public final class ExtensionManager {
 
     private void updateActiveSession(GeckoSession session, boolean force) {
         final GeckoSession old = activeSession;
+        if (!force && old == session) return;
         activeSession = session;
         syncToolbarActionsForActiveSession();
         rebuildToolbar();
@@ -1707,6 +1742,10 @@ public final class ExtensionManager {
     // ------------------------------------------------------------------
 
     public void setCurrentActivity(Activity a) { this.currentActivity = a; }
+
+    public void clearCurrentActivity(Activity a) {
+        if (this.currentActivity == a) this.currentActivity = null;
+    }
 
     /** Dismiss any dialog owned by a dying activity (prevents window leaks). */
     public void onActivityDestroyed(Activity a) {
@@ -1817,8 +1856,8 @@ public final class ExtensionManager {
             }
         }
 
-        TextView cancel = dialogButton(c, "Cancel", false, null);
-        TextView confirm = dialogButton(c, verb, false, null);
+        TextView cancel = dialogButton(c, "Cancel", false);
+        TextView confirm = dialogButton(c, verb, false);
         confirm.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1864,7 +1903,7 @@ public final class ExtensionManager {
         return content;
     }
 
-    private TextView dialogButton(Context c, String label, boolean red, LayoutParams unused) {
+    private TextView dialogButton(Context c, String label, boolean red) {
         TextView b = new TextView(c);
         b.setText(label);
         b.setTextColor(red ? 0xFFFF5E54 : 0xF5FFFFFF);
@@ -1977,7 +2016,4 @@ public final class ExtensionManager {
     private static int dp(Context c, int v) {
         return Math.round(v * c.getResources().getDisplayMetrics().density);
     }
-
-    // LayoutParams alias used by dialogButton signature
-    private abstract static class LayoutParams { private LayoutParams() {} }
 }

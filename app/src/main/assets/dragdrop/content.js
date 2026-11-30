@@ -5,21 +5,44 @@
   const PORT_NAME = "spoongeckoDrop";
   const MAX_DROP_BYTES = 50 * 1024 * 1024;
   const pendingDrops = new Map();
+  const BACKOFF_MS = [1000, 4000, 12000];
   let port = null;
   let reconnectTimer = null;
+  let reconnectAttempt = 0;
+  let pageHidden = false;
+
+  function clearReconnectTimer() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
 
   function scheduleReconnect() {
-    if (reconnectTimer) return;
+    if (reconnectTimer || pageHidden || reconnectAttempt >= BACKOFF_MS.length) return;
+    const delay = BACKOFF_MS[reconnectAttempt++];
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      connect();
-    }, 400);
+      if (!pageHidden) connect();
+    }, delay);
+  }
+
+  function disconnectPort() {
+    clearReconnectTimer();
+    if (port) {
+      try {
+        port.disconnect();
+      } catch (ignored) {}
+      port = null;
+    }
+    pendingDrops.clear();
   }
 
   function connect() {
-    if (port) return;
+    if (port || pageHidden) return;
     try {
       port = browser.runtime.connectNative(PORT_NAME);
+      reconnectAttempt = 0;
       port.onMessage.addListener(handleMessage);
       port.onDisconnect.addListener(() => {
         port = null;
@@ -33,7 +56,14 @@
   }
 
   window.addEventListener("pageshow", () => {
+    pageHidden = false;
+    reconnectAttempt = 0;
     if (!port) connect();
+  });
+
+  window.addEventListener("pagehide", () => {
+    pageHidden = true;
+    disconnectPort();
   });
 
   function decodeBase64ToBytes(b64) {
@@ -61,31 +91,31 @@
   function dispatchInPage(el, event) {
     const rawEl = unwrapElement(el);
     try {
-      return rawEl.dispatchEvent(event);
+      return EventTarget.prototype.dispatchEvent.call(rawEl, event);
     } catch (e) {
-      return el.dispatchEvent(event);
+      try {
+        return rawEl.dispatchEvent(event);
+      } catch (e2) {
+        return el.dispatchEvent(event);
+      }
     }
   }
 
   function buildFilesForWindow(win, metaList, drop) {
     const pWin = pageWindow(win);
     const useClone = canClone(win);
-    const FileCtor = (pWin && pWin.File) ? pWin.File : File;
-    const BlobCtor = (pWin && pWin.Blob) ? pWin.Blob : Blob;
-    const ArrayCtor = (pWin && pWin.Array) ? pWin.Array : Array;
+    const FileCtor = (pWin && typeof pWin.File === "function") ? pWin.File : File;
+    const BlobCtor = (pWin && typeof pWin.Blob === "function") ? pWin.Blob : Blob;
     const built = [];
 
     for (let i = 0; i < metaList.length; i++) {
       const meta = metaList[i] || {};
       const parts = drop ? (drop.get(i) || []) : [];
-      const mime = meta.mime || "application/octet-stream";
-      const fileName = meta.name || "file";
+      const mime = String(meta.mime || "application/octet-stream");
+      const fileName = String(meta.name || "file");
 
       try {
-        const pageParts = new ArrayCtor();
-        for (let j = 0; j < parts.length; j++) {
-          pageParts.push(useClone ? cloneInto(parts[j], pWin) : parts[j]);
-        }
+        const pageParts = useClone ? cloneInto(parts, pWin) : parts;
         const optsPlain = { type: mime, lastModified: Date.now() };
         const opts = useClone ? cloneInto(optsPlain, pWin) : optsPlain;
         let file = null;
@@ -95,8 +125,7 @@
           const blobOptsPlain = { type: mime };
           const blobOpts = useClone ? cloneInto(blobOptsPlain, pWin) : blobOptsPlain;
           const blob = new BlobCtor(pageParts, blobOpts);
-          const blobArr = new ArrayCtor();
-          blobArr.push(blob);
+          const blobArr = useClone ? cloneInto([blob], pWin) : [blob];
           file = new FileCtor(blobArr, fileName, opts);
         }
         if (file) built.push(file);
@@ -178,7 +207,7 @@
 
   function createPageDataTransfer(win, fileObjs, maxCount) {
     const pWin = pageWindow(win);
-    const DtCtor = (pWin && pWin.DataTransfer) ? pWin.DataTransfer : DataTransfer;
+    const DtCtor = (pWin && typeof pWin.DataTransfer === "function") ? pWin.DataTransfer : DataTransfer;
     const dt = new DtCtor();
     const limit = typeof maxCount === "number" ? Math.min(maxCount, fileObjs.length) : fileObjs.length;
     for (let i = 0; i < limit; i++) {
@@ -193,18 +222,18 @@
 
   function createPageEventInit(win, dt, cx, cy) {
     const pWin = pageWindow(win);
-    const ObjCtor = (pWin && pWin.Object) ? pWin.Object : Object;
-    const init = new ObjCtor();
-    init.bubbles = true;
-    init.cancelable = true;
-    init.composed = true;
-    init.view = pWin;
-    init.dataTransfer = dt;
-    init.clientX = cx;
-    init.clientY = cy;
-    init.screenX = cx;
-    init.screenY = cy;
-    return init;
+    const raw = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: pWin,
+      dataTransfer: dt,
+      clientX: cx,
+      clientY: cy,
+      screenX: cx,
+      screenY: cy
+    };
+    return canClone(win) ? cloneInto(raw, pWin, { cloneFunctions: false }) : raw;
   }
 
   function assignFilesToInput(win, input, files) {
@@ -214,9 +243,14 @@
       const count = input.multiple ? files.length : Math.min(1, files.length);
       const dt = createPageDataTransfer(win, files, count);
       const rawInput = unwrapElement(input);
-      rawInput.files = dt.files;
+      const filesDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files");
+      if (filesDesc && typeof filesDesc.set === "function") {
+        filesDesc.set.call(rawInput, dt.files);
+      } else {
+        rawInput.files = dt.files;
+      }
 
-      const EvCtor = (pWin && pWin.Event) ? pWin.Event : Event;
+      const EvCtor = (pWin && typeof pWin.Event === "function") ? pWin.Event : Event;
       const evOpts = useClone ? cloneInto({ bubbles: true }, pWin) : { bubbles: true };
       dispatchInPage(input, new EvCtor("input", evOpts));
       dispatchInPage(input, new EvCtor("change", evOpts));

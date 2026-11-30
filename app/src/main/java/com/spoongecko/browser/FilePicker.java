@@ -1306,7 +1306,7 @@ final class FilePicker {
 
         final Context appContext = activity.getApplicationContext();
         try {
-            Log.i(TAG, "file picker confirming folder URI: " + folderUri);
+            Log.i(TAG, "file picker confirming folder URI scheme=" + folderUri.getScheme());
             result.complete(prompt.confirm(appContext, folderUri));
             if (failed > 0) {
                 toast(failed == 1 ? "1 file in folder couldn't be attached"
@@ -2074,7 +2074,8 @@ final class FilePicker {
             }
             return null;
         } catch (Exception | OutOfMemoryError e) {
-            Log.w(TAG, "could not copy local file: " + source, e);
+            Log.w(TAG, "could not copy local file (scheme=" + source.getScheme() + "): "
+                    + e.getClass().getSimpleName());
             if (errOut != null) errOut.record("copyLocalFileToCache", e);
             if (dir != null) deleteRecursively(dir);
             return null;
@@ -2500,7 +2501,7 @@ final class FilePicker {
             return out;
         } catch (Throwable t) {
             if (errOut != null) errOut.record("DocumentsContract.queryChildren", t);
-            Log.w(TAG, "could not list folder children: " + childrenUri, t);
+            Log.w(TAG, "could not list folder children: " + t.getClass().getSimpleName());
             return null;
         }
     }
@@ -2672,7 +2673,8 @@ final class FilePicker {
             if (direct != null) return new ResolvedStream(direct, null, null);
         } catch (Throwable e) {
             if (errOut != null) errOut.record("ContentResolver.openInputStream", e);
-            Log.w(TAG, "openInputStream failed, trying typed/PFD fallback: " + source, e);
+            Log.w(TAG, "openInputStream failed (scheme=" + source.getScheme()
+                    + "), trying typed/PFD fallback: " + e.getClass().getSimpleName());
         }
 
         try {
@@ -2694,12 +2696,13 @@ final class FilePicker {
                     }
                 } catch (Throwable e) {
                     if (errOut != null) errOut.record("ContentResolver.openTypedAssetFileDescriptor", e);
-                    Log.w(TAG, "openTypedAssetFileDescriptor failed (" + targetMime + "): " + source, e);
+                    Log.w(TAG, "openTypedAssetFileDescriptor failed (" + targetMime + "): "
+                            + e.getClass().getSimpleName());
                 }
             }
         } catch (Throwable e) {
             if (errOut != null) errOut.record("ContentResolver.getStreamTypes", e);
-            Log.w(TAG, "getStreamTypes failed: " + source, e);
+            Log.w(TAG, "getStreamTypes failed: " + e.getClass().getSimpleName());
         }
 
         try {
@@ -2709,7 +2712,7 @@ final class FilePicker {
             }
         } catch (Throwable e) {
             if (errOut != null) errOut.record("ContentResolver.openFileDescriptor", e);
-            Log.w(TAG, "openFileDescriptor failed: " + source, e);
+            Log.w(TAG, "openFileDescriptor failed: " + e.getClass().getSimpleName());
         }
 
         final ResolvedStream localFallback = tryReadableLocalPathFallback(context, cr, source);
@@ -2822,7 +2825,7 @@ final class FilePicker {
     private static void deleteQuietly(File f) {
         if (f == null) return;
         final File parent = f.getParentFile();
-        if (!f.delete() && f.exists()) Log.w(TAG, "could not delete " + f);
+        if (!f.delete() && f.exists()) Log.w(TAG, "could not delete temp upload file");
         if (parent != null && parent.isDirectory()) {
             final String[] remaining = parent.list();
             if (remaining != null && remaining.length == 0) parent.delete();
@@ -2832,7 +2835,7 @@ final class FilePicker {
     private static void deleteRecursively(File f) {
         final File[] children = f.listFiles();
         if (children != null) for (File c : children) deleteRecursively(c);
-        if (!f.delete()) Log.w(TAG, "could not delete " + f);
+        if (!f.delete()) Log.w(TAG, "could not delete temp upload entry");
     }
 
     private void toast(String message) {

@@ -33,12 +33,6 @@ public interface HistoryDao {
     @Query("SELECT COUNT(*) FROM history_entries")
     int countAll();
 
-    @Query("SELECT * FROM history_entries ORDER BY visited_at DESC, id DESC LIMIT :limit")
-    List<HistoryEntity> getRecentVisits(int limit);
-
-    @Query("SELECT * FROM history_entries ORDER BY visited_at ASC, id ASC LIMIT :limit")
-    List<HistoryEntity> getOldestVisits(int limit);
-
     @Query("SELECT h.url AS url, "
             + "COALESCE((SELECT h2.title FROM history_entries h2 "
             + "WHERE h2.url = h.url ORDER BY h2.visited_at DESC, h2.id DESC LIMIT 1), '') AS title, "
@@ -66,9 +60,6 @@ public interface HistoryDao {
 
     @Query("DELETE FROM history_entries WHERE url = :url")
     int deleteByUrl(String url);
-
-    @Query("DELETE FROM history_entries WHERE id = :id")
-    int deleteById(long id);
 
     @Query("DELETE FROM history_entries")
     void deleteAll();

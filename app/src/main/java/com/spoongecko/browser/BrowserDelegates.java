@@ -86,7 +86,9 @@ public final class BrowserDelegates {
     }
 
     public void attach(final Tab tab) {
-        attachProgress(tab);
+        final boolean[] disarmedTop = {false};
+        final int[] lastProgress = {-1};
+        attachProgress(tab, disarmedTop, lastProgress);
         attachContent(tab);
         attachPermission(tab);
         attachNavigation(tab);
@@ -97,14 +99,21 @@ public final class BrowserDelegates {
             @Override
             public void onScrollChanged(GeckoSession session, int scrollX, int scrollY) {
                 tab.scrollY = scrollY;
-                activity.runOnUiThread(() -> host.onTabScrollChanged(tab, scrollX, scrollY));
+                if (scrollY <= 6) {
+                    disarmedTop[0] = false;
+                    return;
+                }
+                if (!disarmedTop[0]) {
+                    disarmedTop[0] = true;
+                    activity.runOnUiThread(() -> host.onTabScrollChanged(tab, scrollX, scrollY));
+                }
             }
         });
         // [MEDIA] Lets audio/video keep playing in the background: see MediaPlaybackController.
         tab.session.setMediaSessionDelegate(MediaPlaybackController.get().delegateFor(activity, tab));
     }
 
-    private void attachProgress(final Tab tab) {
+    private void attachProgress(final Tab tab, final boolean[] disarmedTop, final int[] lastProgress) {
         tab.session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override
             public void onSessionStateChange(GeckoSession sess, GeckoSession.SessionState st) {
@@ -118,6 +127,8 @@ public final class BrowserDelegates {
                 tab.url = url;
                 tab.scrollY = 0;
                 tab.hasLoadError = false;
+                disarmedTop[0] = false;
+                lastProgress[0] = 0;
                 activity.runOnUiThread(() -> host.onPageStarted(tab, url));
             }
 
@@ -125,6 +136,8 @@ public final class BrowserDelegates {
             // was never implemented.
             @Override
             public void onProgressChange(GeckoSession sess, int progress) {
+                if (progress == lastProgress[0]) return;
+                lastProgress[0] = progress;
                 if (tab == host.getTabManager().getActiveTab()) {
                     activity.runOnUiThread(() -> host.setLoadProgress(progress));
                 }
@@ -143,6 +156,7 @@ public final class BrowserDelegates {
                     host.getHistoryStore().recordVisit(
                             tab.url, tab.title, System.currentTimeMillis());
                 }
+                lastProgress[0] = -1;
                 activity.runOnUiThread(() -> host.setProgressBarVisible(false));
             }
         });
@@ -307,6 +321,12 @@ public final class BrowserDelegates {
                 final String uri = request.uri;
                 final String scheme = uriScheme(uri);
                 if (scheme == null || BROWSER_SCHEMES.contains(scheme)) {
+                    if ("file".equals(scheme) && request.triggerUri != null) {
+                        final String triggerScheme = uriScheme(request.triggerUri);
+                        if (!"file".equals(triggerScheme)) {
+                            return GeckoResult.deny();
+                        }
+                    }
                     // [LAN] On Android 17+ a connection to the user's own network is
                     // blocked until "local network" access is granted, and the failure
                     // is a long hang followed by a timeout. Ask first instead; the

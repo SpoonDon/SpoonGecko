@@ -15,7 +15,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 /**
  * [H2] Tab persistence — format 2.
@@ -153,7 +152,6 @@ public final class TabPersistence {
 
     // Main thread only.
     private Runnable pendingSave;
-    private volatile boolean shutdown;
 
     public TabPersistence(Context ctx) {
         this.appContext = ctx.getApplicationContext();
@@ -190,7 +188,7 @@ public final class TabPersistence {
      * thread only.
      */
     public void scheduleSave(final TabManager tabManager) {
-        if (shutdown || tabManager == null || pendingSave != null) return;
+        if (tabManager == null || pendingSave != null) return;
         pendingSave = () -> {
             pendingSave = null;
             // Zero tabs means the tab set is being torn down — never overwrite
@@ -209,7 +207,7 @@ public final class TabPersistence {
 
     /** Immediate save — snapshot on the caller thread, heavy work on IO. */
     public void persistNow(TabManager tabManager) {
-        if (shutdown || tabManager == null) return;
+        if (tabManager == null) return;
         cancelPending();   // this save supersedes a queued one
 
         final List<GeckoSession.SessionState> states = new ArrayList<>();
@@ -319,18 +317,5 @@ public final class TabPersistence {
             Log.w(TAG, "loadTabs failed", e);
         }
         return new Restored(out, urls, titles, activeIndex, desktop);
-    }
-
-    /** Stops accepting new saves and lets queued writes drain. */
-    public void shutdown() {
-        shutdown = true;
-        cancelPending();
-        IO.shutdown();
-        try {
-            // Best effort: don't hang teardown on a slow write.
-            IO.awaitTermination(2, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
-        }
     }
 }

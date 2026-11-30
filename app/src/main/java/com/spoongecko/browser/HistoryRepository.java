@@ -224,22 +224,6 @@ public final class HistoryRepository {
         return toEntries(dao.getOldestSummaries(limit));
     }
 
-    public void loadRecentVisitsAsync(final int limit,
-                                      final Consumer<List<HistoryEntity>> callback) {
-        if (callback == null) return;
-        reader.execute(() -> {
-            List<HistoryEntity> visits;
-            try {
-                visits = limit > 0 ? dao.getRecentVisits(limit) : Collections.emptyList();
-            } catch (Exception e) {
-                Log.w(TAG, "loadRecentVisitsAsync failed", e);
-                visits = Collections.emptyList();
-            }
-            final List<HistoryEntity> finalVisits = visits;
-            mainHandler.post(() -> callback.accept(finalVisits));
-        });
-    }
-
     public void loadRowsAsync(final HistoryRows.Mode mode, final int limit,
                               final Set<String> removedSnapshot, final ZoneId zone,
                               final Locale locale, final Consumer<List<HistoryRows.Row>> callback) {
@@ -275,17 +259,6 @@ public final class HistoryRepository {
                 dao.deleteByUrl(url);
             } catch (Exception e) {
                 Log.w(TAG, "remove failed", e);
-            }
-        });
-    }
-
-    public void removeVisit(final long id) {
-        if (id <= 0) return;
-        io.execute(() -> {
-            try {
-                dao.deleteById(id);
-            } catch (Exception e) {
-                Log.w(TAG, "removeVisit failed", e);
             }
         });
     }
