@@ -1,6 +1,7 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
@@ -214,6 +215,24 @@ public final class ExtensionManager {
             Log.w(TAG, "could not create " + dir);
             return null;
         }
+        final ActivityManager am =
+                (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        boolean lowRamTier = false;
+        boolean midRamTier = false;
+        if (am != null) {
+            am.getMemoryInfo(mi);
+            lowRamTier = am.isLowRamDevice()
+                    || (mi.totalMem > 0L && mi.totalMem <= 4_500_000_000L);
+            midRamTier = !lowRamTier
+                    && mi.totalMem > 0L && mi.totalMem <= 8_500_000_000L;
+        }
+        final int surfaceCacheMaxKb = lowRamTier ? 98304 : (midRamTier ? 196608 : 327680);
+        final int surfaceExpireMs = lowRamTier ? 5000 : (midRamTier ? 10000 : 12000);
+        final int processCount = lowRamTier ? 1 : (midRamTier ? 2 : 3);
+        final int bfcacheViewers = lowRamTier ? 0 : 1;
+        final int memCacheKb = lowRamTier ? 16384 : (midRamTier ? 32768 : 65536);
+        final int jsHighWaterMb = lowRamTier ? 32 : (midRamTier ? 64 : 96);
         final File yaml = new File(dir, "geckoview.yaml");
         try (java.io.FileWriter w = new java.io.FileWriter(yaml, false)) {
             w.write("prefs:\n"
@@ -221,12 +240,16 @@ public final class ExtensionManager {
                     + "  image.mem.discardable: true\n"
                     + "  image.mem.animated.discardable: true\n"
                     + "  image.mem.shared.unmap.force: true\n"
-                    + "  image.mem.shared.unmap.min_expiration_ms: 15000\n"
-                    + "  image.mem.surfacecache.min_expiration_ms: 15000\n"
+                    + "  image.mem.shared.unmap.min_expiration_ms: " + surfaceExpireMs + "\n"
+                    + "  image.mem.surfacecache.min_expiration_ms: " + surfaceExpireMs + "\n"
+                    + "  image.mem.surfacecache.max_size_kb: " + surfaceCacheMaxKb + "\n"
+                    + "  browser.cache.memory.capacity: " + memCacheKb + "\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
-                    + "  browser.sessionhistory.max_total_viewers: 2\n"
-                    + "  dom.ipc.processCount: 4\n"
+                    + "  browser.sessionhistory.max_total_viewers: " + bfcacheViewers + "\n"
+                    + "  dom.ipc.processCount: " + processCount + "\n"
+                    + "  dom.ipc.processPrelaunch.enabled: false\n"
+                    + "  javascript.options.mem.high_water_mark: " + jsHighWaterMb + "\n"
                     + "  javascript.options.mem.gc_incremental_slice_ms: 4\n"
                     + "  datareporting.policy.dataSubmissionEnabled: false\n"
                     + "  datareporting.healthreport.uploadEnabled: false\n"

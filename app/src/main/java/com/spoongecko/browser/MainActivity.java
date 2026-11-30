@@ -1,9 +1,11 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ComponentCallbacks2;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.net.Uri;
@@ -165,6 +167,13 @@ public class MainActivity extends Activity
     private boolean resumed = false;
     /** [WINDOW] True between onStart and onStop so visible split-screen windows stay active. */
     private boolean started = false;
+    /**
+     * [PERF] Retain PRIORITY_HIGH on the active tab across minimizing/Recents with no
+     * fixed timer, relying on setActive(false), device-tier cache bounds, background tab
+     * hibernation, and OS trim/low-memory signals to release priority only under pressure.
+     */
+    private boolean backgroundPriorityRetained = false;
+    private int backgroundTrimWarnings = 0;
     /** [PERF] Cached toolbar chrome state to avoid re-applying identical insets/backgrounds on resume. */
     private Boolean appliedBottomToolbar;
     private Boolean appliedPrivateChrome;
@@ -1079,9 +1088,67 @@ public class MainActivity extends Activity
                 && (resumed || (started && isInMultiWindowMode()));
     }
 
+    private static boolean isLowRamTier(Context ctx) {
+        final ActivityManager am = (ActivityManager) ctx.getSystemService(ACTIVITY_SERVICE);
+        if (am == null) return false;
+        if (am.isLowRamDevice()) return true;
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return mi.totalMem > 0L && mi.totalMem <= 4_500_000_000L;
+    }
+
+    private static boolean isSystemMemoryTight(Context ctx) {
+        final ActivityManager am = (ActivityManager) ctx.getSystemService(ACTIVITY_SERVICE);
+        if (am == null) return false;
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        if (mi.lowMemory) return true;
+        return mi.threshold > 0L && mi.availMem > 0L && mi.availMem <= mi.threshold * 2L;
+    }
+
+    private static boolean isSystemLowMemoryNow(Context ctx) {
+        final ActivityManager am = (ActivityManager) ctx.getSystemService(ACTIVITY_SERVICE);
+        if (am == null) return false;
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return mi.lowMemory;
+    }
+
+    private void armBackgroundPriorityHold() {
+        if (destroying || isFinishing() || tabManager == null) {
+            cancelBackgroundPriorityHold();
+            return;
+        }
+        backgroundPriorityRetained = true;
+    }
+
+    private void cancelBackgroundPriorityHold() {
+        backgroundPriorityRetained = false;
+        backgroundTrimWarnings = 0;
+    }
+
+    private void releaseBackgroundPriorityNow() {
+        cancelBackgroundPriorityHold();
+        if (!destroying && tabManager != null) {
+            updatePriority(tabManager.getActiveTab());
+        }
+    }
+
+    private void releaseOtherBackgroundPriorityHolds() {
+        for (MainActivity window : new ArrayList<>(WINDOWS)) {
+            if (window == this || window.destroying) continue;
+            if (!window.isTabForegrounded()) {
+                window.releaseBackgroundPriorityNow();
+            }
+        }
+    }
+
     private void updatePriority(Tab t) {
         if (t == null || !t.session.isOpen()) return;
-        final boolean high = (isTabForegrounded() && t == tabManager.getActiveTab())
+        final boolean holdActive = (isTabForegrounded() || backgroundPriorityRetained)
+                && !destroying && !isFinishing()
+                && tabManager != null && t == tabManager.getActiveTab();
+        final boolean high = holdActive
                 || MediaPlaybackController.get().wantsHighPriority(t.session);
         if (high == t.priorityHigh) return;
         t.priorityHigh = high;
@@ -1848,13 +1915,36 @@ public class MainActivity extends Activity
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             persistAllTabsNow();
-        }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             clearInactiveThumbnails();
+            if (isLowRamTier(this) || isSystemMemoryTight(this)) {
+                hibernateIdleBackgroundTabs();
+            }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            clearInactiveThumbnails();
+            hibernateIdleBackgroundTabs();
         }
+
         if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             clearAllThumbnails();
+            hibernateIdleBackgroundTabs();
+            releaseBackgroundPriorityNow();
+            return;
+        }
+
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            clearAllThumbnails();
+            final boolean freedIdleTabs = hibernateIdleBackgroundTabs();
+            if (freedIdleTabs) {
+                backgroundTrimWarnings = 0;
+                if (isSystemLowMemoryNow(this)) {
+                    releaseBackgroundPriorityNow();
+                }
+            } else if (isLowRamTier(this) || isSystemMemoryTight(this)
+                    || ++backgroundTrimWarnings >= 2) {
+                releaseBackgroundPriorityNow();
+            }
         }
     }
 
@@ -1862,6 +1952,8 @@ public class MainActivity extends Activity
         super.onLowMemory();
         persistAllTabsNow();
         clearAllThumbnails();
+        hibernateIdleBackgroundTabs();
+        releaseBackgroundPriorityNow();
     }
 
     private void clearInactiveThumbnails() {
@@ -1877,6 +1969,28 @@ public class MainActivity extends Activity
         for (Tab t : tabManager.getTabs()) {
             t.thumbnail = null;
         }
+    }
+
+    private boolean hibernateIdleBackgroundTabs() {
+        if (destroying || tabManager == null) return false;
+        final Tab active = tabManager.getActiveTab();
+        boolean changed = false;
+        for (Tab t : tabManager.getTabs()) {
+            if (t == null || t == active || t == fullScreenTab || t.awaitingOpen) continue;
+            if (!t.session.isOpen()) continue;
+            if (MediaPlaybackController.get().wantsHighPriority(t.session)) continue;
+            ExtensionManager.get().unregisterTabSession(t.session);
+            final GeckoSession.SessionState state = t.latestState;
+            tabManager.replaceSession(t, state);
+            t.priorityHigh = false;
+            t.historyStepPending = false;
+            t.reloadOnOpen = (state == null && t.url != null && !t.url.isEmpty()) ? t.url : null;
+            if (t.desktopMode) DesktopMode.apply(t.session, true);
+            attachDelegates(t);
+            changed = true;
+        }
+        if (changed) tabManager.notifyTabsChanged();
+        return changed;
     }
 
     /**
@@ -1922,6 +2036,8 @@ public class MainActivity extends Activity
 
     @Override protected void onResume() {
         super.onResume();
+        cancelBackgroundPriorityHold();
+        releaseOtherBackgroundPriorityHolds();
         applyToolbarChrome();
         if (searchBar != null) {
             final String hint = BrowserSettings.homeSearchHint(this);
@@ -1945,6 +2061,9 @@ public class MainActivity extends Activity
                 ExtensionManager.get().setActiveSession(t.session);
             }
         }
+        if (fullScreenTab != null && fullScreenTab == t && screen != null) {
+            screen.setFullScreenMode(true);
+        }
         if (prompts != null) prompts.onResume();
         // [LAN] Back from Settings after being sent there to allow local network access.
         if (retryAfterSettingsUrl != null) {
@@ -1958,24 +2077,38 @@ public class MainActivity extends Activity
         }
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !destroying && fullScreenTab != null && tabManager != null
+                && fullScreenTab == tabManager.getActiveTab() && screen != null) {
+            screen.setFullScreenMode(true);
+        }
+    }
+
     @Override protected void onPause() {
         if (prompts != null) prompts.onPause();
         ExtensionManager.get().clearCurrentActivity(this);
         resumed = false;
         final boolean stayVisibleInMultiWindow = !isFinishing() && isInMultiWindowMode();
-        if (stayVisibleInMultiWindow) {
+        if (destroying || isFinishing()) {
+            cancelBackgroundPriorityHold();
+            persistAllTabsNow();
+            Tab t = tabManager == null ? null : tabManager.getActiveTab();
+            if (t != null) {
+                if (t.session.isOpen()) t.session.setActive(false);
+                updatePriority(t);
+            }
+            MediaPlaybackController.get().onAppBackgrounded();
+        } else if (stayVisibleInMultiWindow) {
             // Keep visible split-screen windows active and avoid synchronous tab serialization
             // on every focus tap between windows; full deactivation/flush runs in onStop().
             persistAllTabs();
         } else {
+            // Keep the active GeckoSession active and at PRIORITY_HIGH across transient pauses
+            // (e.g. Recents gesture, system sheets); rendering pauses in onStop() while priority
+            // remains retained until OS memory trim/pressure or another window takes focus.
             persistAllTabsNow();
-            Tab t = tabManager == null ? null : tabManager.getActiveTab();
-            if (t != null) {
-                t.session.setActive(false);
-                // [MEDIA] Back to the default priority — unless this tab is playing media,
-                // in which case it must stay high or Android reclaims it within a minute or two.
-                updatePriority(t);
-            }
+            armBackgroundPriorityHold();
             MediaPlaybackController.get().onAppBackgrounded();   // [MEDIA] make sure the service is up
         }
         super.onPause();
@@ -1985,10 +2118,30 @@ public class MainActivity extends Activity
         started = false;
         resumed = false;
         persistAllTabsNow();
+        clearInactiveThumbnails();
         Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        if (t != null && t.session.isOpen()) {
-            t.session.setActive(false);
-            updatePriority(t);
+        if (!destroying && !isFinishing()) {
+            if (isLowRamTier(this) || isSystemMemoryTight(this)) {
+                hibernateIdleBackgroundTabs();
+            }
+            if (t != null && t.session.isOpen()) {
+                t.session.setActive(false);
+                backgroundTrimWarnings = 0;
+                if (isSystemLowMemoryNow(this)) {
+                    cancelBackgroundPriorityHold();
+                } else {
+                    armBackgroundPriorityHold();
+                }
+                updatePriority(t);
+            } else {
+                cancelBackgroundPriorityHold();
+            }
+        } else {
+            cancelBackgroundPriorityHold();
+            if (t != null && t.session.isOpen()) {
+                t.session.setActive(false);
+                updatePriority(t);
+            }
         }
         MediaPlaybackController.get().onAppBackgrounded();
         super.onStop();
@@ -2075,6 +2228,7 @@ public class MainActivity extends Activity
 
     @Override protected void onDestroy() {
         destroying = true;
+        cancelBackgroundPriorityHold();
         // [WINDOW] This window is gone from now on. Whether it was the last one decides what may
         // be shut down below (media playback and the translator exist once for all windows).
         WINDOWS.remove(this);
