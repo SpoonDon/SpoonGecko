@@ -40,7 +40,6 @@ public class PullToRefreshLayout extends FrameLayout {
     }
 
     private static final long REFRESH_TIMEOUT_MS = 2500L;
-    private static final long DETAIL_WAIT_FALLBACK_MS = 500L;
 
     private final int touchSlop;
     private final float disarmUpSlop;
@@ -62,6 +61,7 @@ public class PullToRefreshLayout extends FrameLayout {
     private OnRefreshListener refreshListener;
 
     private long activeDownTime = -1L;
+    private int activePointerId = MotionEvent.INVALID_POINTER_ID;
     private long firstDownwardMoveTime = -1L;
     private boolean gotDownDetail = false;
     private boolean gotMoveDetail = false;
@@ -74,6 +74,7 @@ public class PullToRefreshLayout extends FrameLayout {
     private float downX;
     private float downY;
     private float lastY;
+    private float maxY;
     private float pullStartY;
     private float currentRawPull;
 
@@ -90,12 +91,12 @@ public class PullToRefreshLayout extends FrameLayout {
     public PullToRefreshLayout(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-        disarmUpSlop = Math.max(touchSlop * 0.45f, dpF(4f));
-        stepDisarmSlop = Math.max(touchSlop * 0.75f, dpF(6f));
-        moveQuerySlop = Math.max(touchSlop * 0.5f, dpF(4f));
-        pullStartSlop = Math.max(touchSlop * 1.75f, dpF(14f));
-        triggerDistance = dpF(88f);
-        maxDropPx = dpF(76f);
+        disarmUpSlop = Math.max(touchSlop * 0.4f, dpF(4f));
+        stepDisarmSlop = Math.max(touchSlop * 0.65f, dpF(6f));
+        moveQuerySlop = Math.max(touchSlop * 0.9f, dpF(8f));
+        pullStartSlop = Math.max(touchSlop * 2.5f, dpF(24f));
+        triggerDistance = dpF(76f);
+        maxDropPx = dpF(72f);
         hiddenY = -dpF(64f);
         buildIndicator(context);
     }
@@ -168,9 +169,13 @@ public class PullToRefreshLayout extends FrameLayout {
             public void onInputResultUnavailable(long downTime, int actionMasked, long eventTime) {
                 if (downTime != activeDownTime || disarmed) return;
                 if (actionMasked == MotionEvent.ACTION_DOWN) {
-                    gotDownDetail = true;
-                    detailSafe = true;
+                    // Fail closed if GeckoView could not hit-test the initial touch (e.g.
+                    // unattached session or busy iframe) rather than stealing a scroll.
+                    disarmed = true;
+                    detailSafe = false;
                 } else if (actionMasked == MotionEvent.ACTION_MOVE
+                        && gotDownDetail
+                        && detailSafe
                         && firstDownwardMoveTime >= 0L
                         && eventTime >= firstDownwardMoveTime) {
                     gotMoveDetail = true;
@@ -222,18 +227,32 @@ public class PullToRefreshLayout extends FrameLayout {
         setRefreshing(false);
     }
 
+    private static boolean isDetailSafeForPull(PanZoomController.InputResultDetail detail) {
+        final int handled = detail.handledResult();
+        // Content JS (e.g. custom scrollers, touch-action: none, interactive previews) or
+        // ignored touches must never be hijacked by pull-to-refresh.
+        if (handled == PanZoomController.INPUT_RESULT_HANDLED_CONTENT
+                || handled == PanZoomController.INPUT_RESULT_IGNORED) {
+            return false;
+        }
+        // Any scrollable container (root page, inner div, or iframe) with content above must scroll.
+        if ((detail.scrollableDirections() & PanZoomController.SCROLLABLE_FLAG_TOP) != 0) {
+            return false;
+        }
+        // When APZ is handling a scrollable container (e.g. inner scrollable preview list,
+        // iframe, overscroll-behavior: contain/none, or horizontal carousel), only allow
+        // pull-to-refresh if vertical overscroll on the root viewport is actually permitted.
+        if (handled == PanZoomController.INPUT_RESULT_HANDLED
+                && (detail.overscrollDirections() & PanZoomController.OVERSCROLL_FLAG_VERTICAL) == 0) {
+            return false;
+        }
+        return true;
+    }
+
     private void handleInputResultDetail(long downTime, int actionMasked, long eventTime,
                                          PanZoomController.InputResultDetail detail) {
         if (downTime != activeDownTime || disarmed || pulling || refreshing) return;
-        // Do NOT disarm on INPUT_RESULT_HANDLED_CONTENT: pages with touchstart/touchmove
-        // listeners (e.g. reader tap/swipe handlers or ad scripts) report HANDLED_CONTENT
-        // even when at the top of the page and vertical pull-to-refresh should still work.
-        // Only disarm when Gecko reports the touched scroll container (or its handoff target)
-        // can scroll upward.
-        final boolean canScrollUp = (detail.scrollableDirections()
-                & PanZoomController.SCROLLABLE_FLAG_TOP) != 0;
-
-        if (canScrollUp) {
+        if (!isDetailSafeForPull(detail)) {
             disarmed = true;
             detailSafe = false;
             return;
@@ -258,15 +277,17 @@ public class PullToRefreshLayout extends FrameLayout {
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 activeDownTime = ev.getDownTime();
+                activePointerId = ev.getPointerId(0);
                 firstDownwardMoveTime = -1L;
                 gotDownDetail = false;
                 gotMoveDetail = false;
                 detailSafe = false;
                 pulling = false;
                 currentRawPull = 0f;
-                downX = ev.getX();
-                downY = ev.getY();
+                downX = ev.getX(0);
+                downY = ev.getY(0);
                 lastY = downY;
+                maxY = downY;
                 armed = !refreshing && ev.getPointerCount() == 1 && canPullNow();
                 disarmed = !armed;
                 return false;
@@ -279,6 +300,14 @@ public class PullToRefreshLayout extends FrameLayout {
                 }
                 return false;
 
+            case MotionEvent.ACTION_POINTER_UP: {
+                final int liftedIdx = ev.getActionIndex();
+                if (ev.getPointerId(liftedIdx) == activePointerId) {
+                    disarmed = true;
+                }
+                return false;
+            }
+
             case MotionEvent.ACTION_MOVE: {
                 if (pulling) return true;
                 if (disarmed || refreshing) return false;
@@ -286,21 +315,27 @@ public class PullToRefreshLayout extends FrameLayout {
                     disarmed = true;
                     return false;
                 }
-                final float x = ev.getX();
-                final float y = ev.getY();
+                final int idx = ev.findPointerIndex(activePointerId);
+                if (idx < 0) {
+                    disarmed = true;
+                    return false;
+                }
+                final float x = ev.getX(idx);
+                final float y = ev.getY(idx);
                 final float dx = x - downX;
                 final float dy = y - downY;
                 final float stepY = y - lastY;
                 lastY = y;
+                if (y > maxY) maxY = y;
 
                 // Any upward finger movement (scrolling down) or direction reversal disarms permanently.
-                if (dy < -disarmUpSlop || stepY < -stepDisarmSlop) {
+                if (dy < -disarmUpSlop || stepY < -stepDisarmSlop || y < maxY - stepDisarmSlop) {
                     disarmed = true;
                     return false;
                 }
 
                 // Horizontal swipes belong to the page (carousels, image strips, etc.).
-                if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.max(0f, dy) * 0.85f) {
+                if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.max(0f, dy) * 0.75f) {
                     disarmed = true;
                     return false;
                 }
@@ -309,18 +344,13 @@ public class PullToRefreshLayout extends FrameLayout {
                     firstDownwardMoveTime = ev.getEventTime();
                 }
 
-                // Wait for GeckoView's InputResultDetail on both ACTION_DOWN and a downward
-                // ACTION_MOVE so inner scrollable containers (like desktop webmail bodies)
-                // and scroll-handoff targets are respected even during fast swipes or heavy JS.
-                final boolean detailReady = gotDownDetail && gotMoveDetail && detailSafe;
-                final boolean fallbackReady = (!gotDownDetail || !gotMoveDetail)
-                        && firstDownwardMoveTime >= 0L
-                        && (ev.getEventTime() - firstDownwardMoveTime) >= DETAIL_WAIT_FALLBACK_MS;
-                if (!detailReady && !fallbackReady) {
+                // Require explicit GeckoView InputResultDetail confirmation on both ACTION_DOWN
+                // and a post-slop downward ACTION_MOVE before hijacking the touch stream.
+                if (!gotDownDetail || !gotMoveDetail || !detailSafe) {
                     return false;
                 }
 
-                if (dy > pullStartSlop && dy > Math.abs(dx) * 1.4f && stepY > 0f) {
+                if (dy > pullStartSlop && dy > Math.abs(dx) * 1.8f && stepY > 0f) {
                     pulling = true;
                     pullStartY = Math.min(y, downY + pullStartSlop);
                     currentRawPull = Math.max(0f, y - pullStartY);
@@ -335,6 +365,7 @@ public class PullToRefreshLayout extends FrameLayout {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 disarmed = true;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
                 return pulling;
 
             default:
@@ -353,20 +384,39 @@ public class PullToRefreshLayout extends FrameLayout {
                 animateHideIndicator();
                 return true;
 
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_POINTER_UP: {
+                final int liftedIdx = ev.getActionIndex();
+                if (ev.getPointerId(liftedIdx) == activePointerId) {
+                    pulling = false;
+                    disarmed = true;
+                    animateHideIndicator();
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_MOVE: {
                 if (ev.getPointerCount() > 1 || !canPullNow()) {
                     pulling = false;
                     disarmed = true;
                     animateHideIndicator();
                     return true;
                 }
-                currentRawPull = Math.max(0f, ev.getY() - pullStartY);
+                final int idx = ev.findPointerIndex(activePointerId);
+                if (idx < 0) {
+                    pulling = false;
+                    disarmed = true;
+                    animateHideIndicator();
+                    return true;
+                }
+                currentRawPull = Math.max(0f, ev.getY(idx) - pullStartY);
                 updatePullVisual(currentRawPull);
                 return true;
+            }
 
             case MotionEvent.ACTION_UP:
                 pulling = false;
                 disarmed = true;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
                 if (currentRawPull >= triggerDistance && canPullNow()) {
                     startRefreshing();
                 } else {
@@ -377,6 +427,7 @@ public class PullToRefreshLayout extends FrameLayout {
             case MotionEvent.ACTION_CANCEL:
                 pulling = false;
                 disarmed = true;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
                 animateHideIndicator();
                 return true;
 

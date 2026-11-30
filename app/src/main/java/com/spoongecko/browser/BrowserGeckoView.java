@@ -5,6 +5,7 @@ import android.util.AttributeSet;
 import android.view.MotionEvent;
 
 import org.mozilla.geckoview.GeckoResult;
+import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.PanZoomController;
 
@@ -45,7 +46,8 @@ public class BrowserGeckoView extends GeckoView {
         final boolean trackAction = action == MotionEvent.ACTION_DOWN
                 || action == MotionEvent.ACTION_MOVE;
         if (listener != null && trackAction && listener.wantsInputResult(downTime)) {
-            if (getSession() == null) {
+            final GeckoSession session = getSession();
+            if (session == null || !session.isOpen()) {
                 listener.onInputResultUnavailable(downTime, action, eventTime);
                 return super.onTouchEvent(event);
             }

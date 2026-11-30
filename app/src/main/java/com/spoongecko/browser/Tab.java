@@ -56,7 +56,7 @@ public class Tab {
     /** Set when onLoadError fires for the current navigation; cleared on the next non-error load. */
     public boolean hasLoadError = false;
     /** Last reported vertical scroll offset (px) from GeckoSession.ScrollDelegate. */
-    public int scrollY = 0;
+    public volatile int scrollY = 0;
     /**
      * [TABS] Small screenshot of the page, shown on this tab's card in the tab switcher. Kept in
      * memory only (never saved to disk, never part of the saved tab state) and taken when the
