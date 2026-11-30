@@ -266,10 +266,19 @@ public final class ScreenController {
     @SuppressWarnings("deprecation")
     public void setFullScreenMode(boolean fullScreen) {
         this.fullScreenMode = fullScreen;
+        final Window window = activity.getWindow();
         if (fullScreen) {
             urlPanel.setVisibility(View.GONE);
             if (progressBar != null) progressBar.setVisibility(View.GONE);
-            activity.getWindow().getDecorView().setSystemUiVisibility(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final android.view.WindowInsetsController ctrl = window.getInsetsController();
+                if (ctrl != null) {
+                    ctrl.setSystemBarsBehavior(
+                            android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    ctrl.hide(WindowInsets.Type.systemBars());
+                }
+            }
+            window.getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
@@ -278,7 +287,13 @@ public final class ScreenController {
                             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         } else {
             urlPanel.setVisibility(View.VISIBLE);
-            activity.getWindow().getDecorView().setSystemUiVisibility(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final android.view.WindowInsetsController ctrl = window.getInsetsController();
+                if (ctrl != null) {
+                    ctrl.show(WindowInsets.Type.systemBars());
+                }
+            }
+            window.getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);

@@ -172,6 +172,7 @@ public class MainActivity extends Activity
      * fixed timer, relying on setActive(false), device-tier cache bounds, background tab
      * hibernation, and OS trim/low-memory signals to release priority only under pressure.
      */
+    private static Boolean sLowRamTier;
     private boolean backgroundPriorityRetained = false;
     private int backgroundTrimWarnings = 0;
     /** [PERF] Cached toolbar chrome state to avoid re-applying identical insets/backgrounds on resume. */
@@ -1089,12 +1090,20 @@ public class MainActivity extends Activity
     }
 
     private static boolean isLowRamTier(Context ctx) {
+        if (sLowRamTier != null) return sLowRamTier;
         final ActivityManager am = (ActivityManager) ctx.getSystemService(ACTIVITY_SERVICE);
-        if (am == null) return false;
-        if (am.isLowRamDevice()) return true;
-        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-        am.getMemoryInfo(mi);
-        return mi.totalMem > 0L && mi.totalMem <= 4_500_000_000L;
+        if (am == null) {
+            sLowRamTier = false;
+            return false;
+        }
+        boolean low = am.isLowRamDevice();
+        if (!low) {
+            final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            low = mi.totalMem > 0L && mi.totalMem <= 4_500_000_000L;
+        }
+        sLowRamTier = low;
+        return low;
     }
 
     private static boolean isSystemMemoryTight(Context ctx) {
@@ -1103,7 +1112,10 @@ public class MainActivity extends Activity
         final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
         am.getMemoryInfo(mi);
         if (mi.lowMemory) return true;
-        return mi.threshold > 0L && mi.availMem > 0L && mi.availMem <= mi.threshold * 2L;
+        if (mi.threshold > 0L && mi.availMem > 0L && mi.availMem <= mi.threshold * 2L) {
+            return true;
+        }
+        return mi.totalMem > 0L && mi.availMem > 0L && mi.availMem <= mi.totalMem / 6L;
     }
 
     private static boolean isSystemLowMemoryNow(Context ctx) {
@@ -1135,10 +1147,15 @@ public class MainActivity extends Activity
     }
 
     private void releaseOtherBackgroundPriorityHolds() {
+        final boolean tight = isLowRamTier(this) || isSystemMemoryTight(this);
         for (MainActivity window : new ArrayList<>(WINDOWS)) {
             if (window == this || window.destroying) continue;
             if (!window.isTabForegrounded()) {
                 window.releaseBackgroundPriorityNow();
+                if (tight) {
+                    window.clearAllThumbnails();
+                    window.hibernateIdleBackgroundTabs();
+                }
             }
         }
     }
@@ -1915,25 +1932,13 @@ public class MainActivity extends Activity
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             persistAllTabsNow();
-            clearInactiveThumbnails();
-            if (isLowRamTier(this) || isSystemMemoryTight(this)) {
-                hibernateIdleBackgroundTabs();
-            }
-        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            clearInactiveThumbnails();
-            hibernateIdleBackgroundTabs();
         }
-
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-                || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             clearAllThumbnails();
             hibernateIdleBackgroundTabs();
             releaseBackgroundPriorityNow();
-            return;
-        }
-
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             clearAllThumbnails();
             final boolean freedIdleTabs = hibernateIdleBackgroundTabs();
             if (freedIdleTabs) {
@@ -1945,6 +1950,16 @@ public class MainActivity extends Activity
                     || ++backgroundTrimWarnings >= 2) {
                 releaseBackgroundPriorityNow();
             }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            if (tabSwitcher == null || !tabSwitcher.isShowing()) {
+                clearInactiveThumbnails();
+            }
+            if (isLowRamTier(this) || isSystemMemoryTight(this)) {
+                hibernateIdleBackgroundTabs();
+            }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            clearInactiveThumbnails();
+            hibernateIdleBackgroundTabs();
         }
     }
 
@@ -1989,7 +2004,10 @@ public class MainActivity extends Activity
             attachDelegates(t);
             changed = true;
         }
-        if (changed) tabManager.notifyTabsChanged();
+        if (changed) {
+            lastActiveTab = active;
+            tabManager.notifyTabsChanged();
+        }
         return changed;
     }
 
@@ -2118,7 +2136,9 @@ public class MainActivity extends Activity
         started = false;
         resumed = false;
         persistAllTabsNow();
-        clearInactiveThumbnails();
+        if (tabSwitcher == null || !tabSwitcher.isShowing()) {
+            clearInactiveThumbnails();
+        }
         Tab t = tabManager == null ? null : tabManager.getActiveTab();
         if (!destroying && !isFinishing()) {
             if (isLowRamTier(this) || isSystemMemoryTight(this)) {

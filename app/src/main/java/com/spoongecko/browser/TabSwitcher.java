@@ -170,8 +170,12 @@ public final class TabSwitcher {
         geckoView.capturePixels()
                 .accept(bitmap -> activity.runOnUiThread(() -> {
                     if (bitmap != null) {
-                        final Bitmap small = makeThumbnail(bitmap);
-                        if (small != null) tab.thumbnail = small;
+                        try {
+                            final Bitmap small = makeThumbnail(bitmap);
+                            if (small != null) tab.thumbnail = small;
+                        } finally {
+                            if (!bitmap.isRecycled()) bitmap.recycle();
+                        }
                     }
                     onDone.run();
                     refresh();          // in case the switcher was already open (slow capture)
@@ -309,6 +313,10 @@ public final class TabSwitcher {
         if (d != null) {
             try { d.dismiss(); } catch (RuntimeException ignored) { }
         }
+    }
+
+    public boolean isShowing() {
+        return opening || (dialog != null && dialog.isShowing());
     }
 
     /** The tab list or the active tab changed: redraw the cards. No-op when not showing. */
