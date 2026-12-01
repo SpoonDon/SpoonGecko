@@ -48,6 +48,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
+                android:fontFamily="@font/inter"
                 android:textColor="@color/glass_text_muted"
                 android:textSize="12sp"
                 android:singleLine="true" />
@@ -58,6 +59,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
+            android:fontFamily="@font/inter"
             android:textColor="@color/glass_text_secondary"
             android:textSize="12sp"
             android:maxLines="2"

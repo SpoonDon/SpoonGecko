@@ -123,6 +123,7 @@ final class HistoryDialog {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
             w.setLayout(dialogWidthPx(), WindowManager.LayoutParams.WRAP_CONTENT);
         }
 
@@ -329,6 +330,7 @@ final class HistoryDialog {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.55f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
         ctx.setCanceledOnTouchOutside(true);
         ctx.setOnDismissListener(x -> {

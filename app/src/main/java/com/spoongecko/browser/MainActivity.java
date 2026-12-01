@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.PorterDuff;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,15 +20,21 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.URLUtil;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -43,6 +51,7 @@ import org.mozilla.geckoview.WebResponse;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity
         implements ComponentCallbacks2, TabManager.Listener,
@@ -131,7 +140,14 @@ public class MainActivity extends Activity
 
     private EditText urlBar;
     private ImageView urlFavicon;
+    private ImageView urlSecurityIcon;
+    private ImageButton urlActionButton;
     private EditText searchBar;
+    private View homePanelView;
+    private TextView homeModeBadge;
+    private View homeBookmarksSection;
+    private GridLayout homeBookmarksGrid;
+    private List<BookmarkEntity> homeBookmarksCache = new ArrayList<>();
     private FrameLayout tabButton;
     private TextView tabCountText;
     private ImageButton forwardButton;
@@ -233,7 +249,17 @@ public class MainActivity extends Activity
         urlBar = findViewById(R.id.url_bar);
         urlFavicon = findViewById(R.id.url_favicon);
         if (urlFavicon != null) FaviconStore.applyRoundedOutline(urlFavicon, 4f);
+        urlSecurityIcon = findViewById(R.id.url_security_icon);
+        urlActionButton = findViewById(R.id.url_action_button);
         searchBar = findViewById(R.id.search_bar);
+        homePanelView = findViewById(R.id.home_panel);
+        homeModeBadge = findViewById(R.id.home_mode_badge);
+        homeBookmarksSection = findViewById(R.id.home_bookmarks_section);
+        homeBookmarksGrid = findViewById(R.id.home_bookmarks_grid);
+        final View manageBookmarks = findViewById(R.id.home_bookmarks_manage);
+        if (manageBookmarks != null) {
+            manageBookmarks.setOnClickListener(v -> onShowBookmarks());
+        }
         final String searchHint = BrowserSettings.homeSearchHint(this);
         searchBar.setHint(searchHint);
         searchBar.setContentDescription(searchHint);
@@ -254,6 +280,7 @@ public class MainActivity extends Activity
         screen.setupWindowInsets();
         applyToolbarChrome();
         new Handler(Looper.getMainLooper()).postDelayed(screen::removeFlashGuard, 1500);
+        refreshHomeBookmarks();
 
         if (pullRefresh != null) {
             pullRefresh.setCanPullCallback(() -> {
@@ -301,8 +328,10 @@ public class MainActivity extends Activity
 
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
         bookmarksDialog = new BookmarksDialog(this, bookmarks);   // [BOOKMARKS]
+        bookmarksDialog.setOnChanged(this::refreshHomeBookmarks);
         bookmarkSync = new BookmarkSync(this, bookmarks, () -> {
             if (bookmarksDialog != null) bookmarksDialog.refreshIfShowing();
+            refreshHomeBookmarks();
         });
         bookmarksDialog.setTransferHandlers(bookmarkSync::startImport, bookmarkSync::startExport);
         // [TRANSLATE] Page translation. Its banner floats over the page; bound before any tab is attached.
@@ -525,7 +554,29 @@ public class MainActivity extends Activity
             return false;
         });
             
-        tabButton.setOnClickListener(v -> tabSwitcher.open());   // [TABS]
+        if (urlActionButton != null) {
+            urlActionButton.setOnClickListener(v -> {
+                if (urlBar.hasFocus()) {
+                    if (urlBar.getText().length() > 0) {
+                        urlBar.setText("");
+                    }
+                } else {
+                    onReload();
+                }
+            });
+        }
+        urlBar.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                updateUrlBarDecorations();
+            }
+        });
+
+        tabButton.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            tabSwitcher.open();
+        });   // [TABS]
         forwardButton.setOnClickListener(v -> {
             Tab t = tabManager.getActiveTab();
             if (t != null && t.canGoForward) stepHistory(t, true);   // [BACK]
@@ -967,6 +1018,7 @@ public class MainActivity extends Activity
             if (t != null && !urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), t.url)) {
                 suggestions.setText(t.url);
             }
+            updateUrlBarDecorations();
         });
     }
 
@@ -1101,17 +1153,32 @@ public class MainActivity extends Activity
      */
     private void applyPrivacyUi(Tab tab) {
         final boolean priv = tab != null && tab.isPrivate;
-        if (priv == privateUiShown) return;
+        if (priv == privateUiShown) {
+            renderHomeBookmarks();
+            return;
+        }
         privateUiShown = priv;
         if (priv) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         applyToolbarChrome();
-        tabCountText.setTextColor(priv ? INCOGNITO_ACCENT : 0xFFFFFFFF);
+        tabButton.setBackgroundResource(priv
+                ? R.drawable.bg_glass_tab_button_incognito
+                : R.drawable.bg_glass_button);
+        tabCountText.setTextColor(priv ? INCOGNITO_ACCENT : 0xF5FFFFFF);
+        if (homePanelView != null) {
+            homePanelView.setBackgroundResource(priv
+                    ? R.drawable.bg_glass_start_backdrop_incognito
+                    : R.drawable.bg_glass_start_backdrop);
+        }
         final TextView logo = findViewById(R.id.logo_text);
         if (logo != null) {
             logo.setText(priv ? "Incognito" : "SpoonGecko");
-            logo.setTextColor(priv ? INCOGNITO_ACCENT : 0xB3FFFFFF);
+            logo.setTextColor(priv ? INCOGNITO_ACCENT : 0xE6FFFFFF);
         }
+        if (homeModeBadge != null) {
+            homeModeBadge.setVisibility(priv ? View.VISIBLE : View.GONE);
+        }
+        renderHomeBookmarks();
     }
 
     /**
@@ -1277,8 +1344,10 @@ public class MainActivity extends Activity
     @Override public void onToggleBookmark() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
         if (t == null || !BookmarkRepository.isBookmarkable(t.url, t.title)) return;
+        if (geckoView != null) geckoView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         bookmarks.toggleBookmark(t.url, t.title, state -> {
             if (destroying || isFinishing() || state == null) return;
+            refreshHomeBookmarks();
             android.widget.Toast.makeText(this,
                     state ? "Bookmarked" : "Bookmark removed",
                     android.widget.Toast.LENGTH_SHORT).show();
@@ -2004,25 +2073,179 @@ public class MainActivity extends Activity
     }
 
     private void updateUrlFavicon() {
-        if (urlFavicon == null || tabManager == null || screen == null) return;
+        updateUrlBarDecorations();
+    }
+
+    private void updateUrlBarDecorations() {
+        if (urlBar == null || tabManager == null || screen == null) return;
         final Tab t = tabManager.getActiveTab();
-        final boolean show = !destroying
-                && t != null
-                && !urlBar.hasFocus()
-                && !screen.isHomePanelVisible()
-                && !TextUtils.isEmpty(t.url)
-                && t.favicon != null
-                && !t.favicon.isRecycled();
-        if (show) {
-            urlFavicon.setImageBitmap(t.favicon);
-            if (urlFavicon.getVisibility() != View.VISIBLE) {
-                urlFavicon.setVisibility(View.VISIBLE);
+        final boolean focused = urlBar.hasFocus();
+        final boolean onHome = screen.isHomePanelVisible();
+        final String tabUrl = t != null && t.url != null ? t.url : "";
+        final boolean hasUrl = !TextUtils.isEmpty(tabUrl);
+
+        if (urlFavicon != null) {
+            final boolean showFavicon = !destroying
+                    && !focused
+                    && !onHome
+                    && hasUrl
+                    && t.favicon != null
+                    && !t.favicon.isRecycled();
+            if (showFavicon) {
+                urlFavicon.setImageBitmap(t.favicon);
+                if (urlFavicon.getVisibility() != View.VISIBLE) {
+                    urlFavicon.setVisibility(View.VISIBLE);
+                }
+            } else {
+                urlFavicon.setImageDrawable(null);
+                if (urlFavicon.getVisibility() != View.GONE) {
+                    urlFavicon.setVisibility(View.GONE);
+                }
             }
-        } else {
-            urlFavicon.setImageDrawable(null);
-            if (urlFavicon.getVisibility() != View.GONE) {
-                urlFavicon.setVisibility(View.GONE);
+        }
+
+        if (urlSecurityIcon != null) {
+            final boolean showHttps = !destroying
+                    && !focused
+                    && !onHome
+                    && hasUrl
+                    && tabUrl.toLowerCase(Locale.ROOT).startsWith("https://");
+            final int targetVis = showHttps ? View.VISIBLE : View.GONE;
+            if (urlSecurityIcon.getVisibility() != targetVis) {
+                urlSecurityIcon.setVisibility(targetVis);
             }
+        }
+
+        if (urlActionButton != null) {
+            if (focused) {
+                if (urlBar.getText().length() > 0) {
+                    urlActionButton.setImageResource(R.drawable.ic_close);
+                    urlActionButton.setContentDescription("Clear address");
+                    if (urlActionButton.getVisibility() != View.VISIBLE) {
+                        urlActionButton.setVisibility(View.VISIBLE);
+                    }
+                } else if (urlActionButton.getVisibility() != View.GONE) {
+                    urlActionButton.setVisibility(View.GONE);
+                }
+            } else if (!onHome && hasUrl) {
+                urlActionButton.setImageResource(R.drawable.ic_retry);
+                urlActionButton.setContentDescription("Reload page");
+                if (urlActionButton.getVisibility() != View.VISIBLE) {
+                    urlActionButton.setVisibility(View.VISIBLE);
+                }
+            } else if (urlActionButton.getVisibility() != View.GONE) {
+                urlActionButton.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private static final int[] QUICK_TILE_COLORS = {
+            0xFF5E5CE6, 0xFF0A84FF, 0xFF30B0C7, 0xFF32A852,
+            0xFFD99A00, 0xFFE8590C, 0xFFD6336C, 0xFF7048E8
+    };
+
+    private void refreshHomeBookmarks() {
+        if (bookmarks == null || destroying || isFinishing() || isDestroyed()) return;
+        bookmarks.loadAll(items -> {
+            if (destroying || isFinishing() || isDestroyed()) return;
+            homeBookmarksCache = items == null
+                    ? new ArrayList<>()
+                    : new ArrayList<>(items.subList(0, Math.min(8, items.size())));
+            renderHomeBookmarks();
+        });
+    }
+
+    private void renderHomeBookmarks() {
+        if (homeBookmarksSection == null || homeBookmarksGrid == null) return;
+        if (privateUiShown || homeBookmarksCache.isEmpty()) {
+            homeBookmarksSection.setVisibility(View.GONE);
+            return;
+        }
+        homeBookmarksSection.setVisibility(View.VISIBLE);
+        homeBookmarksGrid.removeAllViews();
+
+        final float density = getResources().getDisplayMetrics().density;
+        final int margin = Math.round(4f * density);
+        final int tilePadH = Math.round(6f * density);
+        final int tilePadV = Math.round(10f * density);
+        final int badgeSize = Math.round(36f * density);
+        final int badgeRadius = Math.round(10f * density);
+
+        for (final BookmarkEntity item : homeBookmarksCache) {
+            if (item == null || TextUtils.isEmpty(item.url)) continue;
+
+            final LinearLayout tile = new LinearLayout(this);
+            tile.setOrientation(LinearLayout.VERTICAL);
+            tile.setGravity(Gravity.CENTER_HORIZONTAL);
+            tile.setBackgroundResource(R.drawable.bg_glass_quick_tile);
+            tile.setPadding(tilePadH, tilePadV, tilePadH, tilePadV);
+            tile.setClickable(true);
+            tile.setFocusable(true);
+
+            final FrameLayout iconBox = new FrameLayout(this);
+            String host = "";
+            try {
+                final String parsed = Uri.parse(item.url).getHost();
+                if (parsed != null) host = parsed.startsWith("www.") ? parsed.substring(4) : parsed;
+            } catch (RuntimeException ignored) { }
+
+            final String displayLabel = !TextUtils.isEmpty(item.title)
+                    ? item.title.trim()
+                    : (!host.isEmpty() ? host : SuggestionRanker.shortUrl(item.url));
+            final String key = host.isEmpty() ? displayLabel : host;
+            final char firstChar = key.isEmpty() ? '?' : key.charAt(0);
+            final int bgColor = QUICK_TILE_COLORS[(Math.abs(key.hashCode())) % QUICK_TILE_COLORS.length];
+
+            final GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setCornerRadius(badgeRadius);
+            badgeBg.setColor((bgColor & 0x00FFFFFF) | 0x38000000);
+            badgeBg.setStroke(Math.max(1, Math.round(density)), (bgColor & 0x00FFFFFF) | 0x66000000);
+
+            final TextView letterView = new TextView(this);
+            letterView.setGravity(Gravity.CENTER);
+            letterView.setText(Character.isLetterOrDigit(firstChar)
+                    ? String.valueOf(firstChar).toUpperCase(Locale.ROOT) : "\u2022");
+            letterView.setTextColor(0xF5FFFFFF);
+            letterView.setTextSize(15);
+            letterView.setTypeface(letterView.getTypeface(), android.graphics.Typeface.BOLD);
+            letterView.setBackground(badgeBg);
+            iconBox.addView(letterView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            final ImageView faviconView = new ImageView(this);
+            faviconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            FaviconStore.applyRoundedOutline(faviconView, 10f);
+            iconBox.addView(faviconView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            FaviconStore.get(this).bindInto(faviconView, item.url, 0, true);
+
+            tile.addView(iconBox, new LinearLayout.LayoutParams(badgeSize, badgeSize));
+
+            final TextView titleView = new TextView(this);
+            titleView.setText(displayLabel);
+            titleView.setTypeface(getResources().getFont(R.font.inter));
+            titleView.setTextColor(0xD9FFFFFF);
+            titleView.setTextSize(11);
+            titleView.setGravity(Gravity.CENTER);
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = Math.round(7f * density);
+            tile.addView(titleView, tlp);
+
+            tile.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                navigateToUrl(item.url);
+            });
+
+            final GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
+                    GridLayout.spec(GridLayout.UNDEFINED),
+                    GridLayout.spec(GridLayout.UNDEFINED, 1f));
+            glp.width = 0;
+            glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            glp.setMargins(margin, margin, margin, margin);
+            homeBookmarksGrid.addView(tile, glp);
         }
     }
 
@@ -2216,6 +2439,7 @@ public class MainActivity extends Activity
         cancelBackgroundPriorityHold();
         releaseOtherBackgroundPriorityHolds();
         applyToolbarChrome();
+        refreshHomeBookmarks();
         if (searchBar != null) {
             final String hint = BrowserSettings.homeSearchHint(this);
             searchBar.setHint(hint);

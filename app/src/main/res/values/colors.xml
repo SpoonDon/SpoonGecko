@@ -30,7 +30,11 @@
     <!-- Incognito Amethyst Glass -->
     <color name="glass_incognito_top">#FA120B22</color>
     <color name="glass_incognito_bottom">#DB1E1238</color>
-    <color name="glass_incognito_border">#47A78BFA</color>
+    <color name="glass_incognito_fill">#247C3AED</color>
+    <color name="glass_incognito_border">#59A78BFA</color>
+    <color name="glass_incognito_accent_text">#FFC8B6FF</color>
+    <color name="glass_card_active_header">#220A84FF</color>
+    <color name="glass_card_incognito_header">#247C3AED</color>
 
     <!-- Minimal Red Accent (Destructive Actions Only) -->
     <color name="glass_danger_fill">#24FF453A</color>

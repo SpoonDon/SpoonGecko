@@ -14,8 +14,27 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowSplashScreenBackground">@color/glass_bg_void</item>
+        <item name="android:switchStyle">@style/Widget.SpoonGecko.Switch</item>
         <item name="android:alertDialogTheme">@style/Theme.SpoonGecko.Dialog</item>
         <item name="android:dialogTheme">@style/Theme.SpoonGecko.Dialog</item>
+    </style>
+
+    <style name="Widget.SpoonGecko.Switch" parent="@android:style/Widget.Material.CompoundButton.Switch">
+        <item name="android:track">@drawable/switch_track</item>
+        <item name="android:thumb">@drawable/switch_thumb</item>
+        <item name="android:showText">false</item>
+        <item name="android:switchMinWidth">46dp</item>
+        <item name="android:minHeight">44dp</item>
+    </style>
+
+    <style name="Animation.SpoonGecko.Dialog" parent="@android:style/Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/dialog_exit</item>
+    </style>
+
+    <style name="Animation.SpoonGecko.Switcher" parent="@android:style/Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/switcher_enter</item>
+        <item name="android:windowExitAnimation">@anim/switcher_exit</item>
     </style>
 
     <style name="Theme.SpoonGecko.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
@@ -28,6 +47,8 @@
         <item name="android:fontFamily">@font/rubik</item>
         <item name="android:textColorPrimary">@color/glass_text_primary</item>
         <item name="android:textColorSecondary">@color/glass_text_secondary</item>
+        <item name="android:switchStyle">@style/Widget.SpoonGecko.Switch</item>
+        <item name="android:windowAnimationStyle">@style/Animation.SpoonGecko.Dialog</item>
         <item name="android:backgroundDimAmount">0.7</item>
     </style>
 </resources>

@@ -7,14 +7,19 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
@@ -26,7 +31,7 @@ import org.mozilla.geckoview.GeckoView;
 
 /**
  * The overflow menu and the long-press context menu. Both are built with
- * the same addMenuItem helper and dismissed together when either is shown.
+ * the same clean icon-row helper and dismissed together when either is shown.
  */
 public final class PopupsController {
 
@@ -59,7 +64,7 @@ public final class PopupsController {
         /** [PDF] Menu entry for the page on screen ("Download PDF" / "Save page as PDF"), or null for none. */
         String pdfMenuLabel();
         /** [PDF] The user chose that entry. */
-        void onPdfMenuAction();        
+        void onPdfMenuAction();
         /** [TRANSLATE] Menu entry for page translation, or null when this device cannot translate. */
         String translateMenuLabel();
         /** [TRANSLATE] The user chose that entry. */
@@ -114,29 +119,44 @@ public final class PopupsController {
         final LinearLayout container = new LinearLayout(activity);
         container.setOrientation(LinearLayout.VERTICAL);
 
-        addMenuItem(container, "New tab", false, host::onNewTab);
-        addMenuItem(container, "New incognito tab", false, host::onNewIncognitoTab);   // [INCOGNITO]
-        addMenuItem(container, "New window", false, host::onNewWindow);                // [WINDOW]
-        addMenuItem(container, "New incognito window", false, host::onNewIncognitoWindow);
-        addMenuItem(container, "Reload", false, host::onReload);
-        addMenuItem(container, "Desktop site: " + (host.isDesktopMode() ? "On" : "Off"), false,
-                host::onToggleDesktopMode);
-        addMenuItem(container, "Home", false, host::onHome);
-        addMenuItem(container, "Share", false, host::onShare);
-        final String pdfLabel = host.pdfMenuLabel();   // [PDF]
-        if (pdfLabel != null) addMenuItem(container, pdfLabel, false, host::onPdfMenuAction);        
-        final String translateLabel = host.translateMenuLabel();   // [TRANSLATE]
-        if (translateLabel != null) addMenuItem(container, translateLabel, false, host::onTranslateMenuAction);
-        final String bookmarkLabel = host.bookmarkMenuLabel();     // [BOOKMARKS]
-        if (bookmarkLabel != null) addMenuItem(container, bookmarkLabel, false, host::onToggleBookmark);
-        addMenuItem(container, "Bookmarks", false, host::onShowBookmarks);
-        addMenuItem(container, "History", false, host::onShowHistory);
-        addMenuItem(container, "Find in page", false, host::onFindInPage);
+        // Quick-action bar along the top for frequent one-tap page actions.
+        addQuickActionBar(container);
+        addDivider(container);
+
+        // Tabs & Windows
+        addMenuItem(container, R.drawable.ic_new_tab, "New tab", null, false, false, host::onNewTab);
+        addMenuItem(container, R.drawable.ic_incognito, "New incognito tab", null, false, false, host::onNewIncognitoTab);
+        addMenuItem(container, R.drawable.ic_new_window, "New window", null, false, false, host::onNewWindow);
+        addMenuItem(container, R.drawable.ic_incognito_window, "New incognito window", null, false, false, host::onNewIncognitoWindow);
+
+        addDivider(container);
+
+        // Page & Tools
+        final boolean desktop = host.isDesktopMode();
+        addMenuItem(container, R.drawable.ic_desktop, "Desktop site",
+                desktop ? "ON" : "OFF", desktop, false, host::onToggleDesktopMode);
+        final String pdfLabel = host.pdfMenuLabel();
+        if (pdfLabel != null) {
+            addMenuItem(container, R.drawable.ic_pdf, pdfLabel, null, false, false, host::onPdfMenuAction);
+        }
+        final String translateLabel = host.translateMenuLabel();
+        if (translateLabel != null) {
+            addMenuItem(container, R.drawable.ic_translate, translateLabel, null, false, false, host::onTranslateMenuAction);
+        }
+
+        addDivider(container);
+
+        // Library & App
+        addMenuItem(container, R.drawable.ic_bookmark, "Bookmarks", null, false, false, host::onShowBookmarks);
+        addMenuItem(container, R.drawable.ic_history, "History", null, false, false, host::onShowHistory);
         final int activeDownloads = host.activeDownloadCount();
-        addMenuItem(container, activeDownloads > 0
-                ? "Downloads (" + activeDownloads + ")" : "Downloads", false, host::onShowDownloads);
-        addMenuItem(container, "Settings", false, host::onShowSettings);
-        addMenuItem(container, "Exit", true, host::onShowExit);
+        addMenuItem(container, R.drawable.ic_download, "Downloads",
+                activeDownloads > 0 ? String.valueOf(activeDownloads) : null,
+                activeDownloads > 0, false, host::onShowDownloads);
+        addMenuItem(container, R.drawable.ic_settings, "Settings", null, false, false, host::onShowSettings);
+
+        addDivider(container);
+        addMenuItem(container, R.drawable.ic_exit, "Exit", null, false, true, host::onShowExit);
 
         scroll.addView(container, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -146,7 +166,7 @@ public final class PopupsController {
         // [FIT] Measure items against the padded inner width and track visible window bounds
         // (excluding IME + system bars) so bottom-toolbar / keyboard transitions keep the menu
         // strictly framed inside bg_glass_dialog without items bleeding past the border.
-        final int baseMenuWidth = dp(190);
+        final int baseMenuWidth = dp(242);
         final int[] lastContentW = {-1};
         final int[] wanted = {0};
         final int[] lastPlacement = {-1, -1, -1, -1}; // x, y, w, h
@@ -156,6 +176,7 @@ public final class PopupsController {
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setOutsideTouchable(true);
         popup.setElevation(dp(8));
+        popup.setAnimationStyle(R.style.Animation_SpoonGecko_Dialog);
         popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         menuPopup = popup;
 
@@ -171,8 +192,8 @@ public final class PopupsController {
             final int safeTop = Math.max(dp(16), visible.top + dp(8));
             final int safeBottom = Math.min(windowH - dp(16), visible.bottom - dp(8));
 
-            final int popupW = Math.min(baseMenuWidth, Math.max(dp(120), safeRight - safeLeft));
-            final int contentW = Math.max(dp(60), popupW - pad * 2);
+            final int popupW = Math.min(baseMenuWidth, Math.max(dp(140), safeRight - safeLeft));
+            final int contentW = Math.max(dp(80), popupW - pad * 2);
             if (contentW != lastContentW[0]) {
                 container.measure(
                         View.MeasureSpec.makeMeasureSpec(contentW, View.MeasureSpec.EXACTLY),
@@ -236,6 +257,53 @@ public final class PopupsController {
         });
     }
 
+    private void addQuickActionBar(LinearLayout parent) {
+        final LinearLayout strip = new LinearLayout(activity);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setPadding(dp(4), dp(4), dp(4), dp(4));
+
+        final String bookmarkLabel = host.bookmarkMenuLabel();
+        final boolean canBookmark = bookmarkLabel != null;
+        final boolean isBookmarked = "Remove bookmark".equals(bookmarkLabel);
+
+        strip.addView(quickIconButton(R.drawable.ic_retry, "Reload", true, false, host::onReload));
+        strip.addView(quickIconButton(
+                isBookmarked ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark,
+                canBookmark ? bookmarkLabel : "Bookmark page",
+                canBookmark, isBookmarked, host::onToggleBookmark));
+        strip.addView(quickIconButton(R.drawable.ic_share, "Share", true, false, host::onShare));
+        strip.addView(quickIconButton(R.drawable.ic_search, "Find in page", true, false, host::onFindInPage));
+        strip.addView(quickIconButton(R.drawable.ic_home, "Home", true, false, host::onHome));
+
+        parent.addView(strip, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private ImageButton quickIconButton(int iconRes, String description,
+                                        boolean enabled, boolean accentBlue, Runnable action) {
+        final ImageButton btn = new ImageButton(activity);
+        btn.setImageResource(iconRes);
+        btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        btn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        btn.setBackgroundResource(R.drawable.bg_glass_button);
+        btn.setContentDescription(description);
+        btn.setEnabled(enabled);
+        btn.setAlpha(enabled ? 1f : 0.35f);
+        if (accentBlue) {
+            btn.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
+        }
+        btn.setOnClickListener(v -> {
+            dismissAll();
+            action.run();
+        });
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        lp.leftMargin = dp(2);
+        lp.rightMargin = dp(2);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
     public void showContextMenu(int x, int y,
                                 GeckoSession.ContentDelegate.ContextElement element) {
         if (element == null) return;
@@ -264,19 +332,30 @@ public final class PopupsController {
         final LinearLayout container = new LinearLayout(activity);
         container.setOrientation(LinearLayout.VERTICAL);
 
+        final String headerTarget = hasLink ? link : src;
+        addContextHeader(container, headerTarget);
+        addDivider(container);
+
         if (hasLink) {
-            addMenuItem(container, "Open link in new tab", false,
+            addMenuItem(container, R.drawable.ic_new_tab, "Open link in new tab", null, false, false,
                     () -> host.onOpenInNewTab(link));
-            addMenuItem(container, "Download link", false, () -> host.onDownloadUrl(link));
-            addMenuItem(container, "Copy link", false, () -> copyToClipboard(activity, link));
-            addMenuItem(container, "Share link", false, () -> shareText(activity, link));
+            addMenuItem(container, R.drawable.ic_download, "Download link", null, false, false,
+                    () -> host.onDownloadUrl(link));
+            addMenuItem(container, R.drawable.ic_copy, "Copy link", null, false, false,
+                    () -> copyToClipboard(activity, link));
+            addMenuItem(container, R.drawable.ic_share, "Share link", null, false, false,
+                    () -> shareText(activity, link));
         }
         if (hasSrc) {
-            addMenuItem(container, "Open in new tab", false,
+            if (hasLink) addDivider(container);
+            addMenuItem(container, R.drawable.ic_new_tab, "Open in new tab", null, false, false,
                     () -> host.onOpenInNewTab(src));
-            addMenuItem(container, "Download", false, () -> host.onDownloadUrl(src));
-            addMenuItem(container, "Copy URL", false, () -> copyToClipboard(activity, src));
-            addMenuItem(container, "Share URL", false, () -> shareText(activity, src));
+            addMenuItem(container, R.drawable.ic_download, "Download", null, false, false,
+                    () -> host.onDownloadUrl(src));
+            addMenuItem(container, R.drawable.ic_copy, "Copy URL", null, false, false,
+                    () -> copyToClipboard(activity, src));
+            addMenuItem(container, R.drawable.ic_share, "Share URL", null, false, false,
+                    () -> shareText(activity, src));
         }
 
         scroll.addView(container, new FrameLayout.LayoutParams(
@@ -292,8 +371,8 @@ public final class PopupsController {
         final int safeTop = Math.max(dp(16), visible.top + dp(8));
         final int safeBottom = Math.min(windowH - dp(16), visible.bottom - dp(8));
 
-        final int popupW = Math.min(dp(220), Math.max(dp(120), safeRight - safeLeft));
-        final int contentW = Math.max(dp(60), popupW - pad * 2);
+        final int popupW = Math.min(dp(236), Math.max(dp(140), safeRight - safeLeft));
+        final int contentW = Math.max(dp(80), popupW - pad * 2);
         container.measure(
                 View.MeasureSpec.makeMeasureSpec(contentW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
@@ -306,6 +385,7 @@ public final class PopupsController {
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setOutsideTouchable(true);
         popup.setElevation(dp(8));
+        popup.setAnimationStyle(R.style.Animation_SpoonGecko_Dialog);
         popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         contextMenuPopup = popup;
         // [RESIZE] The menu sits at the spot that was pressed. When the app window is resized that
@@ -336,6 +416,30 @@ public final class PopupsController {
         popup.showAtLocation(geckoView, Gravity.TOP | Gravity.LEFT, winX, winY);
     }
 
+    private void addContextHeader(LinearLayout parent, String rawUrl) {
+        String label = rawUrl;
+        try {
+            final Uri uri = Uri.parse(rawUrl);
+            final String hostName = uri.getHost();
+            if (hostName != null && !hostName.isEmpty()) {
+                label = hostName.startsWith("www.") ? hostName.substring(4) : hostName;
+                final String path = uri.getPath();
+                if (path != null && path.length() > 1) label += path;
+            }
+        } catch (RuntimeException ignored) { }
+
+        final TextView tv = new TextView(activity);
+        tv.setText(label);
+        tv.setTypeface(activity.getResources().getFont(R.font.inter));
+        tv.setTextSize(12);
+        tv.setTextColor(0x99FFFFFF);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        tv.setPadding(dp(12), dp(8), dp(12), dp(6));
+        parent.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
     public void dismissAll() {
         if (menuPopup != null) { menuPopup.dismiss(); menuPopup = null; }
         dismissContextMenu();
@@ -345,34 +449,71 @@ public final class PopupsController {
         if (contextMenuPopup != null) { contextMenuPopup.dismiss(); contextMenuPopup = null; }
     }
 
-    private void addMenuItem(LinearLayout parent, String label, boolean red, Runnable action) {
-        if (red && parent.getChildCount() > 0) {
-            View divider = new View(activity);
-            divider.setBackgroundColor(0x14FFFFFF);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
-            dlp.leftMargin = dp(10);
-            dlp.rightMargin = dp(10);
-            dlp.topMargin = dp(4);
-            dlp.bottomMargin = dp(4);
-            parent.addView(divider, dlp);
+    private void addDivider(LinearLayout parent) {
+        if (parent.getChildCount() == 0) return;
+        final View divider = new View(activity);
+        divider.setBackgroundColor(0x14FFFFFF);
+        final LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        dlp.leftMargin = dp(10);
+        dlp.rightMargin = dp(10);
+        dlp.topMargin = dp(4);
+        dlp.bottomMargin = dp(4);
+        parent.addView(divider, dlp);
+    }
+
+    private void addMenuItem(LinearLayout parent, int iconRes, String label,
+                             String badgeText, boolean badgeAccentBlue,
+                             boolean red, Runnable action) {
+        final LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setBackgroundResource(R.drawable.bg_glass_menu_item);
+        row.setClickable(true);
+        row.setFocusable(true);
+
+        if (iconRes != 0) {
+            final ImageView iv = new ImageView(activity);
+            iv.setImageResource(iconRes);
+            iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            iv.setColorFilter(red ? 0xFFFF5E54 : 0xD9FFFFFF, PorterDuff.Mode.SRC_IN);
+            final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(18), dp(18));
+            ilp.setMarginEnd(dp(12));
+            row.addView(iv, ilp);
         }
-        TextView item = new TextView(activity);
+
+        final TextView item = new TextView(activity);
         item.setText(label);
         item.setTextSize(14);
         item.setTypeface(item.getTypeface(), android.graphics.Typeface.BOLD);
-        item.setGravity(Gravity.CENTER_VERTICAL);
-        item.setPadding(dp(14), dp(11), dp(14), dp(11));
         item.setTextColor(red ? 0xFFFF5E54 : 0xF5FFFFFF);
-        item.setBackgroundResource(R.drawable.bg_glass_menu_item);
-        item.setClickable(true);
-        item.setFocusable(true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        item.setSingleLine(true);
+        item.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(item, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (badgeText != null && !badgeText.isEmpty()) {
+            final TextView badge = new TextView(activity);
+            badge.setText(badgeText);
+            badge.setTypeface(activity.getResources().getFont(R.font.inter),
+                    android.graphics.Typeface.BOLD);
+            badge.setTextSize(10);
+            badge.setTextColor(badgeAccentBlue ? 0xFF64B5FF : 0x99FFFFFF);
+            badge.setBackgroundResource(badgeAccentBlue ? R.drawable.bg_pill_active : R.drawable.bg_chip);
+            badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+            final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMarginStart(dp(8));
+            row.addView(badge, blp);
+        }
+
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(1);
         lp.bottomMargin = dp(1);
-        parent.addView(item, lp);
-        item.setOnClickListener(v -> {
+        parent.addView(row, lp);
+        row.setOnClickListener(v -> {
             dismissAll();
             action.run();
         });

@@ -38,6 +38,7 @@
             android:layout_weight="1"
             android:layout_marginStart="12dp"
             android:layout_marginTop="2dp"
+            android:fontFamily="@font/inter"
             android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:maxLines="3"
@@ -61,6 +62,7 @@
         android:layout_height="3dp"
         android:layout_marginTop="10dp"
         android:indeterminate="true"
+        android:progressDrawable="@drawable/bg_glass_progress"
         android:indeterminateTint="@color/glass_accent_blue"
         android:visibility="gone" />
 

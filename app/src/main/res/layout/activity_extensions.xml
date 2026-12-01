@@ -20,9 +20,9 @@
 
         <ImageButton
             android:id="@+id/btn_ext_back"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:padding="10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:padding="12dp"
             android:src="@drawable/ic_back"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"
@@ -40,9 +40,9 @@
 
         <ImageButton
             android:id="@+id/btn_ext_add"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:padding="10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:padding="12dp"
             android:src="@drawable/ic_add"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"

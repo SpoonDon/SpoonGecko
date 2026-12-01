@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/glass_bg_void" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.5"
+                android:centerY="0.28"
+                android:gradientRadius="260dp"
+                android:startColor="#247C3AED"
+                android:centerColor="#0B7C3AED"
+                android:endColor="#00000000" />
+        </shape>
+    </item>
+</layer-list>

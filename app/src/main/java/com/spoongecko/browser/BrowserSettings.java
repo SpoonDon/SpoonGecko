@@ -50,7 +50,6 @@ final class BrowserSettings {
         BRAVE("brave", "Brave Search", "https://search.brave.com/search?q="),
         DUCKDUCKGO("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
         GOOGLE("google", "Google", "https://www.google.com/search?q="),
-        STARTPAGE("startpage", "Startpage", "https://www.startpage.com/sp/search?query="),
         ECOSIA("ecosia", "Ecosia", "https://www.ecosia.org/search?q=");
 
         final String key;

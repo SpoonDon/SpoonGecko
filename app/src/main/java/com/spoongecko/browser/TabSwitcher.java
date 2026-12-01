@@ -235,6 +235,7 @@ public final class TabSwitcher {
                     WindowManager.LayoutParams.MATCH_PARENT);
             w.setStatusBarColor(Color.BLACK);
             w.setNavigationBarColor(Color.BLACK);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Switcher);
             // [INCOGNITO] This window lists the titles of incognito tabs, and it is a window of its
             // own (the protection of the main window does not cover it): keep it out of screenshots
             // and the recent-apps preview whenever an incognito tab exists.
@@ -243,6 +244,10 @@ public final class TabSwitcher {
 
         // Keep the content clear of the system bars, whether or not this window is edge-to-edge.
         final View root = d.findViewById(R.id.ts_root);
+        final Tab currentTab = tabManager.getActiveTab();
+        if (currentTab != null && currentTab.isPrivate) {
+            root.setBackgroundResource(R.drawable.bg_glass_start_backdrop_incognito);
+        }
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             final int[] i = systemInsets(insets);
             v.setPadding(i[0], i[1], i[2], i[3]);
@@ -260,6 +265,13 @@ public final class TabSwitcher {
 
         d.findViewById(R.id.ts_back).setOnClickListener(v -> d.dismiss());
         d.findViewById(R.id.ts_close_all).setOnClickListener(v -> confirmCloseAll());
+        final View newTabFab = d.findViewById(R.id.ts_new_tab_fab);
+        if (newTabFab != null) {
+            newTabFab.setOnClickListener(v -> {
+                d.dismiss();
+                host.openNewTab();
+            });
+        }
 
         d.setOnDismissListener(x -> {
             if (dialog == d) {
@@ -397,6 +409,7 @@ public final class TabSwitcher {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
         // [RESIZE] 85% of the app window's width, and again whenever the window is resized.
         DialogFit.fitAndFollow(activity, c, 0.85f, 0f, null);
@@ -435,12 +448,17 @@ public final class TabSwitcher {
     // ------------------------------------------------------------------
 
     private static final class CardViewHolder {
+        final View header;
         final TextView title;
         final TextView icon;
+        final ImageView incognitoIcon;
         final ImageView favicon;
         final View preview;
         final ImageView thumb;
+        final ImageView placeholderIcon;
         final TextView placeholder;
+        final TextView domain;
+        final TextView activeBadge;
         final View close;
         final GradientDrawable dot;
         final SwipeToClose swipe;
@@ -448,12 +466,17 @@ public final class TabSwitcher {
         Boolean boundActive;
 
         CardViewHolder(View v, SwipeToClose swipe) {
+            this.header = v.findViewById(R.id.card_header);
             this.title = v.findViewById(R.id.card_title);
             this.icon = v.findViewById(R.id.card_icon);
+            this.incognitoIcon = v.findViewById(R.id.card_incognito_icon);
             this.favicon = v.findViewById(R.id.card_favicon);
             this.preview = v.findViewById(R.id.card_preview);
             this.thumb = v.findViewById(R.id.card_thumb);
+            this.placeholderIcon = v.findViewById(R.id.card_placeholder_icon);
             this.placeholder = v.findViewById(R.id.card_placeholder);
+            this.domain = v.findViewById(R.id.card_domain);
+            this.activeBadge = v.findViewById(R.id.card_active_badge);
             this.close = v.findViewById(R.id.card_close);
             this.dot = new GradientDrawable();
             this.dot.setShape(GradientDrawable.OVAL);
@@ -505,7 +528,7 @@ public final class TabSwitcher {
                         ? convertView
                         : activity.getLayoutInflater().inflate(R.layout.item_tab_add_card, parent, false);
                 final View body = addView.findViewById(R.id.add_card_body);
-                final int totalHeight = dp(40) + previewHeight;
+                final int totalHeight = dp(44) + previewHeight;
                 if (body != null) {
                     final ViewGroup.LayoutParams alp = body.getLayoutParams();
                     if (alp.height != totalHeight) {
@@ -560,6 +583,10 @@ public final class TabSwitcher {
                             ? R.drawable.bg_tab_card_border_active : R.drawable.bg_tab_card_border));
                 }
             }
+            if (h.header != null) {
+                h.header.setBackgroundColor(t.isPrivate
+                        ? 0x247C3AED : (isActive ? 0x220A84FF : 0x14FFFFFF));
+            }
 
             final String site = hostOf(t.url);
             final boolean blank = t.url == null || t.url.isEmpty();
@@ -569,9 +596,8 @@ public final class TabSwitcher {
                     : !site.isEmpty() ? site : t.url);
 
             if (t.isPrivate) {
-                // [INCOGNITO] Every incognito card carries the same purple "I", whatever the site.
                 h.dot.setColor(INCOGNITO_DOT);
-                h.icon.setText("I");
+                h.icon.setText("");
             } else if (blank || site.isEmpty()) {
                 h.dot.setColor(0xFF3A3A3C);
                 h.icon.setText("");
@@ -582,6 +608,12 @@ public final class TabSwitcher {
                         ? String.valueOf(c).toUpperCase(Locale.ROOT) : "\u2022");
             }
             FaviconStore.get(activity).bindTabCard(h.favicon, h.icon, t);
+            if (t.isPrivate) {
+                h.icon.setVisibility(View.GONE);
+                if (h.incognitoIcon != null) h.incognitoIcon.setVisibility(View.VISIBLE);
+            } else {
+                if (h.incognitoIcon != null) h.incognitoIcon.setVisibility(View.GONE);
+            }
 
             // Preview: sized from the column width so every card has the same proportions.
             final ViewGroup.LayoutParams lp = h.preview.getLayoutParams();
@@ -593,6 +625,9 @@ public final class TabSwitcher {
             // normal colours put back for any other card (a recycled view may have been incognito).
             h.preview.setBackgroundColor(t.isPrivate ? INCOGNITO_PREVIEW_BG : NORMAL_PREVIEW_BG);
             h.placeholder.setTextColor(t.isPrivate ? INCOGNITO_PLACEHOLDER : NORMAL_PLACEHOLDER);
+            if (h.placeholderIcon != null) {
+                h.placeholderIcon.setVisibility(t.isPrivate ? View.VISIBLE : View.GONE);
+            }
             if (t.isPrivate) {
                 h.thumb.setImageDrawable(null);
                 h.thumb.setVisibility(View.GONE);
@@ -607,6 +642,15 @@ public final class TabSwitcher {
                 h.thumb.setVisibility(View.GONE);
                 h.placeholder.setText(blank ? "SpoonGecko" : !site.isEmpty() ? site : t.url);
                 h.placeholder.setVisibility(View.VISIBLE);
+            }
+
+            if (h.domain != null) {
+                h.domain.setText(blank
+                        ? (t.isPrivate ? "Private browsing" : "Start page")
+                        : (!site.isEmpty() ? site : "Page"));
+            }
+            if (h.activeBadge != null) {
+                h.activeBadge.setVisibility(isActive ? View.VISIBLE : View.GONE);
             }
 
             return v;

@@ -196,7 +196,7 @@ public final class ScreenController {
 
     @SuppressWarnings("deprecation")
     public void setupWindowInsets() {
-        final int findBaseH = Math.round(6f * activity.getResources().getDisplayMetrics().density);
+        final int findBaseH = Math.round(10f * activity.getResources().getDisplayMetrics().density);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int leftInset;
             int topInset;

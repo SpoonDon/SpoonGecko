@@ -59,6 +59,7 @@ public final class BrowserDialogs {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
         // [RESIZE] 85% of the app window's width, and again whenever the window is resized.
         DialogFit.fitAndFollow(activity, d, 0.85f, 0f, null);

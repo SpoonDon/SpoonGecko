@@ -739,8 +739,7 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < options.length; i++) {
             final int index = i;
             final boolean isSelected = i == selectedIdx;
-            final TextView row = text((isSelected ? "\u2713  " : "") + options[i],
-                    0xFFFFFFFF, 14, isSelected);
+            final TextView row = text(options[i], 0xFFFFFFFF, 14, isSelected);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(14), dp(12), dp(14), dp(12));
             row.setBackgroundResource(isSelected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);

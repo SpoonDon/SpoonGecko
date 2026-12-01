@@ -37,6 +37,7 @@ final class BookmarksDialog {
     private final BookmarkRepository repository;
     private Runnable onImportRequested;
     private Runnable onExportRequested;
+    private Runnable onChanged;
     private Runnable reloadShowing;
     private Dialog dialog;
     private View.OnLayoutChangeListener windowWatcher;
@@ -50,6 +51,10 @@ final class BookmarksDialog {
     void setTransferHandlers(Runnable onImportRequested, Runnable onExportRequested) {
         this.onImportRequested = onImportRequested;
         this.onExportRequested = onExportRequested;
+    }
+
+    void setOnChanged(Runnable onChanged) {
+        this.onChanged = onChanged;
     }
 
     void refreshIfShowing() {
@@ -70,6 +75,7 @@ final class BookmarksDialog {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
             w.setLayout(dialogWidthPx(), WindowManager.LayoutParams.WRAP_CONTENT);
         }
 
@@ -119,6 +125,7 @@ final class BookmarksDialog {
             if (saved) {
                 Toast.makeText(activity, "Bookmarked", Toast.LENGTH_SHORT).show();
                 reload.run();
+                if (onChanged != null) onChanged.run();
             }
         }));
 
@@ -135,7 +142,9 @@ final class BookmarksDialog {
             final View firstRow = list.getChildAt(0);
             final int offset = firstRow == null ? 0 : firstRow.getTop();
             adapter.removeItem(item);
-            repository.deleteBookmark(item, null);
+            repository.deleteBookmark(item, () -> {
+                if (onChanged != null) onChanged.run();
+            });
             updateUiState.run();
             if (adapter.getCount() > 0) {
                 list.setSelectionFromTop(Math.min(first, adapter.getCount() - 1), offset);
@@ -157,7 +166,9 @@ final class BookmarksDialog {
         pos.setOnClickListener(v -> {
             if (adapter.getCount() == 0) return;
             adapter.setItems(new ArrayList<>());
-            repository.clearAll(null);
+            repository.clearAll(() -> {
+                if (onChanged != null) onChanged.run();
+            });
             updateUiState.run();
             Toast.makeText(activity, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
         });

@@ -67,6 +67,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
+            android:fontFamily="@font/inter"
             android:textColor="@color/glass_text_secondary"
             android:textSize="12sp"
             android:singleLine="true"
@@ -80,8 +81,7 @@
             android:layout_marginTop="6dp"
             android:max="100"
             android:progress="0"
-            android:progressTint="@color/glass_accent_blue"
-            android:progressBackgroundTint="#24FFFFFF"
+            android:progressDrawable="@drawable/bg_glass_progress"
             android:visibility="gone" />
     </LinearLayout>
 

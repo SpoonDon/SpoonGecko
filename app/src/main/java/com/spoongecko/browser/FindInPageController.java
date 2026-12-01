@@ -71,16 +71,18 @@ public final class FindInPageController {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         // Same solid shade as the suggestions list: another full-width strip
         // that hangs directly under the toolbar.
-        bar.setBackgroundColor(0xFF111111);
-        int pad = dp(6);
-        bar.setPadding(pad, pad, pad, dp(7));
+        bar.setBackgroundColor(0xFF060608);
+        int padH = dp(10);
+        bar.setPadding(padH, dp(7), padH, dp(8));
 
         input = new EditText(activity);
         input.setBackgroundResource(R.drawable.bg_glass_input);
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         input.setHint("Find in page");
-        input.setHintTextColor(0x66FFFFFF);
-        input.setTextColor(0xFFFFFFFF);
+        input.setHintTextColor(0x5CFFFFFF);
+        input.setTextColor(0xF5FFFFFF);
         input.setTextSize(14);
+        input.setTypeface(activity.getResources().getFont(R.font.inter));
         input.setMaxLines(1);
         input.setSingleLine(true);
         input.setPadding(dp(14), 0, dp(14), 0);
@@ -110,14 +112,16 @@ public final class FindInPageController {
             return false;
         });
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
-                0, dp(40), 1f);
+                0, dp(44), 1f);
         bar.addView(input, inputLp);
 
         counter = new TextView(activity);
+        counter.setTypeface(activity.getResources().getFont(R.font.inter));
         counter.setTextColor(0x99FFFFFF);
-        counter.setTextSize(13);
+        counter.setTextSize(12);
         counter.setGravity(Gravity.CENTER);
-        counter.setMinWidth(dp(44));
+        counter.setPadding(dp(4), 0, dp(2), 0);
+        counter.setVisibility(View.GONE);
         LinearLayout.LayoutParams counterLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         counterLp.setMarginStart(dp(6));
@@ -157,6 +161,7 @@ public final class FindInPageController {
             t.session.getFinder().setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL);
         } catch (RuntimeException ignored) { /* the session died under us */ }
         counter.setText("");
+        counter.setVisibility(View.GONE);
         setNavEnabled(false);
         bar.setVisibility(View.VISIBLE);
         input.requestFocus();
@@ -216,10 +221,12 @@ public final class FindInPageController {
             session.getFinder().clear();
         } catch (RuntimeException ignored) { /* nothing left to clear */ }
         counter.setText("");
+        counter.setVisibility(View.GONE);
         setNavEnabled(false);
     }
 
     private void updateCounter(GeckoSession.FinderResult r) {
+        counter.setVisibility(View.VISIBLE);
         if (r.found) {
             // total is a running count and can be -1 while unknown.
             counter.setText(r.total > 0
@@ -248,11 +255,12 @@ public final class FindInPageController {
         ImageButton b = new ImageButton(activity);
         b.setImageResource(iconRes);
         b.setBackgroundResource(R.drawable.bg_glass_button);
+        b.setPadding(dp(9), dp(10), dp(9), dp(10));
         b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         b.setContentDescription(description);
         b.setOnClickListener(onClick);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        lp.setMarginStart(dp(6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(44));
+        lp.setMarginStart(dp(4));
         bar.addView(b, lp);
         return b;
     }

@@ -316,6 +316,9 @@ public class ExtensionsActivity extends Activity {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             final Switch pbSwitch = new Switch(this);
+            pbSwitch.setTrackResource(R.drawable.switch_track);
+            pbSwitch.setThumbResource(R.drawable.switch_thumb);
+            pbSwitch.setShowText(false);
             pbSwitch.setChecked(ext.metaData.allowedInPrivateBrowsing);
             final android.widget.CompoundButton.OnCheckedChangeListener[] pbListener = new android.widget.CompoundButton.OnCheckedChangeListener[1];
             pbListener[0] = (btn, isChecked) -> {

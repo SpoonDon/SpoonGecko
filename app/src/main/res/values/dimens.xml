@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <dimen name="load_progress_height">2dp</dimen>
+    <dimen name="load_progress_height">3dp</dimen>
     <dimen name="glass_radius_dialog">18dp</dimen>
     <dimen name="glass_radius_card">16dp</dimen>
     <dimen name="glass_radius_button">12dp</dimen>
