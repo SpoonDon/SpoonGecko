@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +28,7 @@ public final class BookmarkRepository {
     private static final String TAG = "SpoonGecko";
     private static volatile BookmarkRepository instance;
 
+    private final BookmarkDatabase database;
     private final BookmarkDao dao;
     private final ExecutorService io = Executors.newSingleThreadExecutor(r -> {
         final Thread t = new Thread(r, "spoongecko-bookmarks");
@@ -37,7 +39,8 @@ public final class BookmarkRepository {
     private final Set<String> cachedUrls = ConcurrentHashMap.newKeySet();
 
     private BookmarkRepository(Context context) {
-        this.dao = BookmarkDatabase.getInstance(context).bookmarkDao();
+        this.database = BookmarkDatabase.getInstance(context);
+        this.dao = this.database.bookmarkDao();
         warmCache();
     }
 
@@ -175,6 +178,62 @@ public final class BookmarkRepository {
                 cachedUrls.remove(bookmark.url);
             } catch (Exception e) {
                 Log.w(TAG, "deleteBookmark failed", e);
+            }
+            if (onDone != null) {
+                mainHandler.post(onDone);
+            }
+        });
+    }
+
+    public void deleteBookmarks(final Collection<BookmarkEntity> targets, final Runnable onDone) {
+        if (targets == null || targets.isEmpty()) {
+            if (onDone != null) mainHandler.post(onDone);
+            return;
+        }
+        final List<BookmarkEntity> snapshot = new ArrayList<>(targets);
+        io.execute(() -> {
+            try {
+                final List<Long> ids = new ArrayList<>();
+                final List<String> fallbackUrls = new ArrayList<>();
+                for (BookmarkEntity b : snapshot) {
+                    if (b == null) continue;
+                    if (b.id > 0) ids.add(b.id);
+                    else if (b.url != null && !b.url.isEmpty()) fallbackUrls.add(b.url);
+                }
+                database.runInTransaction(() -> {
+                    final int chunkSize = 400;
+                    for (int i = 0; i < ids.size(); i += chunkSize) {
+                        dao.deleteByIds(ids.subList(i, Math.min(i + chunkSize, ids.size())));
+                    }
+                    for (int i = 0; i < fallbackUrls.size(); i += chunkSize) {
+                        dao.deleteByUrls(fallbackUrls.subList(i, Math.min(i + chunkSize, fallbackUrls.size())));
+                    }
+                });
+                final List<String> urls = dao.getAllUrls();
+                cachedUrls.clear();
+                if (urls != null) cachedUrls.addAll(urls);
+            } catch (Exception e) {
+                Log.w(TAG, "deleteBookmarks failed", e);
+            }
+            if (onDone != null) {
+                mainHandler.post(onDone);
+            }
+        });
+    }
+
+    public void clearSince(final long sinceMs, final Runnable onDone) {
+        if (sinceMs <= 0L) {
+            clearAll(onDone);
+            return;
+        }
+        io.execute(() -> {
+            try {
+                dao.deleteSince(sinceMs);
+                final List<String> urls = dao.getAllUrls();
+                cachedUrls.clear();
+                if (urls != null) cachedUrls.addAll(urls);
+            } catch (Exception e) {
+                Log.w(TAG, "clearSince bookmarks failed", e);
             }
             if (onDone != null) {
                 mainHandler.post(onDone);

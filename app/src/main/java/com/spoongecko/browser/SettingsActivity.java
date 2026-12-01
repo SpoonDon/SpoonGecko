@@ -10,14 +10,21 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.format.DateFormat;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -28,8 +35,10 @@ import org.mozilla.geckoview.StorageController;
 
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -768,18 +777,185 @@ public class SettingsActivity extends Activity {
     private void showClearDataDialog() {
         final LinearLayout content = dialogContent(20);
         content.addView(text("Clear browsing data", 0xFFFFFFFF, 17, true));
-        final TextView sub = text("Choose which data to remove from this device.",
+        final TextView sub = text("Choose a time range, data types, or specific items.",
                 0x99FFFFFF, 12, false);
-        sub.setPadding(0, dp(4), 0, dp(8));
+        sub.setTypeface(getResources().getFont(R.font.inter));
+        sub.setPadding(0, dp(4), 0, dp(10));
         content.addView(sub);
 
-        final CheckBox cbHistory = addCheckBox(content, "Browsing history", true);
+        final TextView rangeLabel = text("TIME RANGE", 0x80FFFFFF, 11, true);
+        rangeLabel.setLetterSpacing(0.06f);
+        rangeLabel.setPadding(0, 0, 0, dp(6));
+        content.addView(rangeLabel);
+
+        final ClearDataScope.TimeRange[] selectedRange = {ClearDataScope.TimeRange.HOUR_1};
+        final Set<String> pickedHistoryUrls = new HashSet<>();
+        final boolean[] hasCustomHistory = {false};
+        final List<BookmarkEntity> pickedBookmarks = new ArrayList<>();
+        final boolean[] hasCustomBookmarks = {false};
+
+        final TextView clearBtn = button("Clear (1 hour)", true);
+        final TextView engineNote = text(
+                "Cache and cookies clear across all time.",
+                0x80FFFFFF, 11, false);
+        engineNote.setTypeface(getResources().getFont(R.font.inter));
+        engineNote.setPadding(dp(4), dp(6), dp(4), dp(2));
+
+        final TextView[] pickHistoryBtn = new TextView[1];
+        final TextView[] pickBookmarksBtn = new TextView[1];
+
+        final CheckBox[] cbs = new CheckBox[5];
+        final Runnable refreshUi = () -> {
+            final boolean customOnly = (cbs[0].isChecked() && hasCustomHistory[0])
+                    || (cbs[4].isChecked() && hasCustomBookmarks[0]);
+            final boolean rangeApplies = (!cbs[0].isChecked() || !hasCustomHistory[0])
+                    || (!cbs[4].isChecked() || !hasCustomBookmarks[0])
+                    || cbs[3].isChecked();
+
+            if (cbs[0].isChecked() && hasCustomHistory[0]
+                    && !cbs[1].isChecked() && !cbs[2].isChecked()
+                    && !cbs[3].isChecked() && !cbs[4].isChecked()) {
+                clearBtn.setText("Clear (" + pickedHistoryUrls.size() + " history)");
+            } else if (cbs[4].isChecked() && hasCustomBookmarks[0]
+                    && !cbs[0].isChecked() && !cbs[1].isChecked()
+                    && !cbs[2].isChecked() && !cbs[3].isChecked()) {
+                clearBtn.setText("Clear (" + pickedBookmarks.size() + " bookmarks)");
+            } else if (selectedRange[0] == ClearDataScope.TimeRange.ALL_TIME) {
+                clearBtn.setText("Clear all time");
+            } else if (rangeApplies) {
+                clearBtn.setText("Clear (" + selectedRange[0].chipLabel + ")");
+            } else if (customOnly) {
+                clearBtn.setText("Clear selected items");
+            } else {
+                clearBtn.setText("Clear (" + selectedRange[0].chipLabel + ")");
+            }
+
+            if (pickHistoryBtn[0] != null) {
+                if (hasCustomHistory[0]) {
+                    pickHistoryBtn[0].setText(pickedHistoryUrls.size() + " picked");
+                    pickHistoryBtn[0].setBackgroundResource(R.drawable.bg_chip_selected);
+                    pickHistoryBtn[0].setTextColor(0xFFFFFFFF);
+                } else {
+                    pickHistoryBtn[0].setText("Choose...");
+                    pickHistoryBtn[0].setBackgroundResource(R.drawable.bg_chip);
+                    pickHistoryBtn[0].setTextColor(0xFF93C5FD);
+                }
+            }
+            if (pickBookmarksBtn[0] != null) {
+                if (hasCustomBookmarks[0]) {
+                    pickBookmarksBtn[0].setText(pickedBookmarks.size() + " picked");
+                    pickBookmarksBtn[0].setBackgroundResource(R.drawable.bg_chip_selected);
+                    pickBookmarksBtn[0].setTextColor(0xFFFFFFFF);
+                } else {
+                    pickBookmarksBtn[0].setText("Choose...");
+                    pickBookmarksBtn[0].setBackgroundResource(R.drawable.bg_chip);
+                    pickBookmarksBtn[0].setTextColor(0xFF93C5FD);
+                }
+            }
+
+            final boolean showNote = selectedRange[0] != ClearDataScope.TimeRange.ALL_TIME
+                    && (cbs[1].isChecked() || cbs[2].isChecked());
+            engineNote.setVisibility(showNote ? View.VISIBLE : View.GONE);
+        };
+
+        final LinearLayout rangeGrid = ClearDataScope.buildTimeRangeGrid(
+                this, selectedRange[0], range -> {
+                    selectedRange[0] = range;
+                    refreshUi.run();
+                });
+        final LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gridLp.bottomMargin = dp(10);
+        content.addView(rangeGrid, gridLp);
+
+        final CheckBox cbHistory = addPickableCheckBox(content, "Browsing history", true,
+                btn -> pickHistoryBtn[0] = btn,
+                () -> historyStore.loadRecentAsync(500, entries -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    final List<ClearPickItem> items = new ArrayList<>();
+                    if (entries != null) {
+                        for (HistoryStore.Entry e : entries) {
+                            if (e == null || e.url == null || e.url.trim().isEmpty()) continue;
+                            final String shortUrl = SuggestionRanker.shortUrl(e.url);
+                            final String title = (e.title == null || e.title.trim().isEmpty())
+                                    ? shortUrl : e.title.trim();
+                            items.add(new ClearPickItem(e.url, title, shortUrl, e));
+                        }
+                    }
+                    if (items.isEmpty()) {
+                        Toast.makeText(this, "No history items to choose", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    showClearItemPicker("Select history items", items,
+                            hasCustomHistory[0] ? pickedHistoryUrls : null,
+                            picked -> {
+                                pickedHistoryUrls.clear();
+                                if (picked == null) {
+                                    hasCustomHistory[0] = false;
+                                } else {
+                                    for (ClearPickItem p : picked) pickedHistoryUrls.add(p.key);
+                                    hasCustomHistory[0] = !pickedHistoryUrls.isEmpty();
+                                    if (hasCustomHistory[0]) cbs[0].setChecked(true);
+                                }
+                                refreshUi.run();
+                            });
+                }));
         final CheckBox cbCache = addCheckBox(content, "Cached web pages and images", true);
         final CheckBox cbSiteData = addCheckBox(content, "Cookies and site data", false);
         final CheckBox cbDownloads = addCheckBox(content, "Finished download records", false);
-        final CheckBox cbBookmarks = addCheckBox(content, "Saved bookmarks", false);
+        final CheckBox cbBookmarks = addPickableCheckBox(content, "Saved bookmarks", false,
+                btn -> pickBookmarksBtn[0] = btn,
+                () -> bookmarkRepo.loadAll(entries -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    final List<ClearPickItem> items = new ArrayList<>();
+                    if (entries != null) {
+                        for (BookmarkEntity b : entries) {
+                            if (b == null || b.url == null || b.url.trim().isEmpty()) continue;
+                            final String shortUrl = SuggestionRanker.shortUrl(b.url);
+                            final String title = (b.title == null || b.title.trim().isEmpty())
+                                    ? shortUrl : b.title.trim();
+                            items.add(new ClearPickItem(b.url, title, shortUrl, b));
+                        }
+                    }
+                    if (items.isEmpty()) {
+                        Toast.makeText(this, "No bookmarks to choose", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    final Set<String> preselected = new HashSet<>();
+                    if (hasCustomBookmarks[0]) {
+                        for (BookmarkEntity b : pickedBookmarks) preselected.add(b.url);
+                    }
+                    showClearItemPicker("Select bookmarks", items,
+                            hasCustomBookmarks[0] ? preselected : null,
+                            picked -> {
+                                pickedBookmarks.clear();
+                                if (picked == null) {
+                                    hasCustomBookmarks[0] = false;
+                                } else {
+                                    for (ClearPickItem p : picked) {
+                                        if (p.payload instanceof BookmarkEntity) {
+                                            pickedBookmarks.add((BookmarkEntity) p.payload);
+                                        }
+                                    }
+                                    hasCustomBookmarks[0] = !pickedBookmarks.isEmpty();
+                                    if (hasCustomBookmarks[0]) cbs[4].setChecked(true);
+                                }
+                                refreshUi.run();
+                            });
+                }));
 
-        final TextView clearBtn = button("Clear selected data", true);
+        cbs[0] = cbHistory;
+        cbs[1] = cbCache;
+        cbs[2] = cbSiteData;
+        cbs[3] = cbDownloads;
+        cbs[4] = cbBookmarks;
+        for (CheckBox cb : cbs) {
+            cb.setOnCheckedChangeListener((b, checked) -> refreshUi.run());
+        }
+
+        content.addView(engineNote);
+        refreshUi.run();
+
         final TextView cancelBtn = button("Cancel", false);
         content.addView(clearBtn);
         content.addView(cancelBtn);
@@ -796,11 +972,32 @@ public class SettingsActivity extends Activity {
                 Toast.makeText(this, "Select at least one item", Toast.LENGTH_SHORT).show();
                 return;
             }
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             dialog.dismiss();
 
-            if (delHistory) historyStore.clearAsync();
-            if (delBookmarks) bookmarkRepo.clearAll(null);
-            if (delDownloads) DownloadEngine.get(this).clearFinished();
+            final long sinceMs = selectedRange[0].sinceEpochMs(System.currentTimeMillis());
+
+            if (delHistory) {
+                if (hasCustomHistory[0] && !pickedHistoryUrls.isEmpty()) {
+                    historyStore.removeBatch(new ArrayList<>(pickedHistoryUrls), null);
+                } else {
+                    historyStore.clearSince(sinceMs, null);
+                }
+            }
+            if (delBookmarks) {
+                if (hasCustomBookmarks[0] && !pickedBookmarks.isEmpty()) {
+                    bookmarkRepo.deleteBookmarks(new ArrayList<>(pickedBookmarks), () -> {
+                        if (!isFinishing() && !isDestroyed()) refreshValues();
+                    });
+                } else {
+                    bookmarkRepo.clearSince(sinceMs, () -> {
+                        if (!isFinishing() && !isDestroyed()) refreshValues();
+                    });
+                }
+            }
+            if (delDownloads) {
+                DownloadEngine.get(this).clearFinishedSince(sinceMs);
+            }
 
             long clearFlags = 0L;
             if (delCache) clearFlags |= StorageController.ClearFlags.ALL_CACHES;
@@ -844,6 +1041,307 @@ public class SettingsActivity extends Activity {
         cb.setPadding(dp(4), dp(8), dp(4), dp(8));
         parent.addView(cb);
         return cb;
+    }
+
+    private CheckBox addPickableCheckBox(LinearLayout parent, String label, boolean checked,
+                                         Consumer<TextView> onButtonReady, Runnable onPick) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        final CheckBox cb = new CheckBox(this);
+        cb.setText(label);
+        cb.setTextColor(0xFFFFFFFF);
+        cb.setTextSize(14);
+        cb.setChecked(checked);
+        cb.setPadding(dp(4), dp(8), dp(4), dp(8));
+        row.addView(cb, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView chooseBtn = new TextView(this);
+        chooseBtn.setText("Choose...");
+        chooseBtn.setTextColor(0xFF93C5FD);
+        chooseBtn.setTextSize(11);
+        chooseBtn.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        chooseBtn.setGravity(Gravity.CENTER);
+        chooseBtn.setPadding(dp(10), 0, dp(10), 0);
+        chooseBtn.setBackgroundResource(R.drawable.bg_chip);
+        chooseBtn.setClickable(true);
+        chooseBtn.setFocusable(true);
+        chooseBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (onPick != null) onPick.run();
+        });
+        final LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        btnLp.setMarginStart(dp(8));
+        row.addView(chooseBtn, btnLp);
+        if (onButtonReady != null) onButtonReady.accept(chooseBtn);
+
+        parent.addView(row);
+        return cb;
+    }
+
+    private static final class ClearPickItem {
+        final String key;
+        final String title;
+        final String subtitle;
+        final Object payload;
+
+        ClearPickItem(String key, String title, String subtitle, Object payload) {
+            this.key = key;
+            this.title = title;
+            this.subtitle = subtitle;
+            this.payload = payload;
+        }
+    }
+
+    private void showClearItemPicker(String title,
+                                     List<ClearPickItem> allItems,
+                                     Set<String> preselectedKeys,
+                                     Consumer<List<ClearPickItem>> onApply) {
+        if (isFinishing() || isDestroyed()) return;
+
+        final LinearLayout content = dialogContent(18);
+
+        final LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView titleView = text(title, 0xFFFFFFFF, 17, true);
+        header.addView(titleView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView countView = text("0 selected", 0xFF93C5FD, 12, true);
+        countView.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        header.addView(countView);
+        content.addView(header);
+
+        final EditText filterInput = new EditText(this);
+        filterInput.setHint("Filter by title or URL...");
+        filterInput.setHintTextColor(0x66FFFFFF);
+        filterInput.setTextColor(0xFFFFFFFF);
+        filterInput.setTextSize(13);
+        filterInput.setTypeface(getResources().getFont(R.font.inter));
+        filterInput.setSingleLine(true);
+        filterInput.setBackgroundResource(R.drawable.bg_glass_input);
+        filterInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+        final LinearLayout.LayoutParams filterLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        filterLp.topMargin = dp(10);
+        content.addView(filterInput, filterLp);
+
+        final LinearLayout quickBar = new LinearLayout(this);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qbLp.topMargin = dp(8);
+        qbLp.bottomMargin = dp(6);
+
+        final TextView allBtn = text("Select all", 0xFFFFFFFF, 12, true);
+        allBtn.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        allBtn.setGravity(Gravity.CENTER);
+        allBtn.setBackgroundResource(R.drawable.bg_chip);
+        allBtn.setClickable(true);
+        allBtn.setFocusable(true);
+        final LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        abLp.setMarginEnd(dp(4));
+        quickBar.addView(allBtn, abLp);
+
+        final TextView noneBtn = text("Select none", 0xFFFFFFFF, 12, true);
+        noneBtn.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        noneBtn.setGravity(Gravity.CENTER);
+        noneBtn.setBackgroundResource(R.drawable.bg_chip);
+        noneBtn.setClickable(true);
+        noneBtn.setFocusable(true);
+        final LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        nbLp.setMarginStart(dp(4));
+        quickBar.addView(noneBtn, nbLp);
+        content.addView(quickBar, qbLp);
+
+        final Set<String> selectedKeys = new HashSet<>();
+        if (preselectedKeys != null) {
+            selectedKeys.addAll(preselectedKeys);
+        }
+        final List<ClearPickItem> visibleItems = new ArrayList<>(allItems);
+
+        final ListView listView = new ListView(this);
+        listView.setDivider(new ColorDrawable(0x14FFFFFF));
+        listView.setDividerHeight(1);
+
+        final TextView applyBtn = new TextView(this);
+        applyBtn.setTextSize(13);
+        applyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        applyBtn.setGravity(Gravity.CENTER);
+        applyBtn.setBackgroundResource(R.drawable.bg_glass_button);
+        applyBtn.setClickable(true);
+        applyBtn.setFocusable(true);
+
+        final BaseAdapter adapter = new BaseAdapter() {
+            @Override public int getCount() { return visibleItems.size(); }
+            @Override public ClearPickItem getItem(int position) { return visibleItems.get(position); }
+            @Override public long getItemId(int position) { return position; }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                final LinearLayout row;
+                final ImageView check;
+                final TextView titleTv;
+                final TextView subTv;
+                if (convertView instanceof LinearLayout && convertView.getTag() instanceof View[]) {
+                    row = (LinearLayout) convertView;
+                    final View[] refs = (View[]) convertView.getTag();
+                    check = (ImageView) refs[0];
+                    titleTv = (TextView) refs[1];
+                    subTv = (TextView) refs[2];
+                } else {
+                    row = new LinearLayout(SettingsActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(10), dp(9), dp(10), dp(9));
+
+                    check = new ImageView(SettingsActivity.this);
+                    final LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+                    chkLp.setMarginEnd(dp(10));
+                    row.addView(check, chkLp);
+
+                    final LinearLayout col = new LinearLayout(SettingsActivity.this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+
+                    titleTv = new TextView(SettingsActivity.this);
+                    titleTv.setTextColor(0xF5FFFFFF);
+                    titleTv.setTextSize(13);
+                    titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+                    titleTv.setSingleLine(true);
+                    titleTv.setEllipsize(TextUtils.TruncateAt.END);
+                    col.addView(titleTv);
+
+                    subTv = new TextView(SettingsActivity.this);
+                    subTv.setTextColor(0x99FFFFFF);
+                    subTv.setTextSize(11);
+                    subTv.setTypeface(getResources().getFont(R.font.inter));
+                    subTv.setSingleLine(true);
+                    subTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                    col.addView(subTv);
+
+                    row.addView(col, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    row.setTag(new View[]{check, titleTv, subTv});
+                }
+
+                final ClearPickItem item = visibleItems.get(position);
+                final boolean sel = selectedKeys.contains(item.key);
+                check.setImageResource(sel
+                        ? R.drawable.ic_check_circle_on
+                        : R.drawable.ic_check_circle_off);
+                row.setBackgroundResource(sel
+                        ? R.drawable.bg_chip_selected
+                        : R.drawable.bg_glass_row_selector);
+                titleTv.setText(item.title);
+                subTv.setText(item.subtitle);
+                return row;
+            }
+        };
+
+        final Runnable refreshHeader = () -> {
+            final int count = selectedKeys.size();
+            countView.setText(count + " selected");
+            applyBtn.setText(count > 0 ? "Apply (" + count + ")" : "Apply");
+            applyBtn.setEnabled(count > 0);
+            applyBtn.setAlpha(count > 0 ? 1f : 0.4f);
+            applyBtn.setTextColor(count > 0 ? 0xFF93C5FD : 0x80FFFFFF);
+            adapter.notifyDataSetChanged();
+        };
+
+        listView.setAdapter(adapter);
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < 0 || position >= visibleItems.size()) return;
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            final ClearPickItem item = visibleItems.get(position);
+            if (!selectedKeys.remove(item.key)) {
+                selectedKeys.add(item.key);
+            }
+            refreshHeader.run();
+        });
+
+        final int listH = Math.min(dp(260),
+                Math.max(dp(120), DialogFit.visibleBounds(this).height() / 3));
+        content.addView(listView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, listH));
+
+        filterInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                final String q = s == null ? "" : s.toString().trim().toLowerCase(Locale.ROOT);
+                visibleItems.clear();
+                for (ClearPickItem item : allItems) {
+                    if (q.isEmpty()
+                            || item.title.toLowerCase(Locale.ROOT).contains(q)
+                            || item.subtitle.toLowerCase(Locale.ROOT).contains(q)) {
+                        visibleItems.add(item);
+                    }
+                }
+                adapter.notifyDataSetChanged();
+            }
+        });
+
+        allBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            for (ClearPickItem item : visibleItems) selectedKeys.add(item.key);
+            refreshHeader.run();
+        });
+        noneBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            selectedKeys.clear();
+            refreshHeader.run();
+        });
+
+        final LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        final LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = dp(10);
+
+        final TextView resetRangeBtn = text("Use time range", 0xF5FFFFFF, 13, true);
+        resetRangeBtn.setGravity(Gravity.CENTER);
+        resetRangeBtn.setBackgroundResource(R.drawable.bg_glass_button);
+        resetRangeBtn.setClickable(true);
+        resetRangeBtn.setFocusable(true);
+        final LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        rbLp.setMarginEnd(dp(4));
+        bottomRow.addView(resetRangeBtn, rbLp);
+
+        final LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        apLp.setMarginStart(dp(4));
+        bottomRow.addView(applyBtn, apLp);
+        content.addView(bottomRow, brLp);
+
+        refreshHeader.run();
+        final Dialog pickerDialog = new Dialog(this);
+        pickerDialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        pickerDialog.setContentView(DialogFit.wrapGlassCard(this, content));
+        if (pickerDialog.getWindow() != null) {
+            pickerDialog.getWindow().setBackgroundDrawable(
+                    new ColorDrawable(android.graphics.Color.TRANSPARENT));
+            pickerDialog.getWindow().setDimAmount(0.7f);
+            pickerDialog.getWindow().setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
+        }
+        trackDialog(pickerDialog);
+        DialogFit.fitAndFollow(this, pickerDialog, 0.9f, 0f, null);
+        pickerDialog.show();
+        resetRangeBtn.setOnClickListener(v -> {
+            pickerDialog.dismiss();
+            if (onApply != null) onApply.accept(null);
+        });
+        applyBtn.setOnClickListener(v -> {
+            if (selectedKeys.isEmpty()) return;
+            final List<ClearPickItem> chosen = new ArrayList<>();
+            for (ClearPickItem item : allItems) {
+                if (selectedKeys.contains(item.key)) chosen.add(item);
+            }
+            pickerDialog.dismiss();
+            if (onApply != null) onApply.accept(chosen);
+        });
     }
 
     // ------------------------------------------------------------------

@@ -13,6 +13,7 @@ import androidx.sqlite.db.SimpleSQLiteQuery;
 import java.io.File;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -252,6 +253,21 @@ public final class HistoryRepository {
         });
     }
 
+    public void loadRecentAsync(final int limit, final Consumer<List<HistoryStore.Entry>> callback) {
+        if (callback == null) return;
+        reader.execute(() -> {
+            List<HistoryStore.Entry> entries;
+            try {
+                entries = recent(limit);
+            } catch (Exception e) {
+                Log.w(TAG, "recent history read failed", e);
+                entries = Collections.emptyList();
+            }
+            final List<HistoryStore.Entry> result = entries;
+            mainHandler.post(() -> callback.accept(result));
+        });
+    }
+
     public void remove(final String url) {
         if (url == null) return;
         io.execute(() -> {
@@ -259,6 +275,36 @@ public final class HistoryRepository {
                 dao.deleteByUrl(url);
             } catch (Exception e) {
                 Log.w(TAG, "remove failed", e);
+            }
+        });
+    }
+
+    public void removeBatch(final Collection<String> urls, final Runnable onDone) {
+        if (urls == null || urls.isEmpty()) {
+            if (onDone != null) mainHandler.post(onDone);
+            return;
+        }
+        final List<String> snapshot = new ArrayList<>();
+        for (String u : urls) {
+            if (u != null && !u.isEmpty()) snapshot.add(u);
+        }
+        if (snapshot.isEmpty()) {
+            if (onDone != null) mainHandler.post(onDone);
+            return;
+        }
+        io.execute(() -> {
+            try {
+                database.runInTransaction(() -> {
+                    final int chunkSize = 400;
+                    for (int i = 0; i < snapshot.size(); i += chunkSize) {
+                        dao.deleteByUrls(snapshot.subList(i, Math.min(i + chunkSize, snapshot.size())));
+                    }
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "removeBatch failed", e);
+            }
+            if (onDone != null) {
+                mainHandler.post(onDone);
             }
         });
     }
@@ -276,11 +322,22 @@ public final class HistoryRepository {
     }
 
     public void clearAsync() {
+        clearSince(0L, null);
+    }
+
+    public void clearSince(final long sinceMs, final Runnable onDone) {
         io.execute(() -> {
             try {
-                dao.deleteAll();
+                if (sinceMs <= 0L) {
+                    dao.deleteAll();
+                } else {
+                    dao.deleteSince(sinceMs);
+                }
             } catch (Exception e) {
-                Log.w(TAG, "clear failed", e);
+                Log.w(TAG, "clearSince failed", e);
+            }
+            if (onDone != null) {
+                mainHandler.post(onDone);
             }
         });
     }

@@ -61,6 +61,12 @@ public interface HistoryDao {
     @Query("DELETE FROM history_entries WHERE url = :url")
     int deleteByUrl(String url);
 
+    @Query("DELETE FROM history_entries WHERE visited_at >= :sinceMs")
+    int deleteSince(long sinceMs);
+
+    @Query("DELETE FROM history_entries WHERE url IN (:urls)")
+    int deleteByUrls(List<String> urls);
+
     @Query("DELETE FROM history_entries")
     void deleteAll();
 }

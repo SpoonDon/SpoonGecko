@@ -3,6 +3,7 @@ package com.spoongecko.browser;
 import android.content.Context;
 
 import java.time.ZoneId;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -78,6 +79,10 @@ public class HistoryStore {
         repository.loadRowsAsync(mode, limit, removedSnapshot, zone, locale, callback);
     }
 
+    public void loadRecentAsync(final int limit, final Consumer<List<Entry>> callback) {
+        repository.loadRecentAsync(limit, callback);
+    }
+
     public void clear() {
         repository.clear();
     }
@@ -86,8 +91,16 @@ public class HistoryStore {
         repository.clearAsync();
     }
 
+    public void clearSince(final long sinceMs, final Runnable onDone) {
+        repository.clearSince(sinceMs, onDone);
+    }
+
     public void remove(final String url) {
         repository.remove(url);
+    }
+
+    public void removeBatch(final Collection<String> urls, final Runnable onDone) {
+        repository.removeBatch(urls, onDone);
     }
 
     public void close() {

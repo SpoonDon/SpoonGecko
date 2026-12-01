@@ -3,8 +3,11 @@ package com.spoongecko.browser;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.text.format.DateFormat;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -12,13 +15,17 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -40,6 +47,7 @@ final class BookmarksDialog {
     private Runnable onChanged;
     private Runnable reloadShowing;
     private Dialog dialog;
+    private Dialog clearDialog;
     private View.OnLayoutChangeListener windowWatcher;
     private boolean refitQueued;
 
@@ -79,10 +87,16 @@ final class BookmarksDialog {
             w.setLayout(dialogWidthPx(), WindowManager.LayoutParams.WRAP_CONTENT);
         }
 
+        final TextView selectBtn = d.findViewById(R.id.btn_bookmarks_select);
+        final View selectionBar = d.findViewById(R.id.bookmarks_selection_bar);
+        final TextView selectionCount = d.findViewById(R.id.bookmarks_selection_count);
+        final TextView selectAllBtn = d.findViewById(R.id.btn_bookmarks_select_all);
+        final TextView selectNoneBtn = d.findViewById(R.id.btn_bookmarks_select_none);
         final View saveCurrentRow = d.findViewById(R.id.btn_bookmark_current);
         final TextView saveCurrentSubtitle = d.findViewById(R.id.bookmark_current_subtitle);
         final ListView list = d.findViewById(R.id.dlg_list);
         final TextView empty = d.findViewById(R.id.dlg_empty);
+        final View transferBar = d.findViewById(R.id.bookmarks_transfer_bar);
         final TextView importBtn = d.findViewById(R.id.btn_bookmarks_import);
         final TextView exportBtn = d.findViewById(R.id.btn_bookmarks_export);
         final TextView neg = d.findViewById(R.id.dlg_negative);
@@ -91,23 +105,58 @@ final class BookmarksDialog {
         final boolean canBookmarkCurrent = BookmarkRepository.isBookmarkable(currentUrl, currentTitle);
         final BookmarkAdapter adapter = new BookmarkAdapter();
         list.setAdapter(adapter);
+        final boolean[] selectionMode = {false};
+        final Set<String> selectedUrls = new HashSet<>();
 
         final Runnable updateUiState = () -> {
             final boolean none = adapter.getCount() == 0;
+            if (none && selectionMode[0]) {
+                selectionMode[0] = false;
+                selectedUrls.clear();
+            }
+            final boolean sel = selectionMode[0];
+
             empty.setVisibility(none ? View.VISIBLE : View.GONE);
             list.setVisibility(none ? View.GONE : View.VISIBLE);
-            pos.setEnabled(!none);
-            pos.setAlpha(none ? 0.4f : 1f);
+
+            if (selectBtn != null) {
+                selectBtn.setVisibility(none ? View.GONE : View.VISIBLE);
+                selectBtn.setText(sel ? "Done" : "Select");
+                selectBtn.setBackgroundResource(sel ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+            }
+            if (selectionBar != null) {
+                selectionBar.setVisibility(sel ? View.VISIBLE : View.GONE);
+            }
+            if (selectionCount != null) {
+                selectionCount.setText(selectedUrls.size() + " selected");
+            }
+            if (transferBar != null) {
+                transferBar.setVisibility(sel ? View.GONE : View.VISIBLE);
+            }
+
+            if (sel) {
+                final int count = selectedUrls.size();
+                neg.setText("Cancel");
+                pos.setText(count > 0 ? "Delete (" + count + ")" : "Delete");
+                pos.setEnabled(count > 0);
+                pos.setAlpha(count > 0 ? 1f : 0.4f);
+            } else {
+                neg.setText("Close");
+                pos.setText("Clear");
+                pos.setEnabled(!none);
+                pos.setAlpha(none ? 0.4f : 1f);
+            }
             if (exportBtn != null) {
                 exportBtn.setEnabled(!none);
                 exportBtn.setAlpha(none ? 0.4f : 1f);
             }
-            if (canBookmarkCurrent && !repository.isCachedBookmarked(currentUrl)) {
+            if (!sel && canBookmarkCurrent && !repository.isCachedBookmarked(currentUrl)) {
                 saveCurrentRow.setVisibility(View.VISIBLE);
                 saveCurrentSubtitle.setText(SuggestionRanker.shortUrl(currentUrl));
             } else {
                 saveCurrentRow.setVisibility(View.GONE);
             }
+            adapter.setSelectionState(sel, selectedUrls);
             if (!none) {
                 fitListHeight(list, adapter);
             }
@@ -116,9 +165,43 @@ final class BookmarksDialog {
         final Runnable reload = () -> repository.loadAll(items -> {
             if (dialog != d || activity.isFinishing() || activity.isDestroyed()) return;
             adapter.setItems(items);
+            if (selectionMode[0]) {
+                final Set<String> remaining = new HashSet<>();
+                for (BookmarkEntity b : items) {
+                    if (b != null && b.url != null) remaining.add(b.url);
+                }
+                selectedUrls.retainAll(remaining);
+            }
             updateUiState.run();
         });
         reloadShowing = reload;
+
+        if (selectBtn != null) {
+            selectBtn.setOnClickListener(v -> {
+                if (adapter.getCount() == 0) return;
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                selectionMode[0] = !selectionMode[0];
+                if (!selectionMode[0]) selectedUrls.clear();
+                updateUiState.run();
+            });
+        }
+        if (selectAllBtn != null) {
+            selectAllBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                for (int i = 0; i < adapter.getCount(); i++) {
+                    final BookmarkEntity b = adapter.getItem(i);
+                    if (b != null && b.url != null) selectedUrls.add(b.url);
+                }
+                updateUiState.run();
+            });
+        }
+        if (selectNoneBtn != null) {
+            selectNoneBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                selectedUrls.clear();
+                updateUiState.run();
+            });
+        }
 
         saveCurrentRow.setOnClickListener(v -> repository.saveBookmark(currentUrl, currentTitle, saved -> {
             if (dialog != d || activity.isFinishing() || activity.isDestroyed()) return;
@@ -131,10 +214,29 @@ final class BookmarksDialog {
 
         list.setOnItemClickListener((parent, view, position, id) -> {
             final BookmarkEntity item = adapter.getItem(position);
-            if (item != null && item.url != null && !item.url.isEmpty()) {
+            if (item == null || item.url == null || item.url.isEmpty()) return;
+            if (selectionMode[0]) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                if (!selectedUrls.remove(item.url)) {
+                    selectedUrls.add(item.url);
+                }
+                updateUiState.run();
+            } else {
                 onNavigate.accept(item.url);
                 d.dismiss();
             }
+        });
+
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            final BookmarkEntity item = adapter.getItem(position);
+            if (item == null || item.url == null || item.url.isEmpty()) return false;
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            selectionMode[0] = true;
+            if (!selectedUrls.remove(item.url)) {
+                selectedUrls.add(item.url);
+            }
+            updateUiState.run();
+            return true;
         });
 
         adapter.setOnDelete(item -> {
@@ -162,18 +264,73 @@ final class BookmarksDialog {
                 if (onExportRequested != null) onExportRequested.run();
             });
         }
-        neg.setOnClickListener(v -> d.dismiss());
+        neg.setOnClickListener(v -> {
+            if (selectionMode[0]) {
+                selectionMode[0] = false;
+                selectedUrls.clear();
+                updateUiState.run();
+            } else {
+                d.dismiss();
+            }
+        });
         pos.setOnClickListener(v -> {
+            if (selectionMode[0]) {
+                if (selectedUrls.isEmpty()) return;
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                final List<BookmarkEntity> targets = new ArrayList<>();
+                for (int i = 0; i < adapter.getCount(); i++) {
+                    final BookmarkEntity item = adapter.getItem(i);
+                    if (item != null && selectedUrls.contains(item.url)) {
+                        targets.add(item);
+                    }
+                }
+                if (targets.isEmpty()) return;
+                final int count = targets.size();
+                adapter.removeItemsByUrls(selectedUrls);
+                selectionMode[0] = false;
+                selectedUrls.clear();
+                repository.deleteBookmarks(targets, () -> {
+                    if (onChanged != null) onChanged.run();
+                });
+                updateUiState.run();
+                Toast.makeText(activity,
+                        "Removed " + count + (count == 1 ? " bookmark" : " bookmarks"),
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
             if (adapter.getCount() == 0) return;
-            adapter.setItems(new ArrayList<>());
-            repository.clearAll(() -> {
-                if (onChanged != null) onChanged.run();
+            showClearBookmarksDialog(range -> {
+                if (dialog != d) return;
+                if (range == ClearDataScope.TimeRange.ALL_TIME) {
+                    adapter.setItems(new ArrayList<>());
+                    repository.clearAll(() -> {
+                        if (onChanged != null) onChanged.run();
+                    });
+                    updateUiState.run();
+                    Toast.makeText(activity, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
+                } else {
+                    final long sinceMs = range.sinceEpochMs(System.currentTimeMillis());
+                    repository.clearSince(sinceMs, () -> {
+                        if (onChanged != null) onChanged.run();
+                        if (dialog == d && !activity.isFinishing() && !activity.isDestroyed()) {
+                            reload.run();
+                        }
+                    });
+                    Toast.makeText(activity,
+                            "Cleared bookmarks from " + range.displayLabel.toLowerCase(Locale.ROOT),
+                            Toast.LENGTH_SHORT).show();
+                }
+            }, () -> {
+                if (dialog == d) {
+                    selectionMode[0] = true;
+                    selectedUrls.clear();
+                    updateUiState.run();
+                }
             });
-            updateUiState.run();
-            Toast.makeText(activity, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
         });
 
         d.setOnDismissListener(x -> {
+            dismissClearDialog();
             if (dialog == d) {
                 dialog = null;
                 reloadShowing = null;
@@ -187,7 +344,131 @@ final class BookmarksDialog {
         followWindowSize(d, list, adapter);
     }
 
+    private void showClearBookmarksDialog(Consumer<ClearDataScope.TimeRange> onClearRange,
+                                          Runnable onChooseSpecific) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        dismissClearDialog();
+
+        final Dialog cd = new Dialog(activity);
+        cd.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        final LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final int pad = dp(12);
+        content.setPadding(pad, pad, pad, dp(8));
+
+        final TextView titleView = new TextView(activity);
+        titleView.setText("Clear bookmarks");
+        titleView.setTextColor(0xFFFFFFFF);
+        titleView.setTextSize(17);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        content.addView(titleView);
+
+        final TextView subView = new TextView(activity);
+        subView.setText("Choose a time range or select specific bookmarks.");
+        subView.setTextColor(0x99FFFFFF);
+        subView.setTextSize(12);
+        subView.setTypeface(activity.getResources().getFont(R.font.inter));
+        subView.setPadding(0, dp(4), 0, dp(12));
+        content.addView(subView);
+
+        final ClearDataScope.TimeRange[] selected = {ClearDataScope.TimeRange.ALL_TIME};
+
+        final TextView clearBtn = new TextView(activity);
+        clearBtn.setTextColor(0xFFFF5E54);
+        clearBtn.setTextSize(13);
+        clearBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setBackgroundResource(R.drawable.bg_glass_button_red);
+        clearBtn.setClickable(true);
+        clearBtn.setFocusable(true);
+
+        final Runnable updateActionLabel = () -> clearBtn.setText(
+                selected[0] == ClearDataScope.TimeRange.ALL_TIME
+                        ? "Clear all bookmarks"
+                        : "Clear (" + selected[0].chipLabel + ")");
+        updateActionLabel.run();
+
+        content.addView(ClearDataScope.buildTimeRangeGrid(activity, selected[0], range -> {
+            selected[0] = range;
+            updateActionLabel.run();
+        }));
+
+        final TextView pickSpecificBtn = new TextView(activity);
+        pickSpecificBtn.setText("Choose specific bookmarks...");
+        pickSpecificBtn.setTextColor(0xFF93C5FD);
+        pickSpecificBtn.setTextSize(13);
+        pickSpecificBtn.setTypeface(activity.getResources().getFont(R.font.inter), Typeface.BOLD);
+        pickSpecificBtn.setGravity(Gravity.CENTER);
+        pickSpecificBtn.setBackgroundResource(R.drawable.bg_glass_button);
+        pickSpecificBtn.setClickable(true);
+        pickSpecificBtn.setFocusable(true);
+        final LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        pickLp.topMargin = dp(12);
+        content.addView(pickSpecificBtn, pickLp);
+
+        final LinearLayout actionsRow = new LinearLayout(activity);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        final LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(10);
+
+        final TextView cancelBtn = new TextView(activity);
+        cancelBtn.setText("Cancel");
+        cancelBtn.setTextColor(0xF5FFFFFF);
+        cancelBtn.setTextSize(13);
+        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setBackgroundResource(R.drawable.bg_glass_button);
+        cancelBtn.setClickable(true);
+        cancelBtn.setFocusable(true);
+        final LinearLayout.LayoutParams btnLp1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        btnLp1.setMarginEnd(dp(4));
+        actionsRow.addView(cancelBtn, btnLp1);
+
+        final LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        btnLp2.setMarginStart(dp(4));
+        actionsRow.addView(clearBtn, btnLp2);
+        content.addView(actionsRow, rowLp);
+
+        pickSpecificBtn.setOnClickListener(v -> {
+            cd.dismiss();
+            if (onChooseSpecific != null) onChooseSpecific.run();
+        });
+        cancelBtn.setOnClickListener(v -> cd.dismiss());
+        clearBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            cd.dismiss();
+            if (onClearRange != null) onClearRange.accept(selected[0]);
+        });
+
+        cd.setContentView(DialogFit.wrapGlassScroll(activity, content));
+        final Window w = cd.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setDimAmount(0.6f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
+        }
+        cd.setCanceledOnTouchOutside(true);
+        cd.setOnDismissListener(x -> {
+            if (clearDialog == cd) clearDialog = null;
+        });
+        clearDialog = cd;
+        DialogFit.fitAndFollow(activity, cd, 0.86f, 0f, null);
+        cd.show();
+    }
+
+    private void dismissClearDialog() {
+        final Dialog cd = clearDialog;
+        clearDialog = null;
+        if (cd != null) {
+            try { cd.dismiss(); } catch (RuntimeException ignored) { }
+        }
+    }
+
     void dismiss() {
+        dismissClearDialog();
         final Dialog d = dialog;
         dialog = null;
         reloadShowing = null;
@@ -280,6 +561,7 @@ final class BookmarksDialog {
     }
 
     private static final class RowViewHolder {
+        final ImageView check;
         final ImageView icon;
         final TextView title;
         final TextView sub;
@@ -288,6 +570,7 @@ final class BookmarksDialog {
         BookmarkEntity bound;
 
         RowViewHolder(View v) {
+            this.check = v.findViewById(R.id.row_check);
             this.icon = v.findViewById(R.id.row_icon);
             if (this.icon != null) {
                 FaviconStore.applyRoundedOutline(this.icon, 4f);
@@ -301,10 +584,18 @@ final class BookmarksDialog {
 
     private final class BookmarkAdapter extends BaseAdapter {
         private List<BookmarkEntity> items = new ArrayList<>();
+        private boolean selectionMode = false;
+        private Set<String> selectedUrls = new HashSet<>();
         private Consumer<BookmarkEntity> onDelete;
 
         void setItems(List<BookmarkEntity> newItems) {
             items = newItems != null ? new ArrayList<>(newItems) : new ArrayList<>();
+            notifyDataSetChanged();
+        }
+
+        void setSelectionState(boolean selectionMode, Set<String> selectedUrls) {
+            this.selectionMode = selectionMode;
+            this.selectedUrls = selectedUrls != null ? selectedUrls : new HashSet<>();
             notifyDataSetChanged();
         }
 
@@ -318,6 +609,18 @@ final class BookmarksDialog {
                     return;
                 }
             }
+        }
+
+        void removeItemsByUrls(Set<String> urlsToRemove) {
+            if (urlsToRemove == null || urlsToRemove.isEmpty() || items.isEmpty()) return;
+            final List<BookmarkEntity> kept = new ArrayList<>(items.size());
+            for (BookmarkEntity b : items) {
+                if (b != null && !urlsToRemove.contains(b.url)) {
+                    kept.add(b);
+                }
+            }
+            items = kept;
+            notifyDataSetChanged();
         }
 
         void setOnDelete(Consumer<BookmarkEntity> onDelete) {
@@ -352,6 +655,19 @@ final class BookmarksDialog {
             holder.time.setText(item.createdAt > 0
                     ? DateFormat.getDateFormat(activity).format(new Date(item.createdAt))
                     : "");
+            final boolean selected = selectionMode && selectedUrls.contains(item.url);
+            if (holder.check != null) {
+                holder.check.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+                holder.check.setImageResource(selected
+                        ? R.drawable.ic_check_circle_on
+                        : R.drawable.ic_check_circle_off);
+            }
+            if (holder.delete != null) {
+                holder.delete.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+            }
+            v.setBackgroundResource(selected
+                    ? R.drawable.bg_chip_selected
+                    : R.drawable.bg_glass_row_selector);
             FaviconStore.get(activity).bindInto(holder.icon, item.url, R.drawable.ic_globe, true);
             return v;
         }

@@ -77,6 +77,7 @@ final class HistoryDialog {
     private final HistoryStore history;
     private Dialog dialog;
     private Dialog contextDialog;
+    private Dialog clearDialog;
 
     /**
      * [RESIZE] Watches the app window while the dialog is open (see followWindowSize). The
@@ -129,6 +130,14 @@ final class HistoryDialog {
 
         final ListView list = d.findViewById(R.id.dlg_list);
         final TextView empty = d.findViewById(R.id.dlg_empty);
+        final TextView selectBtn = d.findViewById(R.id.btn_history_select);
+        final View sortBar = d.findViewById(R.id.history_sort_bar);
+        final View selectionBar = d.findViewById(R.id.history_selection_bar);
+        final TextView selectionCount = d.findViewById(R.id.history_selection_count);
+        final TextView selectAllBtn = d.findViewById(R.id.btn_history_select_all);
+        final TextView selectNoneBtn = d.findViewById(R.id.btn_history_select_none);
+        final TextView neg = d.findViewById(R.id.dlg_negative);
+        final TextView pos = d.findViewById(R.id.dlg_positive);
         final TextView[] chips = {
                 d.findViewById(R.id.sort_newest),
                 d.findViewById(R.id.sort_oldest),
@@ -141,10 +150,51 @@ final class HistoryDialog {
         // a list that is read again straight away (another order chosen, another page removed)
         // could still see them; this set keeps them out until the database has caught up.
         final Set<String> removed = new HashSet<>();
+        final boolean[] selectionMode = {false};
+        final Set<String> selectedUrls = new HashSet<>();
 
         final RowAdapter adapter = new RowAdapter();
         list.setAdapter(adapter);
         final int[] loadGen = {0};
+
+        final Runnable refreshControls = () -> {
+            final boolean hasItems = adapter.getCount() > 0;
+            if (!hasItems && selectionMode[0]) {
+                selectionMode[0] = false;
+                selectedUrls.clear();
+            }
+            final boolean sel = selectionMode[0];
+            sortBar.setVisibility(sel ? View.GONE : View.VISIBLE);
+            selectionBar.setVisibility(sel ? View.VISIBLE : View.GONE);
+            selectBtn.setVisibility(hasItems ? View.VISIBLE : View.GONE);
+            selectBtn.setText(sel ? "Done" : "Select");
+            selectBtn.setBackgroundResource(sel ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+
+            if (sel) {
+                final int count = selectedUrls.size();
+                selectionCount.setText(count + " selected");
+                neg.setText("Cancel");
+                pos.setText(count > 0 ? "Delete (" + count + ")" : "Delete");
+                pos.setEnabled(count > 0);
+                pos.setAlpha(count > 0 ? 1f : 0.4f);
+            } else {
+                neg.setText("Close");
+                pos.setText("Clear");
+                pos.setEnabled(hasItems);
+                pos.setAlpha(hasItems ? 1f : 0.4f);
+            }
+            adapter.setSelectionState(sel, selectedUrls);
+        };
+
+        final Runnable updateEmptyState = () -> {
+            final boolean none = adapter.getCount() == 0;
+            empty.setVisibility(none ? View.VISIBLE : View.GONE);
+            list.setVisibility(none ? View.GONE : View.VISIBLE);
+            if (!none) {
+                fitListHeight(list, adapter);
+            }
+            refreshControls.run();
+        };
 
         final Runnable load = () -> {
             final HistoryRows.Mode targetMode = current[0];
@@ -157,15 +207,13 @@ final class HistoryDialog {
                             return;
                         }
                         adapter.set(rows);
-                        final boolean none = rows.isEmpty();
-                        empty.setVisibility(none ? View.VISIBLE : View.GONE);
-                        list.setVisibility(none ? View.GONE : View.VISIBLE);
-                        if (!none) {
-                            fitListHeight(list, adapter);
+                        updateEmptyState.run();
+                        if (!rows.isEmpty()) {
                             list.setSelection(0);
                         }
                     });
         };
+
         for (int i = 0; i < chips.length; i++) {
             final HistoryRows.Mode m = modes[i];
             chips[i].setOnClickListener(v -> {
@@ -176,21 +224,67 @@ final class HistoryDialog {
             });
         }
 
-        adapter.setOnOpen(entry -> {
-            if (entry == null || entry.url == null || entry.url.trim().isEmpty()) return;
-            actions.onOpenDefault(entry.url);
-            d.dismiss();
+        selectBtn.setOnClickListener(v -> {
+            if (adapter.getCount() == 0) return;
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            selectionMode[0] = !selectionMode[0];
+            if (!selectionMode[0]) selectedUrls.clear();
+            refreshControls.run();
         });
+
+        selectAllBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            for (int i = 0; i < adapter.getCount(); i++) {
+                final HistoryRows.Row r = adapter.getItem(i);
+                if (r != null && !r.isHeader() && r.entry != null && r.entry.url != null) {
+                    selectedUrls.add(r.entry.url);
+                }
+            }
+            refreshControls.run();
+        });
+
+        selectNoneBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            selectedUrls.clear();
+            refreshControls.run();
+        });
+
+        final Consumer<HistoryStore.Entry> handleRowTap = entry -> {
+            if (entry == null || entry.url == null || entry.url.trim().isEmpty()) return;
+            if (selectionMode[0]) {
+                if (!selectedUrls.remove(entry.url)) {
+                    selectedUrls.add(entry.url);
+                }
+                refreshControls.run();
+            } else {
+                actions.onOpenDefault(entry.url);
+                d.dismiss();
+            }
+        };
+
+        final Consumer<HistoryStore.Entry> enterSelectionFor = entry -> {
+            selectionMode[0] = true;
+            selectedUrls.clear();
+            if (entry != null && entry.url != null) {
+                selectedUrls.add(entry.url);
+            }
+            refreshControls.run();
+        };
+
+        adapter.setOnOpen(handleRowTap);
         adapter.setOnLongPress(entry -> {
             if (entry == null || entry.url == null || entry.url.trim().isEmpty()) return;
-            showItemActionsDialog(d, entry, actions);
+            if (selectionMode[0]) {
+                handleRowTap.accept(entry);
+            } else {
+                showItemActionsDialog(d, entry, actions, () -> enterSelectionFor.accept(entry));
+            }
         });
 
         list.setOnItemClickListener((parent, view, position, id) -> {
             final HistoryRows.Row row = adapter.getItem(position);
             if (row == null || row.entry == null) return;       // a section heading
-            actions.onOpenDefault(row.entry.url);
-            d.dismiss();
+            handleRowTap.accept(row.entry);
         });
 
         list.setOnItemLongClickListener((parent, view, position, id) -> {
@@ -200,13 +294,15 @@ final class HistoryDialog {
                     || row.entry.url == null || row.entry.url.trim().isEmpty()) {
                 return false;
             }
-            showItemActionsDialog(d, row.entry, actions);
+            if (selectionMode[0]) {
+                handleRowTap.accept(row.entry);
+            } else {
+                showItemActionsDialog(d, row.entry, actions, () -> enterSelectionFor.accept(row.entry));
+            }
             return true;
         });
 
-        // The X on a page line: remove that page only, and leave the list where it was (the
-        // user is usually clearing several pages in a row). A day or site heading whose last
-        // page has gone disappears with it, and in-memory filtering avoids a blocking query.
+        // The X on a page line: remove that page only, and leave the list where it was.
         adapter.setOnRemove(entry -> {
             removed.add(entry.url);
             history.remove(entry.url);
@@ -214,30 +310,76 @@ final class HistoryDialog {
             final View firstRow = list.getChildAt(0);
             final int offset = firstRow == null ? 0 : firstRow.getTop();
             adapter.removeUrl(entry.url, current[0] == HistoryRows.Mode.SITE);
-            final boolean none = adapter.getCount() == 0;
-            empty.setVisibility(none ? View.VISIBLE : View.GONE);
-            list.setVisibility(none ? View.GONE : View.VISIBLE);
-            if (!none) {
-                fitListHeight(list, adapter);
+            updateEmptyState.run();
+            if (adapter.getCount() > 0) {
                 list.setSelectionFromTop(Math.min(first, adapter.getCount() - 1), offset);
             }
         });
 
-        final TextView neg = d.findViewById(R.id.dlg_negative);
-        final TextView pos = d.findViewById(R.id.dlg_positive);
-        neg.setOnClickListener(v -> d.dismiss());
-        pos.setOnClickListener(v -> {
-            try {
-                history.clearAsync();
-            } catch (RuntimeException e) {
-                Log.w(TAG, "history could not be cleared", e);
+        neg.setOnClickListener(v -> {
+            if (selectionMode[0]) {
+                selectionMode[0] = false;
+                selectedUrls.clear();
+                refreshControls.run();
+            } else {
+                d.dismiss();
             }
-            d.dismiss();
+        });
+        pos.setOnClickListener(v -> {
+            if (selectionMode[0]) {
+                if (selectedUrls.isEmpty()) return;
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                final Set<String> batch = new HashSet<>(selectedUrls);
+                removed.addAll(batch);
+                history.removeBatch(batch, null);
+                final int first = list.getFirstVisiblePosition();
+                final View firstRow = list.getChildAt(0);
+                final int offset = firstRow == null ? 0 : firstRow.getTop();
+                adapter.removeUrls(batch, current[0] == HistoryRows.Mode.SITE);
+                selectionMode[0] = false;
+                selectedUrls.clear();
+                updateEmptyState.run();
+                if (adapter.getCount() > 0) {
+                    list.setSelectionFromTop(Math.min(first, adapter.getCount() - 1), offset);
+                }
+                Toast.makeText(activity,
+                        "Removed " + batch.size() + (batch.size() == 1 ? " item" : " items"),
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (adapter.getCount() == 0) return;
+            showClearHistoryDialog(range -> {
+                if (dialog != d) return;
+                if (range == ClearDataScope.TimeRange.ALL_TIME) {
+                    history.clearSince(0L, null);
+                    removed.clear();
+                    adapter.set(new ArrayList<>());
+                    updateEmptyState.run();
+                    Toast.makeText(activity, "History cleared", Toast.LENGTH_SHORT).show();
+                } else {
+                    final long sinceMs = range.sinceEpochMs(System.currentTimeMillis());
+                    history.clearSince(sinceMs, () -> {
+                        if (dialog == d && !activity.isFinishing() && !activity.isDestroyed()) {
+                            load.run();
+                        }
+                    });
+                    Toast.makeText(activity,
+                            "Cleared " + range.displayLabel.toLowerCase(Locale.ROOT),
+                            Toast.LENGTH_SHORT).show();
+                }
+            }, () -> {
+                if (dialog == d) {
+                    selectionMode[0] = true;
+                    selectedUrls.clear();
+                    refreshControls.run();
+                }
+            });
         });
 
         d.setOnDismissListener(x -> {
             loadGen[0]++;
             dismissContextDialog();
+            dismissClearDialog();
             if (dialog == d) dialog = null;
             stopFollowingWindowSize();
         });
@@ -247,9 +389,125 @@ final class HistoryDialog {
         followWindowSize(d, list, adapter);
     }
 
+    private void showClearHistoryDialog(Consumer<ClearDataScope.TimeRange> onClearRange,
+                                        Runnable onChooseSpecific) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        dismissClearDialog();
+
+        final Dialog cd = new Dialog(activity);
+        cd.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        final LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final int pad = dp(12);
+        content.setPadding(pad, pad, pad, dp(8));
+
+        final TextView titleView = new TextView(activity);
+        titleView.setText("Clear history");
+        titleView.setTextColor(0xFFFFFFFF);
+        titleView.setTextSize(17);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        content.addView(titleView);
+
+        final TextView subView = new TextView(activity);
+        subView.setText("Choose a time range or select specific entries.");
+        subView.setTextColor(0x99FFFFFF);
+        subView.setTextSize(12);
+        subView.setTypeface(activity.getResources().getFont(R.font.inter));
+        subView.setPadding(0, dp(4), 0, dp(12));
+        content.addView(subView);
+
+        final ClearDataScope.TimeRange[] selected = {ClearDataScope.TimeRange.HOUR_1};
+
+        final TextView clearBtn = new TextView(activity);
+        clearBtn.setTextColor(0xFFFF5E54);
+        clearBtn.setTextSize(13);
+        clearBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setBackgroundResource(R.drawable.bg_glass_button_red);
+        clearBtn.setClickable(true);
+        clearBtn.setFocusable(true);
+
+        final Runnable updateActionLabel = () -> clearBtn.setText(
+                selected[0] == ClearDataScope.TimeRange.ALL_TIME
+                        ? "Clear all history"
+                        : "Clear (" + selected[0].chipLabel + ")");
+        updateActionLabel.run();
+
+        content.addView(ClearDataScope.buildTimeRangeGrid(activity, selected[0], range -> {
+            selected[0] = range;
+            updateActionLabel.run();
+        }));
+
+        final TextView pickSpecificBtn = new TextView(activity);
+        pickSpecificBtn.setText("Choose specific items...");
+        pickSpecificBtn.setTextColor(0xFF93C5FD);
+        pickSpecificBtn.setTextSize(13);
+        pickSpecificBtn.setTypeface(activity.getResources().getFont(R.font.inter), Typeface.BOLD);
+        pickSpecificBtn.setGravity(Gravity.CENTER);
+        pickSpecificBtn.setBackgroundResource(R.drawable.bg_glass_button);
+        pickSpecificBtn.setClickable(true);
+        pickSpecificBtn.setFocusable(true);
+        final LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        pickLp.topMargin = dp(12);
+        content.addView(pickSpecificBtn, pickLp);
+
+        final LinearLayout actionsRow = new LinearLayout(activity);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        final LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(10);
+
+        final TextView cancelBtn = new TextView(activity);
+        cancelBtn.setText("Cancel");
+        cancelBtn.setTextColor(0xF5FFFFFF);
+        cancelBtn.setTextSize(13);
+        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setBackgroundResource(R.drawable.bg_glass_button);
+        cancelBtn.setClickable(true);
+        cancelBtn.setFocusable(true);
+        final LinearLayout.LayoutParams btnLp1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        btnLp1.setMarginEnd(dp(4));
+        actionsRow.addView(cancelBtn, btnLp1);
+
+        final LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        btnLp2.setMarginStart(dp(4));
+        actionsRow.addView(clearBtn, btnLp2);
+        content.addView(actionsRow, rowLp);
+
+        pickSpecificBtn.setOnClickListener(v -> {
+            cd.dismiss();
+            if (onChooseSpecific != null) onChooseSpecific.run();
+        });
+        cancelBtn.setOnClickListener(v -> cd.dismiss());
+        clearBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            cd.dismiss();
+            if (onClearRange != null) onClearRange.accept(selected[0]);
+        });
+
+        cd.setContentView(DialogFit.wrapGlassScroll(activity, content));
+        final Window w = cd.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setDimAmount(0.6f);
+            w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
+        }
+        cd.setCanceledOnTouchOutside(true);
+        cd.setOnDismissListener(x -> {
+            if (clearDialog == cd) clearDialog = null;
+        });
+        clearDialog = cd;
+        DialogFit.fitAndFollow(activity, cd, 0.86f, 0f, null);
+        cd.show();
+    }
+
     private void showItemActionsDialog(final Dialog parentDialog,
                                        final HistoryStore.Entry entry,
-                                       final Actions actions) {
+                                       final Actions actions,
+                                       final Runnable onSelectToDelete) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         dismissContextDialog();
 
@@ -323,6 +581,11 @@ final class HistoryDialog {
             actions.onOpenInNewIncognitoWindow(entry.url);
         });
 
+        addActionRow(content, "Select to delete", false, () -> {
+            ctx.dismiss();
+            if (onSelectToDelete != null) onSelectToDelete.run();
+        });
+
         addActionRow(content, "Cancel", true, ctx::dismiss);
 
         ctx.setContentView(DialogFit.wrapGlassScroll(activity, content));
@@ -364,6 +627,14 @@ final class HistoryDialog {
         contextDialog = null;
         if (ctx != null) {
             try { ctx.dismiss(); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void dismissClearDialog() {
+        final Dialog cd = clearDialog;
+        clearDialog = null;
+        if (cd != null) {
+            try { cd.dismiss(); } catch (RuntimeException ignored) { }
         }
     }
 
@@ -441,6 +712,7 @@ final class HistoryDialog {
     /** Closes the dialog if it is showing (called when the activity is destroyed). */
     void dismiss() {
         dismissContextDialog();
+        dismissClearDialog();
         final Dialog d = dialog;
         dialog = null;
         stopFollowingWindowSize();
@@ -517,6 +789,7 @@ final class HistoryDialog {
         final boolean isHeader;
         final TextView headerText;
         final View mainArea;
+        final ImageView check;
         final ImageView icon;
         final TextView title;
         final TextView sub;
@@ -528,6 +801,7 @@ final class HistoryDialog {
             this.isHeader = true;
             this.headerText = (TextView) headerView;
             this.mainArea = null;
+            this.check = null;
             this.icon = null;
             this.title = null;
             this.sub = null;
@@ -539,6 +813,7 @@ final class HistoryDialog {
             this.isHeader = false;
             this.headerText = null;
             this.mainArea = itemView.findViewById(R.id.row_main);
+            this.check = itemView.findViewById(R.id.row_check);
             this.icon = itemView.findViewById(R.id.row_icon);
             if (this.icon != null) {
                 FaviconStore.applyRoundedOutline(this.icon, 4f);
@@ -552,6 +827,8 @@ final class HistoryDialog {
 
     private final class RowAdapter extends BaseAdapter {
         private List<HistoryRows.Row> rows = new ArrayList<>();
+        private boolean selectionMode = false;
+        private Set<String> selectedUrls = new HashSet<>();
         /** Called when the X on a page line is tapped. */
         private Consumer<HistoryStore.Entry> onRemove;
         private Consumer<HistoryStore.Entry> onOpen;
@@ -562,8 +839,21 @@ final class HistoryDialog {
             notifyDataSetChanged();
         }
 
+        void setSelectionState(boolean selectionMode, Set<String> selectedUrls) {
+            this.selectionMode = selectionMode;
+            this.selectedUrls = selectedUrls != null ? selectedUrls : new HashSet<>();
+            notifyDataSetChanged();
+        }
+
         void removeUrl(String url, boolean updateSiteCount) {
-            if (url == null || rows.isEmpty()) return;
+            if (url == null) return;
+            final Set<String> one = new HashSet<>();
+            one.add(url);
+            removeUrls(one, updateSiteCount);
+        }
+
+        void removeUrls(Set<String> urlsToRemove, boolean updateSiteCount) {
+            if (urlsToRemove == null || urlsToRemove.isEmpty() || rows.isEmpty()) return;
             final List<HistoryRows.Row> out = new ArrayList<>(rows.size());
             int sectionHeaderIdx = -1;
             int sectionPages = 0;
@@ -580,7 +870,7 @@ final class HistoryDialog {
                     sectionHeaderIdx = out.size();
                     sectionPages = 0;
                     out.add(r);
-                } else if (url.equals(r.entry.url)) {
+                } else if (r.entry != null && urlsToRemove.contains(r.entry.url)) {
                     // Drop removed page.
                 } else {
                     sectionPages++;
@@ -671,6 +961,21 @@ final class HistoryDialog {
                 holder.title.setText(e.title == null || e.title.trim().isEmpty() ? shown : e.title);
                 holder.sub.setText(shown);
                 holder.time.setText(row.time);
+                final boolean selected = selectionMode && selectedUrls.contains(e.url);
+                if (holder.check != null) {
+                    holder.check.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+                    holder.check.setImageResource(selected
+                            ? R.drawable.ic_check_circle_on
+                            : R.drawable.ic_check_circle_off);
+                }
+                if (holder.delete != null) {
+                    holder.delete.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+                }
+                if (holder.mainArea != null) {
+                    holder.mainArea.setBackgroundResource(selected
+                            ? R.drawable.bg_chip_selected
+                            : R.drawable.bg_glass_row_selector);
+                }
                 FaviconStore.get(activity).bindInto(holder.icon, e.url, R.drawable.ic_history, true);
             }
             return v;

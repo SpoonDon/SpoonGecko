@@ -373,10 +373,16 @@ final class DownloadEngine {
     }
 
     void clearFinished() {
+        clearFinishedSince(0L);
+    }
+
+    void clearFinishedSince(long sinceMs) {
         boolean changed = false;
         for (Long id : new ArrayList<>(entries.keySet())) {
             final DownloadEntry e = entries.get(id);
             if (e != null && !e.status.isInProgressOrPaused()) {
+                final long ts = e.updatedAt > 0L ? e.updatedAt : e.createdAt;
+                if (sinceMs > 0L && ts < sinceMs) continue;
                 store.deletePartFile(id);
                 entries.remove(id);
                 if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));

@@ -28,8 +28,17 @@ public interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE id = :id")
     int deleteById(long id);
 
+    @Query("DELETE FROM bookmarks WHERE id IN (:ids)")
+    int deleteByIds(List<Long> ids);
+
     @Query("DELETE FROM bookmarks WHERE url = :url")
     int deleteByUrl(String url);
+
+    @Query("DELETE FROM bookmarks WHERE url IN (:urls)")
+    int deleteByUrls(List<String> urls);
+
+    @Query("DELETE FROM bookmarks WHERE created_at >= :sinceMs")
+    int deleteSince(long sinceMs);
 
     @Query("DELETE FROM bookmarks")
     void deleteAll();

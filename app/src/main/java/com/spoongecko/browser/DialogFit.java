@@ -54,6 +54,19 @@ final class DialogFit {
         return card;
     }
 
+    /** Wraps dialog content directly inside a rounded-clipped bg_glass_dialog FrameLayout. */
+    static FrameLayout wrapGlassCard(Context context, View content) {
+        final float density = context.getResources().getDisplayMetrics().density;
+        final int pad = Math.round(6f * density);
+        final FrameLayout card = new FrameLayout(context);
+        card.setBackgroundResource(R.drawable.bg_glass_dialog);
+        card.setPadding(pad, pad, pad, pad);
+        card.setClipToOutline(true);
+        card.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return card;
+    }
+
     /** Clips a ScrollView cleanly to rounded inner corners and hides raw scrollbars inside glass cards. */
     static void clipRoundedScroll(ScrollView scroll, int cornerDp) {
         final int radius = Math.round(cornerDp * scroll.getResources().getDisplayMetrics().density);
