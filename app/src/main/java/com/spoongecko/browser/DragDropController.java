@@ -294,9 +294,13 @@ final class DragDropController {
 
         float gx = event.getX();
         float gy = event.getY();
-        if (geckoView != null && targetView != geckoView) {
-            gx -= geckoView.getLeft() - targetView.getLeft();
-            gy -= geckoView.getTop() - targetView.getTop();
+        if (geckoView != null && targetView != null && targetView != geckoView) {
+            final int[] targetLoc = new int[2];
+            final int[] geckoLoc = new int[2];
+            targetView.getLocationInWindow(targetLoc);
+            geckoView.getLocationInWindow(geckoLoc);
+            gx += targetLoc[0] - geckoLoc[0];
+            gy += targetLoc[1] - geckoLoc[1];
         }
         final int gw = geckoView != null ? Math.max(1, geckoView.getWidth()) : 1;
         final int gh = geckoView != null ? Math.max(1, geckoView.getHeight()) : 1;

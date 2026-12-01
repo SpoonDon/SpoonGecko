@@ -214,11 +214,15 @@
     }
   }
 
-  function buildFilesForWindow(win, metaList, drop) {
-    const pWin = pageWindow(win);
-    const useClone = canClone(win);
-    const FileCtor = (pWin && typeof pWin.File === "function") ? pWin.File : File;
-    const BlobCtor = (pWin && typeof pWin.Blob === "function") ? pWin.Blob : Blob;
+  function createPageObject(pWin) {
+    return (pWin && typeof pWin.Object === "function") ? new pWin.Object() : {};
+  }
+
+  function buildFilesForWindow(win, metaList, drop, usePageScope) {
+    const pWin = usePageScope ? pageWindow(win) : win;
+    const useClone = usePageScope && canClone(win);
+    const FileCtor = (usePageScope && pWin && typeof pWin.File === "function") ? pWin.File : File;
+    const BlobCtor = (usePageScope && pWin && typeof pWin.Blob === "function") ? pWin.Blob : Blob;
     const built = [];
 
     for (let i = 0; i < metaList.length; i++) {
@@ -229,36 +233,71 @@
 
       try {
         const pageParts = useClone ? cloneInto(parts, pWin) : parts;
-        const optsPlain = { type: mime, lastModified: Date.now() };
-        const opts = useClone ? cloneInto(optsPlain, pWin) : optsPlain;
+        const opts = useClone ? createPageObject(pWin) : {};
+        opts.type = mime;
+        opts.lastModified = Date.now();
         let file = null;
         try {
           file = new FileCtor(pageParts, fileName, opts);
         } catch (err) {
-          const blobOptsPlain = { type: mime };
-          const blobOpts = useClone ? cloneInto(blobOptsPlain, pWin) : blobOptsPlain;
+          const blobOpts = useClone ? createPageObject(pWin) : {};
+          blobOpts.type = mime;
           const blob = new BlobCtor(pageParts, blobOpts);
           const blobArr = useClone ? cloneInto([blob], pWin) : [blob];
           file = new FileCtor(blobArr, fileName, opts);
         }
         if (file) built.push(file);
       } catch (fallbackErr) {
-        const blob = new Blob(parts, { type: mime });
-        built.push(new File([blob], fileName, {
-          type: mime,
-          lastModified: Date.now()
-        }));
+        try {
+          const blob = new Blob(parts, { type: mime });
+          built.push(new File([blob], fileName, {
+            type: mime,
+            lastModified: Date.now()
+          }));
+        } catch (ignored) {}
       }
     }
     return built;
   }
 
+  function collectStackAtPoint(rootNode, x, y, out) {
+    if (!rootNode) return;
+    let stack = null;
+    try {
+      if (typeof rootNode.elementsFromPoint === "function") {
+        stack = rootNode.elementsFromPoint(x, y);
+      } else if (typeof rootNode.elementFromPoint === "function") {
+        const single = rootNode.elementFromPoint(x, y);
+        if (single) stack = [single];
+      }
+    } catch (ignored) {}
+    if (!stack || stack.length === 0) return;
+    for (let i = 0; i < stack.length; i++) {
+      const node = stack[i];
+      if (!node) continue;
+      if (node.shadowRoot) {
+        collectStackAtPoint(node.shadowRoot, x, y, out);
+      }
+      if (out.indexOf(node) === -1) {
+        out.push(node);
+      }
+    }
+  }
+
   function resolveTarget(xRatio, yRatio) {
     let doc = document;
     let win = window;
-    let cx = Math.max(0, Math.min(win.innerWidth - 1, Math.round(xRatio * win.innerWidth)));
-    let cy = Math.max(0, Math.min(win.innerHeight - 1, Math.round(yRatio * win.innerHeight)));
-    let el = doc.elementFromPoint(cx, cy);
+    const vv = win.visualViewport;
+    const vw = (vv && vv.width > 0) ? vv.width : Math.max(1, win.innerWidth);
+    const vh = (vv && vv.height > 0) ? vv.height : Math.max(1, win.innerHeight);
+    const vOffX = vv ? (vv.offsetLeft || 0) : 0;
+    const vOffY = vv ? (vv.offsetTop || 0) : 0;
+    let cx = Math.max(0, Math.min(win.innerWidth - 1, Math.round(vOffX + xRatio * vw)));
+    let cy = Math.max(0, Math.min(win.innerHeight - 1, Math.round(vOffY + yRatio * vh)));
+
+    let stack = [];
+    collectStackAtPoint(doc, cx, cy, stack);
+    let el = stack.length > 0 ? stack[0] : null;
 
     // Drill into same-origin iframes up to 4 levels deep
     for (let depth = 0; depth < 4 && el && el.tagName === "IFRAME"; depth++) {
@@ -267,11 +306,13 @@
         const innerWin = el.contentWindow;
         if (!innerDoc || !innerWin) break;
         const rect = el.getBoundingClientRect();
-        cx = Math.max(0, Math.min(rect.width - 1, Math.round(cx - rect.left)));
-        cy = Math.max(0, Math.min(rect.height - 1, Math.round(cy - rect.top)));
+        cx = Math.max(0, Math.min(Math.max(1, rect.width) - 1, Math.round(cx - rect.left)));
+        cy = Math.max(0, Math.min(Math.max(1, rect.height) - 1, Math.round(cy - rect.top)));
         doc = innerDoc;
         win = innerWin;
-        el = doc.elementFromPoint(cx, cy);
+        stack = [];
+        collectStackAtPoint(doc, cx, cy, stack);
+        el = stack.length > 0 ? stack[0] : null;
       } catch (err) {
         break;
       }
@@ -280,47 +321,160 @@
     if (!el) {
       el = doc.body || doc.documentElement;
     }
-    return { doc, win, el, cx, cy };
+    if (el && stack.indexOf(el) === -1) {
+      stack.unshift(el);
+    }
+    return { doc, win, el, stack, cx, cy };
   }
 
-  function findNearbyFileInput(doc, startEl) {
-    if (!startEl) return null;
-    if (startEl.tagName === "INPUT" && startEl.type === "file" && !startEl.disabled) {
-      return startEl;
-    }
-    const label = startEl.closest ? startEl.closest("label") : null;
-    if (label) {
-      if (label.control && label.control.tagName === "INPUT"
-          && label.control.type === "file" && !label.control.disabled) {
-        return label.control;
-      }
-      if (label.htmlFor) {
-        const byId = doc.getElementById(label.htmlFor);
-        if (byId && byId.tagName === "INPUT" && byId.type === "file" && !byId.disabled) {
-          return byId;
+  function isEnabledFileInput(el) {
+    return !!el && el.tagName === "INPUT"
+      && String(el.type || "").toLowerCase() === "file"
+      && !el.disabled;
+  }
+
+  function collectFileInputsDeep(root, maxNodes) {
+    const out = [];
+    if (!root || typeof root.querySelectorAll !== "function") return out;
+    const limit = maxNodes || 4000;
+    let seen = 0;
+    const queue = [root];
+    while (queue.length > 0 && seen < limit) {
+      const cur = queue.shift();
+      let direct = null;
+      try {
+        direct = cur.querySelectorAll('input[type="file"]:not([disabled])');
+      } catch (ignored) {}
+      if (direct) {
+        for (let i = 0; i < direct.length; i++) {
+          if (out.indexOf(direct[i]) === -1) out.push(direct[i]);
         }
       }
-      const inLabel = label.querySelector('input[type="file"]:not([disabled])');
-      if (inLabel) return inLabel;
+      let all = null;
+      try {
+        all = cur.querySelectorAll("*");
+      } catch (ignored) {}
+      if (all) {
+        for (let i = 0; i < all.length && seen < limit; i++) {
+          seen++;
+          if (all[i].shadowRoot) {
+            queue.push(all[i].shadowRoot);
+          }
+        }
+      }
     }
-    if (startEl.querySelector) {
-      const inside = startEl.querySelector('input[type="file"]:not([disabled])');
-      if (inside) return inside;
-    }
-    let cur = startEl.parentElement;
-    for (let i = 0; i < 4 && cur; i++) {
-      const inputs = cur.querySelectorAll('input[type="file"]:not([disabled])');
-      if (inputs.length === 1) return inputs[0];
-      cur = cur.parentElement;
-    }
-    const allInputs = doc.querySelectorAll('input[type="file"]:not([disabled])');
-    if (allInputs.length === 1) return allInputs[0];
-    return null;
+    return out;
   }
 
-  function createPageDataTransfer(win, fileObjs, maxCount) {
-    const pWin = pageWindow(win);
-    const DtCtor = (pWin && typeof pWin.DataTransfer === "function") ? pWin.DataTransfer : DataTransfer;
+  function matchesAcceptToken(token, file) {
+    const t = String(token || "").trim().toLowerCase();
+    if (!t || t === "*" || t === "*/*") return true;
+    const mime = String(file.type || "").toLowerCase();
+    const name = String(file.name || "").toLowerCase();
+    if (t.startsWith(".")) {
+      return name.endsWith(t);
+    }
+    if (t.endsWith("/*")) {
+      const prefix = t.slice(0, -1);
+      return mime.startsWith(prefix);
+    }
+    return mime === t;
+  }
+
+  function inputAcceptScore(input, fileObjs) {
+    const acceptRaw = input.getAttribute && input.getAttribute("accept");
+    if (!acceptRaw || !acceptRaw.trim()) return 1;
+    const tokens = acceptRaw.split(",").map(s => s.trim()).filter(Boolean);
+    if (tokens.length === 0) return 1;
+    let matched = 0;
+    for (let i = 0; i < fileObjs.length; i++) {
+      const f = fileObjs[i];
+      if (tokens.some(tok => matchesAcceptToken(tok, f))) {
+        matched++;
+      }
+    }
+    if (matched === fileObjs.length) return 3;
+    if (matched > 0) return 2;
+    return 0;
+  }
+
+  function pickBestInput(candidates, fileObjs, cx, cy) {
+    if (!candidates || candidates.length === 0) return null;
+    if (candidates.length === 1) {
+      const only = candidates[0];
+      return inputAcceptScore(only, fileObjs) > 0 ? only : null;
+    }
+    let best = null;
+    let bestRank = -1;
+    for (let i = 0; i < candidates.length; i++) {
+      const inp = candidates[i];
+      const acceptScore = inputAcceptScore(inp, fileObjs);
+      if (acceptScore === 0) continue;
+      let rank = acceptScore * 1000;
+      if (fileObjs.length <= 1 || inp.multiple) rank += 200;
+      try {
+        const anchor = inp.offsetParent ? inp : (inp.parentElement || inp);
+        const r = anchor.getBoundingClientRect();
+        if (r && (r.width > 0 || r.height > 0)) {
+          const dx = Math.max(r.left - cx, 0, cx - r.right);
+          const dy = Math.max(r.top - cy, 0, cy - r.bottom);
+          const dist = Math.hypot(dx, dy);
+          rank += Math.max(0, 150 - Math.min(150, dist / 8));
+        }
+      } catch (ignored) {}
+      if (rank > bestRank) {
+        bestRank = rank;
+        best = inp;
+      }
+    }
+    return best;
+  }
+
+  function findNearbyFileInput(doc, startEl, stack, cx, cy, fileObjs) {
+    if (stack) {
+      for (let i = 0; i < stack.length; i++) {
+        if (isEnabledFileInput(stack[i])) return stack[i];
+      }
+    }
+    if (isEnabledFileInput(startEl)) return startEl;
+
+    const label = startEl && startEl.closest ? startEl.closest("label") : null;
+    if (label) {
+      if (isEnabledFileInput(label.control)) return label.control;
+      if (label.htmlFor) {
+        const byId = doc.getElementById(label.htmlFor);
+        if (isEnabledFileInput(byId)) return byId;
+      }
+      const inLabel = pickBestInput(collectFileInputsDeep(label, 500), fileObjs, cx, cy);
+      if (inLabel) return inLabel;
+    }
+
+    const inside = pickBestInput(collectFileInputsDeep(startEl, 800), fileObjs, cx, cy);
+    if (inside) return inside;
+
+    let cur = startEl ? startEl.parentElement : null;
+    for (let i = 0; i < 10 && cur; i++) {
+      const inputs = collectFileInputsDeep(cur, 1500);
+      const picked = pickBestInput(inputs, fileObjs, cx, cy);
+      if (picked) return picked;
+      cur = cur.parentElement;
+    }
+
+    const form = startEl && startEl.closest ? startEl.closest("form") : null;
+    if (form) {
+      const inForm = pickBestInput(collectFileInputsDeep(form, 1500), fileObjs, cx, cy);
+      if (inForm) return inForm;
+    }
+
+    const allInputs = collectFileInputsDeep(doc, 4000);
+    return pickBestInput(allInputs, fileObjs, cx, cy);
+  }
+
+  function createPageDataTransfer(win, fileObjs, maxCount, usePageScope) {
+    const pWin = usePageScope ? pageWindow(win) : win;
+    const DtCtor = (usePageScope && pWin && typeof pWin.DataTransfer === "function")
+      ? pWin.DataTransfer
+      : DataTransfer;
     const dt = new DtCtor();
     const limit = typeof maxCount === "number" ? Math.min(maxCount, fileObjs.length) : fileObjs.length;
     for (let i = 0; i < limit; i++) {
@@ -333,78 +487,152 @@
     return dt;
   }
 
-  function createPageEventInit(win, dt, cx, cy) {
-    const pWin = pageWindow(win);
-    const raw = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: pWin,
-      dataTransfer: dt,
-      clientX: cx,
-      clientY: cy,
-      screenX: cx,
-      screenY: cy
-    };
-    return canClone(win) ? cloneInto(raw, pWin, { cloneFunctions: false }) : raw;
+  function createPageEventInit(win, dt, cx, cy, usePageScope) {
+    const pWin = usePageScope ? pageWindow(win) : win;
+    const usePageObj = usePageScope && canClone(win);
+    const init = usePageObj ? createPageObject(pWin) : {};
+    init.bubbles = true;
+    init.cancelable = true;
+    init.composed = true;
+    init.view = usePageObj ? pWin : win;
+    init.dataTransfer = dt;
+    init.clientX = cx;
+    init.clientY = cy;
+    init.screenX = cx;
+    init.screenY = cy;
+    return init;
   }
 
-  function assignFilesToInput(win, input, files) {
-    try {
-      const pWin = pageWindow(win);
-      const useClone = canClone(win);
-      const count = input.multiple ? files.length : Math.min(1, files.length);
-      const dt = createPageDataTransfer(win, files, count);
-      const rawInput = unwrapElement(input);
-      const filesDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files");
-      if (filesDesc && typeof filesDesc.set === "function") {
-        filesDesc.set.call(rawInput, dt.files);
-      } else {
-        rawInput.files = dt.files;
-      }
+  function assignFilesToInput(win, input, metaList, drop, pageFiles) {
+    const tries = canClone(win) ? [true, false] : [false];
+    for (let t = 0; t < tries.length; t++) {
+      const usePageScope = tries[t];
+      try {
+        const files = (usePageScope && pageFiles && pageFiles.length > 0)
+          ? pageFiles
+          : buildFilesForWindow(win, metaList, drop, usePageScope);
+        if (!files || files.length === 0) continue;
 
-      const EvCtor = (pWin && typeof pWin.Event === "function") ? pWin.Event : Event;
-      const evOpts = useClone ? cloneInto({ bubbles: true }, pWin) : { bubbles: true };
-      dispatchInPage(input, new EvCtor("input", evOpts));
-      dispatchInPage(input, new EvCtor("change", evOpts));
-      return !!(rawInput.files && rawInput.files.length > 0);
-    } catch (e) {
-      return false;
+        const pWin = usePageScope ? pageWindow(win) : win;
+        const count = input.multiple ? files.length : Math.min(1, files.length);
+        const dt = createPageDataTransfer(win, files, count, usePageScope);
+        const targetInput = usePageScope ? unwrapElement(input) : input;
+
+        let assigned = false;
+        try {
+          const proto = (usePageScope && pWin && pWin.HTMLInputElement)
+            ? pWin.HTMLInputElement.prototype
+            : HTMLInputElement.prototype;
+          const filesDesc = proto ? Object.getOwnPropertyDescriptor(proto, "files") : null;
+          if (filesDesc && typeof filesDesc.set === "function") {
+            filesDesc.set.call(targetInput, dt.files);
+            assigned = true;
+          }
+        } catch (ignored) {}
+
+        if (!assigned || !targetInput.files || targetInput.files.length === 0) {
+          try {
+            targetInput.files = dt.files;
+          } catch (ignored) {
+            input.files = dt.files;
+          }
+        }
+
+        const hasFiles = (targetInput.files && targetInput.files.length > 0)
+          || (input.files && input.files.length > 0);
+        if (!hasFiles) continue;
+
+        const EvCtor = (usePageScope && pWin && typeof pWin.Event === "function") ? pWin.Event : Event;
+        const evOpts = (usePageScope && canClone(win)) ? createPageObject(pWin) : {};
+        evOpts.bubbles = true;
+        evOpts.composed = true;
+        if (usePageScope) {
+          dispatchInPage(input, new EvCtor("input", evOpts));
+          dispatchInPage(input, new EvCtor("change", evOpts));
+        } else {
+          input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        }
+        return true;
+      } catch (ignored) {}
     }
+    return false;
   }
 
-  function performDrop(target, fileObjs) {
-    const { doc, win, el, cx, cy } = target;
+  function dispatchDropSequence(win, targetEl, metaList, drop, cx, cy, pageFiles) {
+    const tries = canClone(win) ? [true, false] : [false];
+    for (let t = 0; t < tries.length; t++) {
+      const usePageScope = tries[t];
+      try {
+        const files = (usePageScope && pageFiles && pageFiles.length > 0)
+          ? pageFiles
+          : buildFilesForWindow(win, metaList, drop, usePageScope);
+        if (!files || files.length === 0) continue;
+
+        const pWin = usePageScope ? pageWindow(win) : win;
+        const DragEvCtor = (usePageScope && pWin && typeof pWin.DragEvent === "function")
+          ? pWin.DragEvent
+          : DragEvent;
+        const dt = createPageDataTransfer(win, files, undefined, usePageScope);
+        const eventInit = createPageEventInit(win, dt, cx, cy, usePageScope);
+
+        const send = (ev) => usePageScope ? dispatchInPage(targetEl, ev) : targetEl.dispatchEvent(ev);
+        try {
+          send(new DragEvCtor("dragenter", eventInit));
+        } catch (ignored) {}
+        try {
+          send(new DragEvCtor("dragover", eventInit));
+        } catch (ignored) {}
+
+        const dropEvent = new DragEvCtor("drop", eventInit);
+        send(dropEvent);
+        return { dispatched: true, handled: !!dropEvent.defaultPrevented };
+      } catch (ignored) {}
+    }
+    return { dispatched: false, handled: false };
+  }
+
+  function performDrop(target, metaList, drop) {
+    const { doc, win, el, stack, cx, cy } = target;
     if (!el) return false;
 
-    const pWin = pageWindow(win);
-    const DragEvCtor = (pWin && pWin.DragEvent) ? pWin.DragEvent : DragEvent;
-    const dt = createPageDataTransfer(win, fileObjs);
-    const eventInit = createPageEventInit(win, dt, cx, cy);
+    const pageFiles = buildFilesForWindow(win, metaList, drop, canClone(win));
+    const checkFiles = pageFiles.length > 0
+      ? pageFiles
+      : buildFilesForWindow(win, metaList, drop, false);
+    if (checkFiles.length === 0) return false;
 
-    const directInput = (el.tagName === "INPUT" && el.type === "file" && !el.disabled) ? el : null;
-
-    try {
-      dispatchInPage(el, new DragEvCtor("dragenter", eventInit));
-    } catch (ignored) {}
-    try {
-      dispatchInPage(el, new DragEvCtor("dragover", eventInit));
-    } catch (ignored) {}
+    let directInput = isEnabledFileInput(el) ? el : null;
+    if (!directInput && stack) {
+      for (let i = 0; i < stack.length; i++) {
+        if (isEnabledFileInput(stack[i])) {
+          directInput = stack[i];
+          break;
+        }
+      }
+    }
 
     let dropHandled = false;
-    try {
-      const dropEvent = new DragEvCtor("drop", eventInit);
-      dispatchInPage(el, dropEvent);
-      dropHandled = !!dropEvent.defaultPrevented;
-    } catch (ignored) {}
+    const candidates = (stack && stack.length > 0) ? stack : [el];
+    for (let i = 0; i < candidates.length && i < 6; i++) {
+      const candidate = candidates[i];
+      if (!candidate) continue;
+      // Avoid duplicate bubbling through ancestors already reached from candidates[0]
+      if (i > 0 && candidate.contains && candidate.contains(candidates[0])) continue;
+      const res = dispatchDropSequence(win, candidate, metaList, drop, cx, cy, pageFiles);
+      if (res.handled) {
+        dropHandled = true;
+        break;
+      }
+    }
 
     let inputAssigned = false;
     if (directInput) {
-      inputAssigned = assignFilesToInput(win, directInput, fileObjs);
+      inputAssigned = assignFilesToInput(win, directInput, metaList, drop, pageFiles);
     } else if (!dropHandled) {
-      const nearby = findNearbyFileInput(doc, el);
+      const nearby = findNearbyFileInput(doc, el, stack, cx, cy, checkFiles);
       if (nearby) {
-        inputAssigned = assignFilesToInput(win, nearby, fileObjs);
+        inputAssigned = assignFilesToInput(win, nearby, metaList, drop, pageFiles);
       }
     }
 
@@ -450,11 +678,10 @@
       const xRatio = typeof msg.xRatio === "number" ? msg.xRatio : 0.5;
       const yRatio = typeof msg.yRatio === "number" ? msg.yRatio : 0.5;
       const target = resolveTarget(xRatio, yRatio);
-      const builtFiles = buildFilesForWindow(target.win, metaList, drop ? drop.files : null);
 
       let handled = false;
       try {
-        handled = builtFiles.length > 0 && performDrop(target, builtFiles);
+        handled = metaList.length > 0 && performDrop(target, metaList, drop ? drop.files : null);
       } catch (err) {
         handled = false;
       }
@@ -465,7 +692,7 @@
             type: "dropResult",
             dropId: msg.dropId,
             handled: handled,
-            fileCount: builtFiles.length
+            fileCount: metaList.length
           });
         } catch (ignored) {}
       }

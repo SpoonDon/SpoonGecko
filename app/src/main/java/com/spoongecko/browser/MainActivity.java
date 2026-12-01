@@ -422,6 +422,7 @@ public class MainActivity extends Activity
 
         sRuntime = ensureRuntime(this);
         applySelectionColor();   // [SELECT] visible text-selection highlight on dark pages
+        applyZoomIsolationPrefs();   // [ZOOM] keep pinch/page zoom isolated per tab
         PdfSupport.enableViewer(this);   // [PDF] GeckoView ships its PDF viewer switched off
         PageTranslator.enableOffers(sRuntime);   // [TRANSLATE] the engine may offer to translate pages
 
@@ -749,6 +750,27 @@ public class MainActivity extends Activity
                     });
         } catch (RuntimeException e) {
             Log.w(TAG, "could not set the text selection colour", e);
+        }
+    }
+
+    private void applyZoomIsolationPrefs() {
+        try {
+            GeckoPreferenceController.setGeckoPref(
+                    "browser.zoom.siteSpecific", Boolean.FALSE,
+                    GeckoPreferenceController.PREF_BRANCH_USER)
+                    .exceptionally(e -> {
+                        Log.w(TAG, "could not disable site-specific zoom", e);
+                        return null;
+                    });
+            GeckoPreferenceController.setGeckoPref(
+                    "browser.zoom.updateBackgroundTabs", Boolean.FALSE,
+                    GeckoPreferenceController.PREF_BRANCH_USER)
+                    .exceptionally(e -> {
+                        Log.w(TAG, "could not disable background tab zoom propagation", e);
+                        return null;
+                    });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not apply zoom isolation prefs", e);
         }
     }
 
@@ -1159,6 +1181,22 @@ public class MainActivity extends Activity
         // open it the first time it is shown (open() must precede setSession()).
         // [KILL] The same goes for a tab revived after its page process died.
         if (pullRefresh != null) pullRefresh.cancelPendingPull();
+        // [MEDIA] + [ZOOM] Deactivate and detach the previous session before attaching the
+        // newly selected tab's session so compositor/display state is not carried across tabs.
+        final Tab previous = lastActiveTab;
+        lastActiveTab = tab;
+        if (previous != null && previous != tab) {
+            if (previous.session != null && previous.session.isOpen()) {
+                previous.session.setActive(false);
+            }
+            updatePriority(previous);
+        }
+        if (geckoView != null) {
+            final GeckoSession attached = geckoView.getSession();
+            if (attached != null && attached != tab.session) {
+                geckoView.releaseSession();
+            }
+        }
         openSessionIfNeeded(tab);
         geckoView.setSession(tab.session);
         tab.session.setActive(isTabForegrounded());
@@ -1172,16 +1210,6 @@ public class MainActivity extends Activity
         updateTabCount();
         applyPrivacyUi(tab);   // [INCOGNITO]
         ExtensionManager.get().setActiveSession(tab.session);   // tabs.onActivated
-        // [MEDIA] Process priority follows the visible tab: raise this one and lower
-        // the previous one, unless that one is playing media.
-        final Tab previous = lastActiveTab;
-        lastActiveTab = tab;
-        if (previous != null && previous != tab) {
-            if (previous.session != null && previous.session.isOpen()) {
-                previous.session.setActive(false);
-            }
-            updatePriority(previous);
-        }
         updatePriority(tab);
     }
 

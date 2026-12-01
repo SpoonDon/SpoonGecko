@@ -239,6 +239,8 @@ public final class ExtensionManager {
         try (java.io.FileWriter w = new java.io.FileWriter(yaml, false)) {
             w.write("prefs:\n"
                     + "  browser.disable_pickers_background_tabs: false\n"
+                    + "  browser.zoom.siteSpecific: false\n"
+                    + "  browser.zoom.updateBackgroundTabs: false\n"
                     + "  image.mem.discardable: true\n"
                     + "  image.mem.animated.discardable: true\n"
                     + "  image.mem.shared.unmap.force: true\n"
@@ -309,6 +311,7 @@ public final class ExtensionManager {
                 if (ext != null) {
                     dropHelperExtension = ext;
                     attachPendingDropDelegates();
+                    allowDropHelperInPrivateBrowsing(c, ext);
                 }
             }, error -> {
                 installingDropHelper = false;
@@ -317,6 +320,21 @@ public final class ExtensionManager {
         } catch (RuntimeException e) {
             installingDropHelper = false;
             Log.w(TAG, "built-in dragdrop extension setup failed", e);
+        }
+    }
+
+    private void allowDropHelperInPrivateBrowsing(WebExtensionController c, WebExtension ext) {
+        if (c == null || ext == null) return;
+        if (ext.metaData != null && ext.metaData.allowedInPrivateBrowsing) return;
+        try {
+            c.setAllowedInPrivateBrowsing(ext, true).accept(updated -> {
+                if (updated != null) {
+                    dropHelperExtension = updated;
+                    attachPendingDropDelegates();
+                }
+            }, error -> Log.w(TAG, "allowing dragdrop extension in private browsing failed", error));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "setAllowedInPrivateBrowsing for dragdrop failed", e);
         }
     }
 
@@ -391,6 +409,7 @@ public final class ExtensionManager {
                     if (DROP_HELPER_ID.equals(ext.id)) {
                         dropHelperExtension = ext;
                         attachPendingDropDelegates();
+                        allowDropHelperInPrivateBrowsing(c, ext);
                         continue;
                     }
                     installed.put(ext.id, ext);
