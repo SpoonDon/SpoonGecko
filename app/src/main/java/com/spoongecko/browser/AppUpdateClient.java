@@ -79,16 +79,20 @@ final class AppUpdateClient {
                 final String tagName = o.optString("tagName", "").trim();
                 final String versionName = o.optString("versionName", "").trim();
                 if (tagName.isEmpty() || versionName.isEmpty()) return null;
-                final String apkUrl = o.optString("apkDownloadUrl", "").trim();
+                final String rawHtmlUrl = o.optString("htmlUrl", "").trim();
+                final String htmlUrl = isHttpsUrl(rawHtmlUrl)
+                        ? rawHtmlUrl : GITHUB_RELEASES_PAGE_URL;
+                final String rawApkUrl = o.optString("apkDownloadUrl", "").trim();
+                final String apkUrl = isHttpsUrl(rawApkUrl) ? rawApkUrl : null;
                 final String apkName = o.optString("apkFileName", "").trim();
                 return new ReleaseInfo(
                         tagName,
                         versionName,
                         o.optString("releaseName", tagName),
                         o.optString("body", ""),
-                        o.optString("htmlUrl", GITHUB_RELEASES_PAGE_URL),
+                        htmlUrl,
                         o.optString("publishedAt", ""),
-                        apkUrl.isEmpty() ? null : apkUrl,
+                        apkUrl,
                         apkName.isEmpty() ? null : apkName,
                         o.optLong("apkSizeBytes", -1L));
             } catch (JSONException e) {
@@ -138,25 +142,53 @@ final class AppUpdateClient {
 
     static FetchResult fetchLatestRelease(String installedVersion, String ifNoneMatchEtag,
                                             String[] deviceAbis) {
+        final String uaVer = (installedVersion == null || installedVersion.trim().isEmpty())
+                ? "0.0.1" : installedVersion.trim();
+        final String trimmedEtag = ifNoneMatchEtag == null ? "" : ifNoneMatchEtag.trim();
         HttpURLConnection conn = null;
         try {
-            final URL url = new URL(GITHUB_LATEST_RELEASE_URL);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            final String uaVer = (installedVersion == null || installedVersion.trim().isEmpty())
-                    ? "0.0.1" : installedVersion.trim();
-            conn.setRequestProperty("User-Agent", "SpoonGecko/" + uaVer + " (Android)");
-            if (ifNoneMatchEtag != null && !ifNoneMatchEtag.trim().isEmpty()) {
-                conn.setRequestProperty("If-None-Match", ifNoneMatchEtag.trim());
+            URL currentUrl = new URL(GITHUB_LATEST_RELEASE_URL);
+            int redirects = 0;
+            int code;
+            while (true) {
+                if (!isHttpsUrl(currentUrl.toString())) {
+                    return FetchResult.error("Insecure release update URL rejected");
+                }
+                conn = (HttpURLConnection) currentUrl.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+                conn.setRequestProperty("User-Agent", "SpoonGecko/" + uaVer + " (Android)");
+                if (!trimmedEtag.isEmpty()) {
+                    conn.setRequestProperty("If-None-Match", trimmedEtag);
+                }
+
+                code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307 || code == 308) {
+                    final String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (location == null || location.trim().isEmpty() || redirects >= 5) {
+                        return FetchResult.error("Invalid release redirect");
+                    }
+                    final URL nextUrl = new URL(currentUrl, location.trim());
+                    if (!isHttpsUrl(nextUrl.toString())) {
+                        return FetchResult.error("Insecure release redirect rejected");
+                    }
+                    currentUrl = nextUrl;
+                    redirects++;
+                    continue;
+                }
+                break;
             }
 
-            final int code = conn.getResponseCode();
             final String responseEtag = conn.getHeaderField("ETag");
 
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
@@ -209,7 +241,7 @@ final class AppUpdateClient {
 
             final String body = root.optString("body", "").trim();
             String htmlUrl = root.optString("html_url", "").trim();
-            if (!isHttpUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
+            if (!isHttpsUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
             final String publishedAt = root.optString("published_at", "").trim();
 
             String bestApkUrl = null;
@@ -224,7 +256,7 @@ final class AppUpdateClient {
                     if (asset == null) continue;
                     final String name = asset.optString("name", "").trim();
                     final String dlUrl = asset.optString("browser_download_url", "").trim();
-                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isHttpUrl(dlUrl)) {
+                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isHttpsUrl(dlUrl)) {
                         continue;
                     }
                     final int score = scoreApkAsset(name, deviceAbis);
@@ -274,10 +306,22 @@ final class AppUpdateClient {
         return score;
     }
 
-    private static boolean isHttpUrl(String url) {
+    static boolean isHttpsUrl(String url) {
         if (url == null) return false;
-        final String lower = url.toLowerCase(Locale.ROOT);
-        return lower.startsWith("https://") || lower.startsWith("http://");
+        final String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            final char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return false;
+        }
+        try {
+            final URL parsed = new URL(trimmed);
+            if (!"https".equalsIgnoreCase(parsed.getProtocol())) return false;
+            final String host = parsed.getHost();
+            return host != null && !host.trim().isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String readFully(InputStream in) throws IOException {

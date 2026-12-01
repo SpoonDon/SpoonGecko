@@ -1,6 +1,7 @@
 package com.spoongecko.browser;
 
 import android.content.Context;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -75,7 +76,14 @@ public final class BookmarkRepository {
         if (trimmed.isEmpty()) return false;
         if ("about:blank".equalsIgnoreCase(trimmed)) return false;
         if (ErrorPages.isErrorPageUri(trimmed)) return false;
-        return !ErrorPages.isErrorTitle(title);
+        if (ErrorPages.isErrorTitle(title)) return false;
+        final Uri parsed = Uri.parse(trimmed);
+        final String scheme = parsed.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        final String host = parsed.getHost();
+        return host != null && !host.trim().isEmpty();
     }
 
     public boolean isCachedBookmarked(String url) {

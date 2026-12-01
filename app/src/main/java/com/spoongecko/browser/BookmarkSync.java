@@ -379,10 +379,7 @@ final class BookmarkSync {
 
     private static String unescapeHtml(String text) {
         if (text == null || text.isEmpty()) return "";
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            return Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString();
-        }
-        return Html.fromHtml(text).toString();
+        return Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString();
     }
 
     private static String formatImportSummary(BookmarkRepository.ImportSummary s) {

@@ -11,6 +11,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -35,10 +37,18 @@ import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -501,12 +511,162 @@ final class AppUpdateManager {
         final DownloadEngine engine = DownloadEngine.get(activity);
         if (!engine.isBackedFilePresent(entry)) return;
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !DownloadEngine.canRequestPackageInstalls(activity)) {
-            showAllowUnknownAppsDialog(activity, entry);
+        verifyApkAsync(activity, entry, () -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !DownloadEngine.canRequestPackageInstalls(activity)) {
+                showAllowUnknownAppsDialog(activity, entry);
+                return;
+            }
+            DownloadEngine.get(activity).openDownloadedFile(activity, entry);
+        });
+    }
+
+    private static void verifyAndOpenApk(final Activity activity, final DownloadEntry entry) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || entry == null) {
             return;
         }
-        engine.openDownloadedFile(activity, entry);
+        verifyApkAsync(activity, entry, () ->
+                DownloadEngine.get(activity).openDownloadedFile(activity, entry));
+    }
+
+    private static void verifyApkAsync(final Activity activity, final DownloadEntry entry,
+                                       final Runnable onVerified) {
+        final WeakReference<Activity> actRef = new WeakReference<>(activity);
+        final Context appCtx = activity.getApplicationContext();
+        EXECUTOR.execute(() -> {
+            final boolean ok = verifyApkMatchesAppSignature(appCtx, entry);
+            MAIN.post(() -> {
+                final Activity act = actRef.get();
+                if (act == null || act.isFinishing() || act.isDestroyed()) return;
+                if (!ok) {
+                    Toast.makeText(act,
+                            "Update verification failed: untrusted or mismatched APK",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                onVerified.run();
+            });
+        });
+    }
+
+    private static boolean verifyApkMatchesAppSignature(Context appCtx, DownloadEntry entry) {
+        File tempCopy = null;
+        try {
+            final File apkFile;
+            if (entry.localPath != null && !entry.localPath.isEmpty()) {
+                final File local = new File(entry.localPath);
+                if (!local.isFile() || !local.canRead()) return false;
+                apkFile = local;
+            } else if (entry.contentUri != null && !entry.contentUri.isEmpty()) {
+                final Uri uri = Uri.parse(entry.contentUri);
+                tempCopy = File.createTempFile("update_verify_", ".apk", appCtx.getCacheDir());
+                try (InputStream in = appCtx.getContentResolver().openInputStream(uri);
+                     FileOutputStream out = new FileOutputStream(tempCopy)) {
+                    if (in == null) return false;
+                    final byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                apkFile = tempCopy;
+            } else {
+                return false;
+            }
+
+            final PackageManager pm = appCtx.getPackageManager();
+            final String expectedPkg = appCtx.getPackageName();
+            final Set<String> installedDigests = installedCertDigests(pm, expectedPkg);
+            if (installedDigests.isEmpty()) return false;
+
+            final PackageInfo archiveInfo = archivePackageInfo(pm, apkFile.getAbsolutePath());
+            if (archiveInfo == null || !expectedPkg.equals(archiveInfo.packageName)) {
+                return false;
+            }
+            final Set<String> archiveDigests = extractCertDigests(archiveInfo);
+            return !archiveDigests.isEmpty() && installedDigests.equals(archiveDigests);
+        } catch (Exception e) {
+            Log.w(TAG, "update APK signature check failed", e);
+            return false;
+        } finally {
+            if (tempCopy != null) {
+                //noinspection ResultOfMethodCallIgnored
+                tempCopy.delete();
+            }
+        }
+    }
+
+    private static Set<String> installedCertDigests(PackageManager pm, String packageName)
+            throws PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return extractCertDigests(pm.getPackageInfo(
+                    packageName, PackageManager.GET_SIGNING_CERTIFICATES));
+        }
+        return extractCertDigests(getLegacySignedPackage(pm, packageName));
+    }
+
+    private static PackageInfo archivePackageInfo(PackageManager pm, String apkPath) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES);
+        }
+        return getLegacySignedArchive(pm, apkPath);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo getLegacySignedPackage(PackageManager pm, String packageName)
+            throws PackageManager.NameNotFoundException {
+        return pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo getLegacySignedArchive(PackageManager pm, String apkPath) {
+        return pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES);
+    }
+
+    private static Set<String> extractCertDigests(PackageInfo info) {
+        final Set<String> digests = new HashSet<>();
+        if (info == null) return digests;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            final SigningInfo si = info.signingInfo;
+            final Signature[] signers = si.hasMultipleSigners()
+                    ? si.getApkContentsSigners()
+                    : si.getSigningCertificateHistory();
+            if (signers != null) {
+                for (Signature sig : signers) {
+                    final String hex = sha256Hex(sig);
+                    if (hex != null) digests.add(hex);
+                }
+            }
+            if (!digests.isEmpty()) return digests;
+        }
+        final Signature[] legacy = legacySignatures(info);
+        if (legacy != null) {
+            for (Signature sig : legacy) {
+                final String hex = sha256Hex(sig);
+                if (hex != null) digests.add(hex);
+            }
+        }
+        return digests;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Signature[] legacySignatures(PackageInfo info) {
+        return info.signatures;
+    }
+
+    private static String sha256Hex(Signature sig) {
+        if (sig == null) return null;
+        try {
+            final byte[] digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray());
+            final StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static void showAllowUnknownAppsDialog(final Activity activity, final DownloadEntry entry) {
@@ -532,7 +692,7 @@ final class AppUpdateManager {
                 activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
             } catch (Exception e) {
                 pendingInstallEntry = null;
-                DownloadEngine.get(activity).openDownloadedFile(activity, entry);
+                verifyAndOpenApk(activity, entry);
             }
         });
         content.addView(settingsBtn);
@@ -540,7 +700,7 @@ final class AppUpdateManager {
         final TextView tryBtn = button(activity, "Open APK anyway", false);
         tryBtn.setOnClickListener(v -> {
             dialogRef[0].dismiss();
-            DownloadEngine.get(activity).openDownloadedFile(activity, entry);
+            verifyAndOpenApk(activity, entry);
         });
         content.addView(tryBtn);
 
@@ -557,14 +717,15 @@ final class AppUpdateManager {
         pendingInstallEntry = null;
         if (entry != null && activity != null && !activity.isFinishing() && !activity.isDestroyed()
                 && DownloadEngine.canRequestPackageInstalls(activity)) {
-            DownloadEngine.get(activity).openDownloadedFile(activity, entry);
+            verifyAndOpenApk(activity, entry);
         }
         return true;
     }
 
     static void openReleasePage(Activity activity, String url) {
-        final String target = (url == null || url.trim().isEmpty())
-                ? AppUpdateClient.GITHUB_RELEASES_PAGE_URL : url.trim();
+        final String raw = url == null ? "" : url.trim();
+        final String target = AppUpdateClient.isHttpsUrl(raw)
+                ? raw : AppUpdateClient.GITHUB_RELEASES_PAGE_URL;
         if (activity instanceof MainActivity) {
             ((MainActivity) activity).onOpenInNewTab(target);
             return;

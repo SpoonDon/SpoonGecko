@@ -1813,7 +1813,9 @@ public class MainActivity extends Activity
                 || "android-app".equals(s)
                 || "moz-extension".equals(s)
                 || "extension".equals(s)
-                || "resource".equals(s);
+                || "resource".equals(s)
+                || "intent".equals(s)
+                || "vbscript".equals(s);
     }
 
     @Override public void openExternalUri(String uri) {
@@ -1823,9 +1825,14 @@ public class MainActivity extends Activity
             final String scheme = parsed.getScheme();
             if ("intent".equalsIgnoreCase(scheme)) {
                 final Intent intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
+                final String action = intent.getAction();
+                if (action != null && !Intent.ACTION_VIEW.equals(action)) return;
+                if (action == null) intent.setAction(Intent.ACTION_VIEW);
                 intent.setComponent(null);
                 intent.setSelector(null);
                 intent.setClipData(null);
+                intent.setSourceBounds(null);
+                intent.replaceExtras((Bundle) null);
                 intent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -1833,7 +1840,7 @@ public class MainActivity extends Activity
                 intent.addCategory(Intent.CATEGORY_BROWSABLE);
                 if (getPackageName().equalsIgnoreCase(intent.getPackage())) return;
                 final Uri dataUri = intent.getData();
-                if (dataUri != null && isBlockedExternalScheme(dataUri.getScheme())) return;
+                if (dataUri == null || isBlockedExternalScheme(dataUri.getScheme())) return;
                 startActivity(intent);
                 return;
             }
@@ -2419,8 +2426,7 @@ public class MainActivity extends Activity
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             persistAllTabsNow();
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
-                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        if (isSevereTrimLevel(level)) {
             clearAllThumbnails();
             FaviconStore.get(this).trimMemory();
             hibernateIdleBackgroundTabs();
@@ -2445,10 +2451,22 @@ public class MainActivity extends Activity
             if (isLowRamTier(this) || isSystemMemoryTight(this)) {
                 hibernateIdleBackgroundTabs();
             }
-        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        } else if (isRunningLowTrimLevel(level)) {
             clearInactiveThumbnails();
             hibernateIdleBackgroundTabs();
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isSevereTrimLevel(int level) {
+        return level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isRunningLowTrimLevel(int level) {
+        return level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                && level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN;
     }
 
     @Override public void onLowMemory() {

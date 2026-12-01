@@ -323,9 +323,7 @@ public final class MediaPlaybackService extends Service {
                 final WifiManager wm = (WifiManager) getApplicationContext()
                         .getSystemService(Context.WIFI_SERVICE);
                 if (wm != null) {
-                    wifiLock = wm.createWifiLock(Build.VERSION.SDK_INT >= 29
-                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "SpoonGecko:media");
+                    wifiLock = createWifiLockCompat(wm);
                     wifiLock.setReferenceCounted(false);
                 }
             }
@@ -333,6 +331,18 @@ public final class MediaPlaybackService extends Service {
         } catch (RuntimeException e) {
             Log.w(TAG, "acquiring locks failed", e);
         }
+    }
+
+    private static WifiManager.WifiLock createWifiLockCompat(WifiManager wm) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "SpoonGecko:media");
+        }
+        return createLegacyHighPerfWifiLock(wm);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static WifiManager.WifiLock createLegacyHighPerfWifiLock(WifiManager wm) {
+        return wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "SpoonGecko:media");
     }
 
     private void releaseLocks() {

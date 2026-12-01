@@ -219,7 +219,6 @@ public final class TabSwitcher {
     // Window
     // ------------------------------------------------------------------
 
-    @SuppressWarnings("deprecation")
     private void show() {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (dialog != null && dialog.isShowing()) return;
@@ -233,8 +232,9 @@ public final class TabSwitcher {
             w.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
             w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT);
-            w.setStatusBarColor(Color.BLACK);
-            w.setNavigationBarColor(Color.BLACK);
+            if (Build.VERSION.SDK_INT < 35) {
+                setLegacyBarColors(w);
+            }
             w.setWindowAnimations(R.style.Animation_SpoonGecko_Switcher);
             // [INCOGNITO] This window lists the titles of incognito tabs, and it is a window of its
             // own (the protection of the main window does not cover it): keep it out of screenshots
@@ -294,6 +294,12 @@ public final class TabSwitcher {
     private static int[] systemInsets(WindowInsets insets) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return systemInsetsR(insets);
         return legacyInsets(insets);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setLegacyBarColors(Window w) {
+        w.setStatusBarColor(Color.BLACK);
+        w.setNavigationBarColor(Color.BLACK);
     }
 
     @SuppressWarnings("deprecation")

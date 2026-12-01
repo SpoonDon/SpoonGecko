@@ -222,6 +222,10 @@ final class BookmarksDialog {
                 }
                 updateUiState.run();
             } else {
+                if (!BookmarkRepository.isBookmarkable(item.url, item.title)) {
+                    Toast.makeText(activity, "Blocked unsafe bookmark URL", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 onNavigate.accept(item.url);
                 d.dismiss();
             }

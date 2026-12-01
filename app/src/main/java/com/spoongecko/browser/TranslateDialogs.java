@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.LayoutInflater;
@@ -79,12 +80,48 @@ final class TranslateDialogs {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
-            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+            } else {
+                setLegacyAdjustResize(w);
+            }
         }
-        DialogFit.fitAndFollow(activity, d, widthFraction, heightFraction, null);
-        open.add(d);
-        d.setOnDismissListener(x -> open.remove(d));
+        final Runnable fitVisible = () -> {
+            final Window win = d.getWindow();
+            if (win == null) return;
+            final int targetW = (int) (DialogFit.windowWidth(activity) * widthFraction);
+            if (heightFraction > 0f) {
+                final int desiredH = (int) (DialogFit.windowHeight(activity) * heightFraction);
+                final int visibleH = DialogFit.visibleBounds(activity).height() - dp(24);
+                final int clampedH = Math.min(desiredH, Math.max(dp(180), visibleH));
+                win.setLayout(targetW, clampedH);
+            } else {
+                win.setLayout(targetW, WRAP);
+            }
+        };
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && heightFraction > 0f) {
+            fitVisible.run();
+            DialogFit.followResize(activity, d, fitVisible);
+            final Runnable stopAnchor = DialogFit.watchAnchor(
+                    activity.getWindow().getDecorView(), () -> {
+                        if (d.isShowing()) fitVisible.run();
+                    });
+            open.add(d);
+            d.setOnDismissListener(x -> {
+                stopAnchor.run();
+                open.remove(d);
+            });
+        } else {
+            DialogFit.fitAndFollow(activity, d, widthFraction, heightFraction, null);
+            open.add(d);
+            d.setOnDismissListener(x -> open.remove(d));
+        }
         return d;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setLegacyAdjustResize(Window w) {
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
     private int dp(int v) {

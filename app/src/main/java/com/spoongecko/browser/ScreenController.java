@@ -56,14 +56,34 @@ public final class ScreenController {
         this.originalPaddingBottom = urlPanel.getPaddingBottom();
     }
 
-    @SuppressWarnings("deprecation")
     public static void applyImmersiveWindow(Window w) {
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT < 35) {
+            clearLegacyBarColors(w);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             w.getAttributes().layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Build.VERSION.SDK_INT < 35) {
+            setDecorFitsSystemWindowsCompat(w);
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            applyLegacyImmersiveUiVisibility(w);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setDecorFitsSystemWindowsCompat(Window w) {
+        w.setDecorFitsSystemWindows(false);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void clearLegacyBarColors(Window w) {
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyImmersiveUiVisibility(Window w) {
         w.getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
@@ -194,7 +214,6 @@ public final class ScreenController {
         });
     }
 
-    @SuppressWarnings("deprecation")
     public void setupWindowInsets() {
         final int findBaseH = Math.round(10f * activity.getResources().getDisplayMetrics().density);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -212,11 +231,12 @@ public final class ScreenController {
                 navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
                 imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
             } else {
-                leftInset = insets.getSystemWindowInsetLeft();
-                topInset = insets.getSystemWindowInsetTop();
-                rightInset = insets.getSystemWindowInsetRight();
+                final int[] legacy = legacySystemWindowInsets(insets);
+                leftInset = legacy[0];
+                topInset = legacy[1];
+                rightInset = legacy[2];
                 navBottom = 0;
-                imeBottom = insets.getSystemWindowInsetBottom();
+                imeBottom = legacy[3];
             }
 
             final int horizLeft = fullScreenMode ? 0 : leftInset;
@@ -263,7 +283,6 @@ public final class ScreenController {
         });
     }
 
-    @SuppressWarnings("deprecation")
     public void setFullScreenMode(boolean fullScreen) {
         this.fullScreenMode = fullScreen;
         final Window window = activity.getWindow();
@@ -277,7 +296,36 @@ public final class ScreenController {
                             android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                     ctrl.hide(WindowInsets.Type.systemBars());
                 }
+            } else {
+                applyLegacyFullScreenUiVisibility(window, true);
             }
+        } else {
+            urlPanel.setVisibility(View.VISIBLE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final android.view.WindowInsetsController ctrl = window.getInsetsController();
+                if (ctrl != null) {
+                    ctrl.show(WindowInsets.Type.systemBars());
+                }
+            } else {
+                applyLegacyFullScreenUiVisibility(window, false);
+            }
+        }
+        root.requestApplyInsets();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int[] legacySystemWindowInsets(WindowInsets insets) {
+        return new int[]{
+                insets.getSystemWindowInsetLeft(),
+                insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(),
+                insets.getSystemWindowInsetBottom()
+        };
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyFullScreenUiVisibility(Window window, boolean fullScreen) {
+        if (fullScreen) {
             window.getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -286,19 +334,11 @@ public final class ScreenController {
                             | View.SYSTEM_UI_FLAG_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         } else {
-            urlPanel.setVisibility(View.VISIBLE);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                final android.view.WindowInsetsController ctrl = window.getInsetsController();
-                if (ctrl != null) {
-                    ctrl.show(WindowInsets.Type.systemBars());
-                }
-            }
             window.getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
-        root.requestApplyInsets();
     }
 
     public void hideKeyboard() {

@@ -268,7 +268,7 @@ public final class FindInPageController {
     private void showKeyboard() {
         InputMethodManager imm = (InputMethodManager)
                 activity.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        if (imm != null) imm.showSoftInput(input, 0);
     }
 
     private void hideKeyboard() {
