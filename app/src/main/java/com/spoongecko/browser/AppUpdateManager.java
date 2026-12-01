@@ -569,6 +569,15 @@ final class AppUpdateManager {
             ((MainActivity) activity).onOpenInNewTab(target);
             return;
         }
+        final int sourceId = activity != null && activity.getIntent() != null
+                ? activity.getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
+                : -1;
+        final MainActivity sourceWindow = MainActivity.findWindowById(sourceId);
+        if (sourceWindow != null) {
+            sourceWindow.openFromSettings(target, MainActivity.OPEN_MODE_NEW_TAB);
+            activity.finish();
+            return;
+        }
         final Intent intent = new Intent(activity, MainActivity.class)
                 .setAction(Intent.ACTION_VIEW)
                 .setData(Uri.parse(target))

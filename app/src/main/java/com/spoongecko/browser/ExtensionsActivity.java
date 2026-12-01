@@ -64,6 +64,7 @@ public class ExtensionsActivity extends Activity {
     private static final int REQ_RESTORE = 4102;
     private static final int REQ_INSTALL_FILE = 4103;
 
+    private int sourceWindowId = -1;
     private Adapter adapter;
     private TextView autoButton;
     private final List<Dialog> activeDialogs = new ArrayList<>();   // [M8]
@@ -79,6 +80,9 @@ public class ExtensionsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_extensions);
+        sourceWindowId = getIntent() != null
+                ? getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
+                : -1;
 
         final ExtensionManager em = ExtensionManager.get();
         em.initialize(this);
@@ -395,6 +399,13 @@ public class ExtensionsActivity extends Activity {
     }
 
     private void openBrowserTabAndFinish(String url) {
+        final MainActivity target = MainActivity.findWindowById(sourceWindowId);
+        if (target != null) {
+            target.openExtensionTab(url, true);
+            setResult(SettingsActivity.RESULT_RETURN_TO_BROWSER);
+            finish();
+            return;
+        }
         ExtensionManager.get().openInBrowserTab(url);
         startActivity(new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));

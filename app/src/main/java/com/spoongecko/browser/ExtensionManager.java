@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -149,7 +150,8 @@ public final class ExtensionManager {
     private boolean installingDropHelper = false;
     private Host host;
     private Activity currentActivity;
-    private LinearLayout toolbarContainer;
+    private Activity pendingPopupActivity;
+    private final List<LinearLayout> toolbarContainers = new ArrayList<>();
     private GeckoSession activeSession;
     private int toolbarGeneration = 0;
 
@@ -1264,9 +1266,22 @@ public final class ExtensionManager {
     // ------------------------------------------------------------------
 
     public void attachToolbar(LinearLayout container) {
-        dismissExtensionMenu();   // an open list belongs to the previous toolbar
-        toolbarContainer = container;
+        if (container == null) return;
+        pruneToolbarContainers();
+        if (!toolbarContainers.contains(container)) {
+            toolbarContainers.add(container);
+        }
         rebuildToolbar();
+    }
+
+    private void pruneToolbarContainers() {
+        for (int i = toolbarContainers.size() - 1; i >= 0; i--) {
+            final LinearLayout c = toolbarContainers.get(i);
+            final Activity a = c == null ? null : findActivity(c.getContext());
+            if (c == null || (a != null && !isUiAvailable(a))) {
+                toolbarContainers.remove(i);
+            }
+        }
     }
 
     /**
@@ -1276,36 +1291,41 @@ public final class ExtensionManager {
      * the button is hidden, as the old row of buttons was.
      */
     private void rebuildToolbar() {
-        final LinearLayout container = toolbarContainer;
-        if (container == null) return;
+        if (toolbarContainers.isEmpty()) return;
         runOnMain(() -> {
-            if (toolbarContainer != container) return;
+            pruneToolbarContainers();
+            if (toolbarContainers.isEmpty()) return;
             final int generation = ++toolbarGeneration;
-            try {
-                Context c = container.getContext();
-                container.removeAllViews();
-                if (activeToolbarActions().isEmpty()) {
-                    dismissExtensionMenu();
-                    container.setVisibility(View.GONE);
-                    return;
+            final boolean hasActions = !activeToolbarActions().isEmpty();
+            if (!hasActions) {
+                dismissExtensionMenu();
+            }
+            for (LinearLayout container : new ArrayList<>(toolbarContainers)) {
+                try {
+                    final Context c = container.getContext();
+                    container.removeAllViews();
+                    if (!hasActions) {
+                        container.setVisibility(View.GONE);
+                        continue;
+                    }
+                    final ImageButton button = new ImageButton(c);
+                    button.setBackgroundResource(R.drawable.bg_glass_button);
+                    button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    button.setPadding(dp(c, 8), dp(c, 8), dp(c, 8), dp(c, 8));
+                    button.setContentDescription("Extensions");
+                    button.setImageResource(R.drawable.ic_extension);
+                    button.setOnClickListener(v -> toggleExtensionMenu(v));
+                    container.addView(button, new LinearLayout.LayoutParams(dp(c, 40), dp(c, 40)));
+                    container.setVisibility(View.VISIBLE);
+                } catch (Exception e) {
+                    Log.w(TAG, "rebuildToolbar failed", e);
                 }
-                final ImageButton button = new ImageButton(c);
-                button.setBackgroundResource(R.drawable.bg_glass_button);
-                button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                button.setPadding(dp(c, 8), dp(c, 8), dp(c, 8), dp(c, 8));
-                button.setContentDescription("Extensions");
-                button.setImageResource(R.drawable.ic_extension);
-                button.setOnClickListener(v -> toggleExtensionMenu(v));
-                container.addView(button, new LinearLayout.LayoutParams(dp(c, 40), dp(c, 40)));
-                container.setVisibility(View.VISIBLE);
-                // A list that is open while an extension changes (new icon, extension turned
-                // off ...) follows the change instead of showing stale rows.
-                if (extensionMenu != null && extensionMenu.isShowing() && extensionMenuRows != null) {
-                    fillExtensionMenu(extensionMenuRows, c, generation);
-                    if (extensionMenuRelayout != null) extensionMenuRelayout.run();
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "rebuildToolbar failed", e);
+            }
+            // A list that is open while an extension changes (new icon, extension turned
+            // off ...) follows the change instead of showing stale rows.
+            if (hasActions && extensionMenu != null && extensionMenu.isShowing() && extensionMenuRows != null) {
+                fillExtensionMenu(extensionMenuRows, extensionMenuRows.getContext(), generation);
+                if (extensionMenuRelayout != null) extensionMenuRelayout.run();
             }
         });
     }
@@ -1329,6 +1349,12 @@ public final class ExtensionManager {
             return;
         }
         final Context c = anchor.getContext();
+        final Activity owner = findActivity(c);
+        if (owner instanceof MainActivity) {
+            ((MainActivity) owner).ensureActiveForPopup();
+        } else if (isUiAvailable(owner)) {
+            currentActivity = owner;
+        }
         final int pad = dp(c, 6);
         final FrameLayout card = new FrameLayout(c);
         card.setBackgroundResource(R.drawable.bg_glass_dialog);
@@ -1357,7 +1383,6 @@ public final class ExtensionManager {
         card.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        final Activity owner = c instanceof Activity ? (Activity) c : currentActivity;
         final PopupWindow popup = new PopupWindow(card, dp(c, 260),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -1528,6 +1553,18 @@ public final class ExtensionManager {
 
         if (actionEnabled) {
             row.setOnClickListener(v -> {
+                final Activity owner = findActivity(c);
+                if (owner instanceof MainActivity) {
+                    ((MainActivity) owner).ensureActiveForPopup();
+                } else if (isUiAvailable(owner)) {
+                    currentActivity = owner;
+                }
+                if (isUiAvailable(owner)) {
+                    pendingPopupActivity = owner;
+                    main.post(() -> {
+                        if (pendingPopupActivity == owner) pendingPopupActivity = null;
+                    });
+                }
                 dismissExtensionMenu();
                 try {
                     action.click();   // opens the popup via onTogglePopup if defined
@@ -1546,7 +1583,7 @@ public final class ExtensionManager {
         return "Extension";
     }
 
-    private void dismissExtensionMenu() {
+    public void dismissExtensionMenu() {
         final PopupWindow p = extensionMenu;
         extensionMenu = null;
         extensionMenuRows = null;
@@ -1572,7 +1609,18 @@ public final class ExtensionManager {
      */
     private GeckoResult<GeckoSession> openActionPopup(WebExtension extension,
                                                       WebExtension.Action action) {
-        final Activity activity = currentActivity;
+        Activity candidate = pendingPopupActivity;
+        pendingPopupActivity = null;
+        if (!isUiAvailable(candidate)) {
+            candidate = currentActivity;
+        }
+        if (!isUiAvailable(candidate) && host instanceof Activity) {
+            candidate = (Activity) host;
+        }
+        if (!isUiAvailable(candidate)) {
+            candidate = MainActivity.getTopActiveWindow();
+        }
+        final Activity activity = candidate;
         if (!isUiAvailable(activity) || runtime == null) return null;
         dismissActiveActionPopup();
         GeckoSession popupSession = null;
@@ -1636,8 +1684,14 @@ public final class ExtensionManager {
             final BrowserPrompts prompts = mainAct.getPrompts();
             if (prompts != null) popupSession.setPromptDelegate(prompts);
             popupSession.setSelectionActionDelegate(
-                    new SearchSelectionDelegate(activity,
-                            text -> openInBrowserTab(BrowserSettings.searchUrlForQuery(activity, text))));
+                    new SearchSelectionDelegate(activity, text -> {
+                        final String searchUrl = BrowserSettings.searchUrlForQuery(activity, text);
+                        if (activity instanceof Host) {
+                            ((Host) activity).openExtensionTab(searchUrl, true);
+                        } else {
+                            openInBrowserTab(searchUrl);
+                        }
+                    }));
             popupSession.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
                 @Override
                 public void onAndroidPermissionsRequest(
@@ -1723,7 +1777,7 @@ public final class ExtensionManager {
                     return null;
                 }
                 main.post(() -> {
-                    final Host h = host;
+                    final Host h = (activity instanceof Host) ? (Host) activity : host;
                     if (h != null) h.openExternalUri(uri);
                 });
                 return GeckoResult.deny();
@@ -1733,7 +1787,7 @@ public final class ExtensionManager {
             public GeckoResult<GeckoSession> onNewSession(GeckoSession source, String finalUri) {
                 final GeckoResult<GeckoSession> result = new GeckoResult<>();
                 main.post(() -> {
-                    final Host h = host;
+                    final Host h = (activity instanceof Host) ? (Host) activity : host;
                     GeckoSession tabSession = null;
                     if (h != null) {
                         try { tabSession = h.openExtensionTab(null, true); } catch (Exception e) {
@@ -1817,6 +1871,7 @@ public final class ExtensionManager {
 
     public void clearCurrentActivity(Activity a) {
         if (this.currentActivity == a) this.currentActivity = null;
+        if (this.pendingPopupActivity == a) this.pendingPopupActivity = null;
     }
 
     /** Dismiss any dialog owned by a dying activity (prevents window leaks). */
@@ -1828,10 +1883,25 @@ public final class ExtensionManager {
             }
         }
         if (currentActivity == a) currentActivity = null;
-        if (toolbarContainer != null && toolbarContainer.getContext() == a) {
-            dismissExtensionMenu();   // [EXTMENU] a showing PopupWindow would leak its window
-            toolbarContainer = null;
+        if (pendingPopupActivity == a) pendingPopupActivity = null;
+        if (extensionMenu != null && extensionMenu.getContentView() != null) {
+            final Activity menuOwner = findActivity(extensionMenu.getContentView().getContext());
+            if (menuOwner == a) dismissExtensionMenu();
         }
+        for (int i = toolbarContainers.size() - 1; i >= 0; i--) {
+            final LinearLayout c = toolbarContainers.get(i);
+            if (c == null || findActivity(c.getContext()) == a) {
+                toolbarContainers.remove(i);
+            }
+        }
+    }
+
+    private static Activity findActivity(Context c) {
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return c instanceof Activity ? (Activity) c : null;
     }
 
     /**

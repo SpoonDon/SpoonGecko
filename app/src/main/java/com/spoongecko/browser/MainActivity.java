@@ -115,9 +115,13 @@ public class MainActivity extends Activity
     static final String EXTRA_START_PRIVATE = "com.spoongecko.browser.START_PRIVATE";
     static final String EXTRA_INITIAL_URL = "com.spoongecko.browser.INITIAL_URL";
     static final String EXTRA_OPEN_MODE = "com.spoongecko.browser.OPEN_MODE";
+    static final String EXTRA_SOURCE_WINDOW_ID = "com.spoongecko.browser.SOURCE_WINDOW_ID";
     static final String OPEN_MODE_HISTORY_DEFAULT = "history_default";
     static final String OPEN_MODE_NEW_TAB = "new_tab";
     static final String OPEN_MODE_NEW_INCOGNITO_TAB = "new_incognito_tab";
+
+    private static final java.util.concurrent.atomic.AtomicInteger NEXT_WINDOW_ID =
+            new java.util.concurrent.atomic.AtomicInteger(1);
 
     /**
      * [WINDOW] Every browser window that exists: the MainActivity and any BrowserWindowActivity
@@ -128,10 +132,11 @@ public class MainActivity extends Activity
     /**
      * [WINDOW] The window that the translation banner and the extension buttons are currently set
      * up for. Each of those exists once for the whole app, so they follow the window that was
-     * last in front (see onResume); a window that is destroyed gives them up.
+     * last in front (see onResume / onWindowFocusChanged); a window that is destroyed gives them up.
      */
     private static MainActivity translatorOwner;
     private static MainActivity extensionOwner;
+    private final int windowId = NEXT_WINDOW_ID.getAndIncrement();
 
     private TabManager tabManager;
     private GeckoView geckoView;
@@ -226,6 +231,72 @@ public class MainActivity extends Activity
      */
     protected boolean ownsSavedTabs() {
         return true;
+    }
+
+    static MainActivity findWindowById(int id) {
+        if (id <= 0) return null;
+        for (int i = WINDOWS.size() - 1; i >= 0; i--) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && w.windowId == id && !w.destroying && !w.isFinishing() && !w.isDestroyed()) {
+                return w;
+            }
+        }
+        return null;
+    }
+
+    static MainActivity getTopActiveWindow() {
+        for (int i = WINDOWS.size() - 1; i >= 0; i--) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && !w.isFinishing() && !w.isDestroyed() && w.hasWindowFocus()) {
+                return w;
+            }
+        }
+        for (int i = WINDOWS.size() - 1; i >= 0; i--) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && !w.isFinishing() && !w.isDestroyed() && w.resumed) {
+                return w;
+            }
+        }
+        for (int i = WINDOWS.size() - 1; i >= 0; i--) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && !w.isFinishing() && !w.isDestroyed() && w.started) {
+                return w;
+            }
+        }
+        for (int i = WINDOWS.size() - 1; i >= 0; i--) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && !w.isFinishing() && !w.isDestroyed()) {
+                return w;
+            }
+        }
+        return null;
+    }
+
+    int getWindowId() {
+        return windowId;
+    }
+
+    void openFromSettings(String url, String openMode) {
+        if (destroying || tabManager == null || url == null || url.trim().isEmpty()) return;
+        if (tabSwitcher != null) tabSwitcher.dismiss();
+        if (popups != null) popups.dismissAll();
+        if (historyDialog != null) historyDialog.dismiss();
+        if (bookmarksDialog != null) bookmarksDialog.dismiss();
+        final String trimmed = url.trim();
+        final String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            openExtensionTab(trimmed, true);
+            return;
+        }
+        if (OPEN_MODE_NEW_TAB.equals(openMode)) {
+            openUrlInNewTab(trimmed, false);
+        } else if (OPEN_MODE_NEW_INCOGNITO_TAB.equals(openMode)) {
+            openUrlInNewTab(trimmed, true);
+        } else if (OPEN_MODE_HISTORY_DEFAULT.equals(openMode)) {
+            openUrlFromHistory(trimmed);
+        } else {
+            openUrlFromHistory(trimmed);
+        }
     }
 
     @Override
@@ -582,7 +653,10 @@ public class MainActivity extends Activity
             if (t != null && t.canGoForward) stepHistory(t, true);   // [BACK]
         });
 
-        findViewById(R.id.menu_button).setOnClickListener(v -> popups.showMenu());
+        findViewById(R.id.menu_button).setOnClickListener(v -> {
+            ensureActiveForPopup();
+            popups.showMenu();
+        });
     }
 
     private void setupBackHandler() {
@@ -1172,7 +1246,7 @@ public class MainActivity extends Activity
         }
         final TextView logo = findViewById(R.id.logo_text);
         if (logo != null) {
-            logo.setText(priv ? "Incognito" : "SpoonGecko");
+            logo.setText("SpoonGecko");
             logo.setTextColor(priv ? INCOGNITO_ACCENT : 0xE6FFFFFF);
         }
         if (homeModeBadge != null) {
@@ -1360,7 +1434,8 @@ public class MainActivity extends Activity
         bookmarksDialog.show(currentUrl, currentTitle, this::navigateToUrl);
     }
     @Override public void onShowSettings() {
-        startActivity(new Intent(this, SettingsActivity.class));
+        startActivity(new Intent(this, SettingsActivity.class)
+                .putExtra(EXTRA_SOURCE_WINDOW_ID, windowId));
     }
     @Override public int activeDownloadCount() {
         return DownloadEngine.get(this).getActiveCount();
@@ -1877,7 +1952,8 @@ public class MainActivity extends Activity
     }
 
     @Override public void onShowDownloads() {
-        startActivity(new Intent(this, DownloadsActivity.class));
+        startActivity(new Intent(this, DownloadsActivity.class)
+                .putExtra(EXTRA_SOURCE_WINDOW_ID, windowId));
     }
 
     /** Fallback only: Android's DownloadManager can't use cookies, POST bodies or blob: URLs. */
@@ -1924,7 +2000,10 @@ public class MainActivity extends Activity
 
     // [TRANSLATE] "Translate..." in the menu
     @Override public String translateMenuLabel() { return PageTranslator.get().menuLabel(); }
-    @Override public void onTranslateMenuAction() { PageTranslator.get().onMenuAction(); }
+    @Override public void onTranslateMenuAction() {
+        ensureActiveForPopup();
+        PageTranslator.get().onMenuAction();
+    }
                 
     /**
      * [KILL] A tab's page (content) process died. Either Android reclaimed it while the app sat
@@ -2410,6 +2489,7 @@ public class MainActivity extends Activity
         }
         boolean claimedExtension = false;
         if (extensionOwner != this) {
+            ExtensionManager.get().dismissExtensionMenu();
             ExtensionManager.get().setHost(this);
             ExtensionManager.get().attachToolbar(extensionActions);
             extensionOwner = this;
@@ -2420,6 +2500,21 @@ public class MainActivity extends Activity
             }
         }
         return claimedExtension;
+    }
+
+    /**
+     * [WINDOW] Ensures this window owns ExtensionManager + PageTranslator before showing any
+     * window-scoped menu, extension popup, or dialog, including during split-screen/freeform
+     * multi-resume focus switches where onResume() does not re-run.
+     */
+    void ensureActiveForPopup() {
+        if (destroying || isFinishing() || isDestroyed() || tabManager == null) return;
+        ExtensionManager.get().setCurrentActivity(this);
+        final boolean claimedExtension = claimSharedServices();
+        final Tab t = tabManager.getActiveTab();
+        if (!claimedExtension && t != null && !t.awaitingOpen && t.session.isOpen()) {
+            ExtensionManager.get().setActiveSession(t.session);
+        }
     }
 
     @Override protected void onStart() {
@@ -2480,9 +2575,12 @@ public class MainActivity extends Activity
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && !destroying && fullScreenTab != null && tabManager != null
-                && fullScreenTab == tabManager.getActiveTab() && screen != null) {
-            screen.setFullScreenMode(true);
+        if (hasFocus && !destroying && !isFinishing() && !isDestroyed()) {
+            ensureActiveForPopup();
+            if (fullScreenTab != null && tabManager != null
+                    && fullScreenTab == tabManager.getActiveTab() && screen != null) {
+                screen.setFullScreenMode(true);
+            }
         }
     }
 
@@ -2518,6 +2616,10 @@ public class MainActivity extends Activity
         started = false;
         resumed = false;
         ExtensionManager.get().clearCurrentActivity(this);
+        final MainActivity fallback = getTopActiveWindow();
+        if (fallback != null && (fallback.hasWindowFocus() || fallback.resumed)) {
+            fallback.ensureActiveForPopup();
+        }
         persistAllTabsNow();
         if (tabSwitcher == null || !tabSwitcher.isShowing()) {
             clearInactiveThumbnails();
@@ -2685,6 +2787,12 @@ public class MainActivity extends Activity
             extensionOwner = null;
         }
         ExtensionManager.get().onActivityDestroyed(this);
+        if (!lastWindow) {
+            final MainActivity remaining = getTopActiveWindow();
+            if (remaining != null) {
+                remaining.ensureActiveForPopup();
+            }
+        }
         super.onDestroy();
     }
 

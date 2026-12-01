@@ -47,6 +47,10 @@ import java.util.function.Consumer;
  */
 public class SettingsActivity extends Activity {
 
+    static final int RESULT_RETURN_TO_BROWSER = RESULT_FIRST_USER + 1;
+    private static final int REQ_EXTENSIONS = 4301;
+
+    private int sourceWindowId = -1;
     private TextView valSearchEngine;
     private Switch switchSearchSuggestions;
     private Switch switchDefaultDesktop;
@@ -83,6 +87,9 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
+        sourceWindowId = getIntent() != null
+                ? getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
+                : -1;
 
         ExtensionManager.get().initialize(this);
         PageTranslator.get().ensureContext(this);
@@ -146,12 +153,14 @@ public class SettingsActivity extends Activity {
                 translateDialogs.showRules(this::refreshValues));
 
         findViewById(R.id.row_extensions).setOnClickListener(v ->
-                startActivity(new Intent(this, ExtensionsActivity.class)));
+                startActivityForResult(new Intent(this, ExtensionsActivity.class)
+                        .putExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, sourceWindowId), REQ_EXTENSIONS));
         wireSwitchRow(R.id.row_ext_autoupdate, switchExtAutoUpdate, enabled ->
                 ExtensionManager.get().setAutoUpdateEnabled(enabled));
 
         findViewById(R.id.row_downloads).setOnClickListener(v ->
-                startActivity(new Intent(this, DownloadsActivity.class)));
+                startActivity(new Intent(this, DownloadsActivity.class)
+                        .putExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, sourceWindowId)));
         wireSwitchRow(R.id.row_auto_download_links, switchAutoDownloadLinks, enabled ->
                 BrowserSettings.setAutoDownloadLinks(this, enabled));
         findViewById(R.id.row_downloads_folder).setOnClickListener(v ->
@@ -219,6 +228,10 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXTENSIONS && resultCode == RESULT_RETURN_TO_BROWSER) {
+            finish();
+            return;
+        }
         if (AppUpdateManager.handleActivityResult(this, requestCode)) {
             return;
         }
@@ -1355,6 +1368,12 @@ public class SettingsActivity extends Activity {
     private void openHistoryUrl(String url, String openMode) {
         if (url == null || url.trim().isEmpty()) return;
         final String trimmed = url.trim();
+        final MainActivity target = MainActivity.findWindowById(sourceWindowId);
+        if (target != null) {
+            target.openFromSettings(trimmed, openMode);
+            finish();
+            return;
+        }
         final String lower = trimmed.toLowerCase(Locale.ROOT);
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
             final Intent intent = new Intent(this, MainActivity.class)

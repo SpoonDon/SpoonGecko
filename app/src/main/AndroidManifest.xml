@@ -150,7 +150,6 @@
             android:name=".ExtensionsActivity"
             android:exported="false"
             android:label="Extensions"
-            android:parentActivityName=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <!-- In-app Downloads Manager -->
@@ -158,7 +157,6 @@
             android:name=".DownloadsActivity"
             android:exported="false"
             android:label="Downloads"
-            android:parentActivityName=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <!-- Consolidated Browser Settings -->
@@ -166,7 +164,6 @@
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="Settings"
-            android:parentActivityName=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <!-- [UPLOAD] Serves temporary capture output URIs for web <input type=file capture>. -->
