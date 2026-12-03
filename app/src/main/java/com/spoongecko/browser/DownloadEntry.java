@@ -52,6 +52,7 @@ final class DownloadEntry {
     String localPath;
     String eTag;
     boolean resumable;
+    boolean isPrivate;
     final long createdAt;
     long updatedAt;
 
@@ -81,6 +82,7 @@ final class DownloadEntry {
         c.contentUri = contentUri;
         c.localPath = localPath;
         c.eTag = eTag;
+        c.isPrivate = isPrivate;
         c.updatedAt = updatedAt;
         return c;
     }

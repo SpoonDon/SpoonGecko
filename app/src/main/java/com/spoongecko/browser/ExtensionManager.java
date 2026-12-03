@@ -502,14 +502,45 @@ public final class ExtensionManager {
         return host != null && !host.trim().isEmpty();
     }
 
+    public static boolean isHttpsUrl(String url) {
+        if (url == null) return false;
+        final String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            final char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return false;
+        }
+        final Uri parsed = Uri.parse(trimmed);
+        final String scheme = parsed.getScheme();
+        if (!"https".equalsIgnoreCase(scheme)) return false;
+        if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) return false;
+        final String host = parsed.getHost();
+        return host != null && !host.trim().isEmpty();
+    }
+
+    public static boolean isAllowedExtensionTabUrl(String url, boolean allowAboutBlank) {
+        if (url == null) return false;
+        final String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        if (allowAboutBlank && "about:blank".equalsIgnoreCase(trimmed)) {
+            return true;
+        }
+        final String scheme = uriScheme(trimmed);
+        if (scheme == null) return false;
+        return "https".equals(scheme)
+                || "http".equals(scheme)
+                || "moz-extension".equals(scheme)
+                || "extension".equals(scheme);
+    }
+
     public void installFromUrl(String url, GeckoResult.Consumer<WebExtension> onDone) {
         if (controller == null || url == null || url.trim().isEmpty()) {
             if (onDone != null) onDone.accept(null);
             return;
         }
         final String target = url.trim();
-        if (!isHttpUrl(target)) {
-            toast("Install failed: invalid URL");
+        if (!isHttpsUrl(target)) {
+            toast("Only https:// extension URLs are supported");
             if (onDone != null) onDone.accept(null);
             return;
         }
@@ -833,9 +864,9 @@ public final class ExtensionManager {
             }
             return;
         }
-        if (!isHttpUrl(url)) {
+        if (!isHttpsUrl(url)) {
             restoreNext(entries, index + 1, restored, failed + 1,
-                    failures + name + ": no download URL\n", callback);
+                    failures + name + ": invalid or insecure download URL\n", callback);
             return;
         }
         controller.install(url, WebExtensionController.INSTALLATION_METHOD_MANAGER)
@@ -989,10 +1020,13 @@ public final class ExtensionManager {
         @Override
         public GeckoResult<GeckoSession> onNewTab(WebExtension extension,
                                                   WebExtension.CreateTabDetails details) {
+            final String url = details != null && details.url != null ? details.url.trim() : null;
+            if (url != null && !url.isEmpty() && !isAllowedExtensionTabUrl(url, true)) {
+                return null;
+            }
             GeckoSession session = null;
             Host h = host;
             if (h != null) {
-                final String url = details != null ? details.url : null;
                 final boolean active = details == null || details.active == null || details.active;
                 try { session = h.openExtensionTab(url, active); } catch (Exception e) {
                     Log.w(TAG, "openExtensionTab failed", e);
@@ -1007,7 +1041,7 @@ public final class ExtensionManager {
         @Override
         public void onOpenOptionsPage(WebExtension extension) {
             String url = extension.metaData != null ? extension.metaData.optionsPageUrl : null;
-            if (url != null) openInBrowserTab(url);
+            if (isAllowedExtensionTabUrl(url, false)) openInBrowserTab(url);
         }
     };
 
@@ -1023,9 +1057,14 @@ public final class ExtensionManager {
                     result.complete(AllowOrDeny.DENY);
                     return;
                 }
+                if (details.url != null && !details.url.trim().isEmpty()
+                        && !isAllowedExtensionTabUrl(details.url, true)) {
+                    result.complete(AllowOrDeny.DENY);
+                    return;
+                }
                 try {
-                    if (details.url != null && !details.url.isEmpty()) {
-                        session.loadUri(details.url);
+                    if (details.url != null && !details.url.trim().isEmpty()) {
+                        session.loadUri(details.url.trim());
                     }
                     if (Boolean.TRUE.equals(details.active)) {
                         final Host h = host;
@@ -1948,13 +1987,14 @@ public final class ExtensionManager {
 
     /** Opens a URL in a browser tab (or externally for http/https when no browser is alive). */
     public void openInBrowserTab(String url) {
-        if (url == null || url.isEmpty()) return;
+        if (!isAllowedExtensionTabUrl(url, true)) return;
+        final String trimmed = url.trim();
         Host h = host;
         if (h != null) {
-            h.openExtensionTab(url, true);
-        } else if (appContext != null && isHttpUrl(url)) {
+            h.openExtensionTab(trimmed, true);
+        } else if (appContext != null && isHttpUrl(trimmed)) {
             try {
-                appContext.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                appContext.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
                         .addCategory(Intent.CATEGORY_BROWSABLE)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Exception e) {

@@ -34,17 +34,31 @@ final class DownloadRequest {
     final long length;                // bytes, or -1 if unknown
     final InputStream stream;         // null in address mode
     final Runnable onStreamDone;      // may be null; runs on the UI thread when the stream is no longer needed
+    final boolean isPrivate;
 
     DownloadRequest(String url, String referrer, String mimeHint, String dispositionHint,
                     long length, InputStream stream, Runnable onStreamDone) {
+        this(url, referrer, mimeHint, dispositionHint, length, stream, onStreamDone, false);
+    }
+
+    DownloadRequest(String url, String referrer, String mimeHint, String dispositionHint,
+                    long length, InputStream stream, Runnable onStreamDone, boolean isPrivate) {
         this(url, referrer, mimeHint, dispositionHint, null, null, null, null, false,
-                length, stream, onStreamDone);
+                length, stream, onStreamDone, isPrivate);
     }
 
     DownloadRequest(String url, String referrer, String mimeHint, String dispositionHint,
                     String suggestedFileName, String method, Map<String, String> headers,
                     ByteBuffer body, boolean allowHttpErrors, long length,
                     InputStream stream, Runnable onStreamDone) {
+        this(url, referrer, mimeHint, dispositionHint, suggestedFileName, method, headers,
+                body, allowHttpErrors, length, stream, onStreamDone, false);
+    }
+
+    DownloadRequest(String url, String referrer, String mimeHint, String dispositionHint,
+                    String suggestedFileName, String method, Map<String, String> headers,
+                    ByteBuffer body, boolean allowHttpErrors, long length,
+                    InputStream stream, Runnable onStreamDone, boolean isPrivate) {
         this.url = url == null ? "" : url;
         this.referrer = referrer;
         this.mimeHint = mimeHint;
@@ -60,10 +74,15 @@ final class DownloadRequest {
         this.length = length;
         this.stream = stream;
         this.onStreamDone = onStreamDone;
+        this.isPrivate = isPrivate;
     }
 
     static DownloadRequest forUrl(String url, String referrer) {
-        return new DownloadRequest(url, referrer, null, null, -1, null, null);
+        return forUrl(url, referrer, false);
+    }
+
+    static DownloadRequest forUrl(String url, String referrer, boolean isPrivate) {
+        return new DownloadRequest(url, referrer, null, null, -1, null, null, isPrivate);
     }
 
     static DownloadRequest forWebExtension(WebExtension.DownloadRequest extRequest) {
@@ -76,7 +95,7 @@ final class DownloadRequest {
         final String filename = extRequest != null ? extRequest.filename : null;
         final boolean allowHttpErrors = extRequest != null && extRequest.allowHttpErrors;
         return new DownloadRequest(uri, referrer, null, null, filename, method, headers,
-                body, allowHttpErrors, -1L, null, null);
+                body, allowHttpErrors, -1L, null, null, false);
     }
 
     boolean isRetryable() {

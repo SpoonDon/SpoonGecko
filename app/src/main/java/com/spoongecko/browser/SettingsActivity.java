@@ -1385,7 +1385,7 @@ public class SettingsActivity extends Activity {
             }
             startActivity(intent);
             finish();
-        } else {
+        } else if (ExtensionManager.isAllowedExtensionTabUrl(trimmed, true)) {
             ExtensionManager.get().openInBrowserTab(trimmed);
             final Intent intent = new Intent(this, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);

@@ -7,6 +7,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -66,6 +67,8 @@ final class AppUpdateManager {
     private static final String UNIQUE_WORK_NAME = "spoongecko-app-updates";
     private static final int NOTIF_ID = 0x7101;
     private static final String PERM_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
+    private static final long MAX_UPDATE_APK_BYTES = 512L * 1024 * 1024;
+    private static final String STAGED_UPDATE_PREFIX = "update_verified_";
 
     static final String ACTION_SHOW_UPDATE = "com.spoongecko.browser.action.SHOW_APP_UPDATE";
     static final int REQ_UNKNOWN_APP_SOURCES = 0x7102;
@@ -511,13 +514,13 @@ final class AppUpdateManager {
         final DownloadEngine engine = DownloadEngine.get(activity);
         if (!engine.isBackedFilePresent(entry)) return;
 
-        verifyApkAsync(activity, entry, () -> {
+        verifyApkAsync(activity, entry, stagedApk -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !DownloadEngine.canRequestPackageInstalls(activity)) {
                 showAllowUnknownAppsDialog(activity, entry);
                 return;
             }
-            DownloadEngine.get(activity).openDownloadedFile(activity, entry);
+            openVerifiedStagedApk(activity, stagedApk);
         });
     }
 
@@ -525,73 +528,119 @@ final class AppUpdateManager {
         if (activity == null || activity.isFinishing() || activity.isDestroyed() || entry == null) {
             return;
         }
-        verifyApkAsync(activity, entry, () ->
-                DownloadEngine.get(activity).openDownloadedFile(activity, entry));
+        verifyApkAsync(activity, entry, stagedApk -> openVerifiedStagedApk(activity, stagedApk));
+    }
+
+    private static void openVerifiedStagedApk(Activity activity, File stagedApk) {
+        try {
+            final Uri uri = UploadFileProvider.uriForStagedFile(activity, stagedApk);
+            final Intent install = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            install.setClipData(ClipData.newRawUri("", uri));
+            activity.startActivity(install);
+        } catch (Exception e) {
+            Log.w(TAG, "could not open verified update APK", e);
+            Toast.makeText(activity, "Could not launch update installer", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private interface VerifiedApkCallback {
+        void onVerified(File stagedApk);
     }
 
     private static void verifyApkAsync(final Activity activity, final DownloadEntry entry,
-                                       final Runnable onVerified) {
+                                       final VerifiedApkCallback onVerified) {
         final WeakReference<Activity> actRef = new WeakReference<>(activity);
         final Context appCtx = activity.getApplicationContext();
         EXECUTOR.execute(() -> {
-            final boolean ok = verifyApkMatchesAppSignature(appCtx, entry);
+            final File stagedApk = stageAndVerifyApkMatchesAppSignature(appCtx, entry);
             MAIN.post(() -> {
                 final Activity act = actRef.get();
                 if (act == null || act.isFinishing() || act.isDestroyed()) return;
-                if (!ok) {
+                if (stagedApk == null) {
                     Toast.makeText(act,
                             "Update verification failed: untrusted or mismatched APK",
                             Toast.LENGTH_LONG).show();
                     return;
                 }
-                onVerified.run();
+                onVerified.onVerified(stagedApk);
             });
         });
     }
 
-    private static boolean verifyApkMatchesAppSignature(Context appCtx, DownloadEntry entry) {
-        File tempCopy = null;
+    private static File stageAndVerifyApkMatchesAppSignature(Context appCtx, DownloadEntry entry) {
+        File stagedCopy = null;
+        boolean verified = false;
         try {
-            final File apkFile;
+            final File stagedDir = UploadFileProvider.stagedRoot(appCtx);
+            if (!stagedDir.isDirectory() && !stagedDir.mkdirs()) return null;
+            cleanupOldStagedUpdates(stagedDir);
+
+            stagedCopy = File.createTempFile(STAGED_UPDATE_PREFIX, ".apk", stagedDir);
             if (entry.localPath != null && !entry.localPath.isEmpty()) {
-                final File local = new File(entry.localPath);
-                if (!local.isFile() || !local.canRead()) return false;
-                apkFile = local;
+                final File local = new File(entry.localPath).getCanonicalFile();
+                if (!local.isFile() || !local.canRead()) return null;
+                try (InputStream in = new java.io.FileInputStream(local);
+                     FileOutputStream out = new FileOutputStream(stagedCopy)) {
+                    copyBoundedApk(in, out);
+                }
             } else if (entry.contentUri != null && !entry.contentUri.isEmpty()) {
                 final Uri uri = Uri.parse(entry.contentUri);
-                tempCopy = File.createTempFile("update_verify_", ".apk", appCtx.getCacheDir());
                 try (InputStream in = appCtx.getContentResolver().openInputStream(uri);
-                     FileOutputStream out = new FileOutputStream(tempCopy)) {
-                    if (in == null) return false;
-                    final byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = in.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                    }
+                     FileOutputStream out = new FileOutputStream(stagedCopy)) {
+                    if (in == null) return null;
+                    copyBoundedApk(in, out);
                 }
-                apkFile = tempCopy;
             } else {
-                return false;
+                return null;
             }
 
             final PackageManager pm = appCtx.getPackageManager();
             final String expectedPkg = appCtx.getPackageName();
             final Set<String> installedDigests = installedCertDigests(pm, expectedPkg);
-            if (installedDigests.isEmpty()) return false;
+            if (installedDigests.isEmpty()) return null;
 
-            final PackageInfo archiveInfo = archivePackageInfo(pm, apkFile.getAbsolutePath());
+            final PackageInfo archiveInfo = archivePackageInfo(pm, stagedCopy.getAbsolutePath());
             if (archiveInfo == null || !expectedPkg.equals(archiveInfo.packageName)) {
-                return false;
+                return null;
             }
             final Set<String> archiveDigests = extractCertDigests(archiveInfo);
-            return !archiveDigests.isEmpty() && installedDigests.equals(archiveDigests);
+            verified = !archiveDigests.isEmpty() && installedDigests.equals(archiveDigests);
+            return verified ? stagedCopy : null;
         } catch (Exception e) {
             Log.w(TAG, "update APK signature check failed", e);
-            return false;
+            return null;
         } finally {
-            if (tempCopy != null) {
+            if (!verified && stagedCopy != null) {
                 //noinspection ResultOfMethodCallIgnored
-                tempCopy.delete();
+                stagedCopy.delete();
+            }
+        }
+    }
+
+    private static void copyBoundedApk(InputStream in, FileOutputStream out) throws java.io.IOException {
+        final byte[] buf = new byte[16384];
+        long total = 0L;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > MAX_UPDATE_APK_BYTES) {
+                throw new java.io.IOException("Update APK exceeds maximum allowed size");
+            }
+            out.write(buf, 0, n);
+        }
+        out.flush();
+    }
+
+    private static void cleanupOldStagedUpdates(File stagedDir) {
+        final File[] files = stagedDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f != null && f.isFile() && f.getName().startsWith(STAGED_UPDATE_PREFIX)
+                    && f.getName().endsWith(".apk")) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
             }
         }
     }
@@ -724,7 +773,7 @@ final class AppUpdateManager {
 
     static void openReleasePage(Activity activity, String url) {
         final String raw = url == null ? "" : url.trim();
-        final String target = AppUpdateClient.isHttpsUrl(raw)
+        final String target = AppUpdateClient.isTrustedGitHubUrl(raw)
                 ? raw : AppUpdateClient.GITHUB_RELEASES_PAGE_URL;
         if (activity instanceof MainActivity) {
             ((MainActivity) activity).onOpenInNewTab(target);

@@ -285,7 +285,9 @@ public class MainActivity extends Activity
         final String trimmed = url.trim();
         final String lower = trimmed.toLowerCase(Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-            openExtensionTab(trimmed, true);
+            if (ExtensionManager.isAllowedExtensionTabUrl(trimmed, true)) {
+                openExtensionTab(trimmed, true);
+            }
             return;
         }
         if (OPEN_MODE_NEW_TAB.equals(openMode)) {
@@ -1160,6 +1162,16 @@ public class MainActivity extends Activity
         MediaPlaybackController.get().prune();   // [MEDIA] drop media of tabs that were closed
         updateTabCount();
         if (tabSwitcher != null) tabSwitcher.refresh();   // [TABS]
+        boolean hasPrivateTab = false;
+        for (Tab candidate : tabManager.getTabs()) {
+            if (candidate.isPrivate) {
+                hasPrivateTab = true;
+                break;
+            }
+        }
+        if (!hasPrivateTab) {
+            DownloadEngine.get(this).clearPrivateFinishedEntries();
+        }
         if (tabManager.count() == 0 && !leavingWithNoTabs) newTab();
     }
 
@@ -1477,14 +1489,38 @@ public class MainActivity extends Activity
         return tabManager == null ? null : tabManager.getActiveTab();
     }
     @Override public void onOpenInNewTab(String url) {
+        if (url == null || url.trim().isEmpty()) return;
         final Tab opener = tabManager.getActiveTab();
+        final String trimmed = url.trim();
+        final String scheme;
+        try {
+            final String s = Uri.parse(trimmed).getScheme();
+            scheme = s == null ? null : s.toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return;
+        }
+        if (scheme == null || "javascript".equals(scheme) || "vbscript".equals(scheme)
+                || "content".equals(scheme) || "android-app".equals(scheme)
+                || "intent".equals(scheme)) {
+            return;
+        }
+        if ("file".equals(scheme)) {
+            final String openerScheme;
+            try {
+                final String os = opener != null && opener.url != null ? Uri.parse(opener.url).getScheme() : null;
+                openerScheme = os == null ? null : os.toLowerCase(Locale.ROOT);
+            } catch (Exception e) {
+                return;
+            }
+            if (!"file".equals(openerScheme)) return;
+        }
         // [INCOGNITO] A link opened from an incognito tab opens in an incognito tab (this is also
         // what the selection menu's "Search" does), so nothing leaks into a normal tab.
         Tab t = addNewTab(null, opener != null && opener.isPrivate);
         if (opener != null && opener.desktopMode) setDesktopMode(t, true);   // [DESKTOP] keep the site type
-        // [BACK] Back on this tab's first page returns to the tab the link was opened from.
+        // [BACK] Back on this tab's first page returns to the opener.
         if (opener != null) { t.opener = opener; t.backReturnsToOpener = true; }
-        t.session.loadUri(url);
+        t.session.loadUri(trimmed);
     }
 
     // ------------------------------------------------------------------
@@ -1529,10 +1565,12 @@ public class MainActivity extends Activity
         // grace period when a URL was provided, we open it and load the URL ourselves.
         // [INCOGNITO] Extension pages are always normal tabs: an extension is not active in
         // incognito tabs unless it was allowed there, and its own pages are not private.
+        final String safeUrl = (url != null && !url.trim().isEmpty()
+                && ExtensionManager.isAllowedExtensionTabUrl(url, true)) ? url.trim() : null;
         final boolean shouldActivate = active || tabManager.count() == 0;
         final Tab t = createUnopenedTab(false, shouldActivate);
-        t.pendingUrl = url;
-        showWhenOpened(t, url != null && !url.isEmpty(), shouldActivate);
+        t.pendingUrl = safeUrl;
+        showWhenOpened(t, safeUrl != null && !safeUrl.isEmpty(), shouldActivate);
         return t.session;
     }
 
@@ -1961,7 +1999,7 @@ public class MainActivity extends Activity
                 };
             }
             DownloadEngine.get(this).enqueue(sRuntime,
-                    DownloadEngine.requestFromResponse(response, whenStreamDone));
+                    DownloadEngine.requestFromResponse(response, whenStreamDone, tab.isPrivate));
             return true;
         } catch (RuntimeException e) {
             Log.w(TAG, "download engine could not start, using the fallback", e);
@@ -1972,9 +2010,12 @@ public class MainActivity extends Activity
     /** The user followed a link to a file, or chose Download in the long-press menu. */
     @Override
     public void onDownloadLink(String url, String referrer) {
+        final Tab active = tabManager != null ? tabManager.getActiveTab() : null;
+        final boolean isPrivate = active != null && active.isPrivate;
         try {
             askForNotificationPermissionOnce();
-            DownloadEngine.get(this).enqueue(sRuntime, DownloadRequest.forUrl(url, referrer));
+            DownloadEngine.get(this).enqueue(sRuntime,
+                    DownloadRequest.forUrl(url, referrer, isPrivate));
         } catch (RuntimeException e) {
             Log.w(TAG, "download engine could not start, using the fallback", e);
             downloadFile(url, null, null);

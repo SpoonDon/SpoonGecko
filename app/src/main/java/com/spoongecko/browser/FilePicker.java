@@ -1985,44 +1985,39 @@ final class FilePicker {
     }
 
     static boolean isRestrictedLocalFile(Context context, File file) {
-        if (file == null) return true;
+        if (context == null || file == null) return true;
         try {
             final File canon = file.getCanonicalFile();
             final String path = canon.getPath();
             if (isUnderPath(path, "/proc") || isUnderPath(path, "/sys") || isUnderPath(path, "/dev")) {
                 return true;
             }
-            if (context != null) {
-                final File downloads = UploadFileProvider.downloadsRoot(context).getCanonicalFile();
-                if (isUnderPath(path, downloads.getPath())) {
-                    return false;
-                }
-                if (isUnderContextDir(path, context.getFilesDir())
-                        || isUnderContextDir(path, context.getCacheDir())
-                        || isUnderContextDir(path, context.getCodeCacheDir())
-                        || isUnderContextDir(path, context.getNoBackupFilesDir())) {
-                    return true;
-                }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                    if (isUnderContextDir(path, context.getDataDir())) return true;
-                } else {
-                    final File filesDir = context.getFilesDir();
-                    if (filesDir != null && isUnderContextDir(path, filesDir.getParentFile())) {
-                        return true;
-                    }
-                }
-                final String pkg = context.getPackageName();
-                if (pkg != null && !pkg.isEmpty() && path.contains("/" + pkg + "/")
-                        && (path.startsWith("/data/data/")
-                        || path.startsWith("/data/user/")
-                        || path.startsWith("/data/user_de/"))) {
-                    return true;
-                }
+            final File downloads = UploadFileProvider.downloadsRoot(context).getCanonicalFile();
+            if (isUnderPath(path, downloads.getPath())) {
                 return false;
             }
-            return path.startsWith("/data/data/")
+            if (isUnderContextDir(path, context.getFilesDir())
+                    || isUnderContextDir(path, context.getCacheDir())
+                    || isUnderContextDir(path, context.getCodeCacheDir())
+                    || isUnderContextDir(path, context.getNoBackupFilesDir())) {
+                return true;
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                if (isUnderContextDir(path, context.getDataDir())) return true;
+            } else {
+                final File filesDir = context.getFilesDir();
+                if (filesDir != null && isUnderContextDir(path, filesDir.getParentFile())) {
+                    return true;
+                }
+            }
+            final String pkg = context.getPackageName();
+            if (pkg != null && !pkg.isEmpty() && path.contains("/" + pkg + "/")
+                    && (path.startsWith("/data/data/")
                     || path.startsWith("/data/user/")
-                    || path.startsWith("/data/user_de/");
+                    || path.startsWith("/data/user_de/"))) {
+                return true;
+            }
+            return false;
         } catch (IOException | SecurityException e) {
             return true;
         }
@@ -2053,12 +2048,13 @@ final class FilePicker {
                 }
                 return null;
             }
+            final File canonical = existing.getCanonicalFile();
             final File root = uploadRoot(context).getCanonicalFile();
-            if (existing.isFile() && existing.canRead()) {
+            if (canonical.isFile() && canonical.canRead()) {
                 dir = new File(root, UUID.randomUUID().toString());
                 if (!dir.mkdirs() && !dir.isDirectory()) return null;
-                final File out = new File(dir, UploadFiles.safeFileName(existing.getName()));
-                try (InputStream in = new FileInputStream(existing);
+                final File out = new File(dir, UploadFiles.safeFileName(canonical.getName()));
+                try (InputStream in = new FileInputStream(canonical);
                      OutputStream os = new FileOutputStream(out)) {
                     copyStream(in, os);
                 }
@@ -2569,10 +2565,19 @@ final class FilePicker {
         return new File(parent, name + " (" + System.currentTimeMillis() + ")");
     }
 
+    private static final long MAX_STAGED_FILE_BYTES = 512L * 1024 * 1024;
+
     private static void copyStream(InputStream in, OutputStream os) throws IOException {
         final byte[] buf = new byte[64 * 1024];
+        long total = 0L;
         int n;
-        while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > MAX_STAGED_FILE_BYTES) {
+                throw new IOException("Selected file exceeds maximum staged size");
+            }
+            os.write(buf, 0, n);
+        }
         os.flush();
     }
 
@@ -2621,16 +2626,8 @@ final class FilePicker {
     // Shared stream helper (also used by ExtensionsActivity for .xpi / JSON)
     // ------------------------------------------------------------------
 
-    static ResolvedStream openBestStream(ContentResolver cr, Uri source) {
-        return openBestStream(null, cr, source, null);
-    }
-
     static ResolvedStream openBestStream(Context context, ContentResolver cr, Uri source) {
         return openBestStream(context, cr, source, null);
-    }
-
-    static ResolvedStream openBestStream(ContentResolver cr, Uri source, String[] errOut) {
-        return openBestStream(null, cr, source, errOut);
     }
 
     static ResolvedStream openBestStream(Context context, ContentResolver cr, Uri source, String[] errOut) {
@@ -2640,11 +2637,6 @@ final class FilePicker {
             errOut[0] = err.summary;
         }
         return resolved;
-    }
-
-    static ResolvedStream openBestStreamInternal(ContentResolver cr, Uri source,
-                                                 StreamError errOut) {
-        return openBestStreamInternal(null, cr, source, errOut);
     }
 
     static ResolvedStream openBestStreamInternal(Context context, ContentResolver cr, Uri source,

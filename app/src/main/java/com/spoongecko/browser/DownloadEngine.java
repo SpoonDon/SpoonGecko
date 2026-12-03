@@ -230,13 +230,17 @@ final class DownloadEngine {
     // ------------------------------------------------------------------
 
     static DownloadRequest requestFromResponse(WebResponse r, Runnable onStreamDone) {
+        return requestFromResponse(r, onStreamDone, false);
+    }
+
+    static DownloadRequest requestFromResponse(WebResponse r, Runnable onStreamDone, boolean isPrivate) {
         final String encoding = header(r.headers, "content-encoding");
         long length = -1;
         if (encoding == null || encoding.trim().isEmpty() || encoding.trim().equalsIgnoreCase("identity")) {
             length = parseLong(header(r.headers, "content-length"));
         }
         return new DownloadRequest(r.uri, null, header(r.headers, "content-type"),
-                header(r.headers, "content-disposition"), length, r.body, onStreamDone);
+                header(r.headers, "content-disposition"), length, r.body, onStreamDone, isPrivate);
     }
 
     long enqueue(GeckoRuntime runtime, DownloadRequest request) {
@@ -259,6 +263,7 @@ final class DownloadEngine {
         final DownloadEntry entry = new DownloadEntry(
                 id, request.url, request.referrer, mime, request.dispositionHint,
                 name, request.length, resumable, now);
+        entry.isPrivate = request.isPrivate;
         entries.put(id, entry);
         if (observer != null) observers.put(id, observer);
 
@@ -309,7 +314,7 @@ final class DownloadEngine {
         entry.speedBytesPerSec = 0;
         entry.updatedAt = System.currentTimeMillis();
 
-        final DownloadRequest req = DownloadRequest.forUrl(entry.url, entry.referrer);
+        final DownloadRequest req = DownloadRequest.forUrl(entry.url, entry.referrer, entry.isPrivate);
         final ActiveJob job = new ActiveJob(entry, req, runtime != null ? runtime : cachedRuntime);
         scheduleOrStart(job, false);
     }
@@ -374,6 +379,23 @@ final class DownloadEngine {
 
     void clearFinished() {
         clearFinishedSince(0L);
+    }
+
+    void clearPrivateFinishedEntries() {
+        boolean changed = false;
+        for (Long id : new ArrayList<>(entries.keySet())) {
+            final DownloadEntry e = entries.get(id);
+            if (e != null && e.isPrivate && !e.status.isInProgressOrPaused()) {
+                store.deletePartFile(id);
+                entries.remove(id);
+                observers.remove(id);
+                if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
+                changed = true;
+            }
+        }
+        if (changed) {
+            notifyListeners();
+        }
     }
 
     void clearFinishedSince(long sinceMs) {

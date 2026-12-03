@@ -80,10 +80,10 @@ final class AppUpdateClient {
                 final String versionName = o.optString("versionName", "").trim();
                 if (tagName.isEmpty() || versionName.isEmpty()) return null;
                 final String rawHtmlUrl = o.optString("htmlUrl", "").trim();
-                final String htmlUrl = isHttpsUrl(rawHtmlUrl)
+                final String htmlUrl = isTrustedGitHubUrl(rawHtmlUrl)
                         ? rawHtmlUrl : GITHUB_RELEASES_PAGE_URL;
                 final String rawApkUrl = o.optString("apkDownloadUrl", "").trim();
-                final String apkUrl = isHttpsUrl(rawApkUrl) ? rawApkUrl : null;
+                final String apkUrl = isTrustedGitHubUrl(rawApkUrl) ? rawApkUrl : null;
                 final String apkName = o.optString("apkFileName", "").trim();
                 return new ReleaseInfo(
                         tagName,
@@ -151,8 +151,8 @@ final class AppUpdateClient {
             int redirects = 0;
             int code;
             while (true) {
-                if (!isHttpsUrl(currentUrl.toString())) {
-                    return FetchResult.error("Insecure release update URL rejected");
+                if (!isTrustedGitHubUrl(currentUrl.toString())) {
+                    return FetchResult.error("Untrusted release update URL rejected");
                 }
                 conn = (HttpURLConnection) currentUrl.openConnection();
                 conn.setRequestMethod("GET");
@@ -179,8 +179,8 @@ final class AppUpdateClient {
                         return FetchResult.error("Invalid release redirect");
                     }
                     final URL nextUrl = new URL(currentUrl, location.trim());
-                    if (!isHttpsUrl(nextUrl.toString())) {
-                        return FetchResult.error("Insecure release redirect rejected");
+                    if (!isTrustedGitHubUrl(nextUrl.toString())) {
+                        return FetchResult.error("Untrusted release redirect rejected");
                     }
                     currentUrl = nextUrl;
                     redirects++;
@@ -241,7 +241,7 @@ final class AppUpdateClient {
 
             final String body = root.optString("body", "").trim();
             String htmlUrl = root.optString("html_url", "").trim();
-            if (!isHttpsUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
+            if (!isTrustedGitHubUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
             final String publishedAt = root.optString("published_at", "").trim();
 
             String bestApkUrl = null;
@@ -256,7 +256,7 @@ final class AppUpdateClient {
                     if (asset == null) continue;
                     final String name = asset.optString("name", "").trim();
                     final String dlUrl = asset.optString("browser_download_url", "").trim();
-                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isHttpsUrl(dlUrl)) {
+                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isTrustedGitHubUrl(dlUrl)) {
                         continue;
                     }
                     final int score = scoreApkAsset(name, deviceAbis);
@@ -307,20 +307,37 @@ final class AppUpdateClient {
     }
 
     static boolean isHttpsUrl(String url) {
-        if (url == null) return false;
+        return parseHttpsHost(url) != null;
+    }
+
+    static boolean isTrustedGitHubUrl(String url) {
+        final String host = parseHttpsHost(url);
+        if (host == null) return false;
+        return "github.com".equals(host)
+                || host.endsWith(".github.com")
+                || "githubusercontent.com".equals(host)
+                || host.endsWith(".githubusercontent.com");
+    }
+
+    private static String parseHttpsHost(String url) {
+        if (url == null) return null;
         final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
+        if (trimmed.isEmpty()) return null;
         for (int i = 0; i < trimmed.length(); i++) {
             final char c = trimmed.charAt(i);
-            if (c <= 0x20 || c == 0x7F) return false;
+            if (c <= 0x20 || c == 0x7F) return null;
         }
         try {
             final URL parsed = new URL(trimmed);
-            if (!"https".equalsIgnoreCase(parsed.getProtocol())) return false;
+            if (!"https".equalsIgnoreCase(parsed.getProtocol())) return null;
+            if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) return null;
             final String host = parsed.getHost();
-            return host != null && !host.trim().isEmpty();
+            if (host == null) return null;
+            final String lower = host.trim().toLowerCase(Locale.ROOT);
+            if (lower.isEmpty() || lower.endsWith(".")) return null;
+            return lower;
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 

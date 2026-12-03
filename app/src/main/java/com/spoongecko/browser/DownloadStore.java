@@ -117,19 +117,26 @@ final class DownloadStore {
         return new Loaded(Math.max(storedNextId, maxSeenId + 1), out);
     }
 
-    /** Persists a snapshot asynchronously in strict order, keeping active/paused and newest entries. */
+    /** Persists a snapshot asynchronously in strict order, excluding private entries and keeping active/paused + newest entries. */
     void saveAsync(final long nextId, final List<DownloadEntry> snapshot) {
-        final int n = snapshot.size();
+        final List<DownloadEntry> persistable = new ArrayList<>(snapshot.size());
+        for (int i = 0; i < snapshot.size(); i++) {
+            final DownloadEntry e = snapshot.get(i);
+            if (e != null && !e.isPrivate) {
+                persistable.add(e);
+            }
+        }
+        final int n = persistable.size();
         final List<DownloadEntry> copy = new ArrayList<>(Math.min(n, MAX_ENTRIES));
         if (n <= MAX_ENTRIES) {
             for (int i = 0; i < n; i++) {
-                copy.add(snapshot.get(i).copy());
+                copy.add(persistable.get(i).copy());
             }
         } else {
             final boolean[] keep = new boolean[n];
             int remaining = MAX_ENTRIES;
             for (int i = 0; i < n && remaining > 0; i++) {
-                final DownloadEntry e = snapshot.get(i);
+                final DownloadEntry e = persistable.get(i);
                 if (e.status.isActive() || e.status == DownloadEntry.Status.PAUSED) {
                     keep[i] = true;
                     remaining--;
@@ -143,7 +150,7 @@ final class DownloadStore {
             }
             for (int i = 0; i < n; i++) {
                 if (keep[i]) {
-                    copy.add(snapshot.get(i).copy());
+                    copy.add(persistable.get(i).copy());
                 }
             }
         }

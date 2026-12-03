@@ -231,8 +231,8 @@ public class ExtensionsActivity extends Activity {
                 toast("Enter a .xpi URL first");
                 return;
             }
-            if (!ExtensionManager.isHttpUrl(u)) {
-                toast("Enter a valid https:// or http:// .xpi URL");
+            if (!ExtensionManager.isHttpsUrl(u)) {
+                toast("Enter a valid https:// .xpi URL");
                 return;
             }
             dialog.dismiss();
@@ -347,12 +347,13 @@ public class ExtensionsActivity extends Activity {
         content.addView(update);
 
         TextView options = null;
-        if (ext.metaData != null && ext.metaData.optionsPageUrl != null) {
+        if (ext.metaData != null
+                && ExtensionManager.isAllowedExtensionTabUrl(ext.metaData.optionsPageUrl, false)) {
             options = button("Open options page", false);
             content.addView(options);
         }
         TextView homepage = null;
-        if (ext.metaData != null && ext.metaData.homepageUrl != null) {
+        if (ext.metaData != null && ExtensionManager.isHttpUrl(ext.metaData.homepageUrl)) {
             homepage = button("Open homepage", false);
             content.addView(homepage);
         }
@@ -399,14 +400,18 @@ public class ExtensionsActivity extends Activity {
     }
 
     private void openBrowserTabAndFinish(String url) {
+        if (!ExtensionManager.isAllowedExtensionTabUrl(url, false)) {
+            toast("Blocked unsupported URL scheme");
+            return;
+        }
         final MainActivity target = MainActivity.findWindowById(sourceWindowId);
         if (target != null) {
-            target.openExtensionTab(url, true);
+            target.openExtensionTab(url.trim(), true);
             setResult(SettingsActivity.RESULT_RETURN_TO_BROWSER);
             finish();
             return;
         }
-        ExtensionManager.get().openInBrowserTab(url);
+        ExtensionManager.get().openInBrowserTab(url.trim());
         startActivity(new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish();
