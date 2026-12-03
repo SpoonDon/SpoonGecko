@@ -18,6 +18,7 @@
   let pendingRafId = 0;
   let captureRafId = 0;
   let pendingCaptureScroller = null;
+  let clickWatchTimers = [];
 
   function getOrient() {
     try {
@@ -199,10 +200,17 @@
     return null;
   }
 
+  function getImageSrc(el) {
+    if (!el || el.tagName !== 'IMG') return '';
+    return el.currentSrc || el.getAttribute('src') || el.getAttribute('data-src') || '';
+  }
+
   function findAnchor(scroller, m) {
     const vpWidth = m.clientWidth;
     const vpHeight = m.clientHeight;
-    if (vpWidth <= 0 || vpHeight <= 0) return { anchorEl: null, anchorFrac: 0, hasMediaPanels: false };
+    if (vpWidth <= 0 || vpHeight <= 0) {
+      return { anchorEl: null, anchorFrac: 0, anchorSrc: '', hasMediaPanels: false };
+    }
 
     const refY = m.vpTop + vpHeight * ANCHOR_VIEWPORT_FRAC;
     const probeX = m.vpLeft + vpWidth * 0.5;
@@ -227,7 +235,12 @@
             const rect = hit.getBoundingClientRect();
             if (rect.height >= 16 && rect.width >= 32) {
               const frac = Math.max(0, Math.min(1, (refY - rect.top) / rect.height));
-              return { anchorEl: hit, anchorFrac: frac, hasMediaPanels: true };
+              return {
+                anchorEl: hit,
+                anchorFrac: frac,
+                anchorSrc: getImageSrc(hit),
+                hasMediaPanels: true
+              };
             }
           }
           if (!containerCandidate) {
@@ -252,17 +265,22 @@
       const hitPanel = binarySearchPanel(panels, refY);
       if (hitPanel && !hasFixedAncestorInside(hitPanel.el, scroller)) {
         const frac = Math.max(0, Math.min(1, (refY - hitPanel.rect.top) / hitPanel.rect.height));
-        return { anchorEl: hitPanel.el, anchorFrac: frac, hasMediaPanels: true };
+        return {
+          anchorEl: hitPanel.el,
+          anchorFrac: frac,
+          anchorSrc: getImageSrc(hitPanel.el),
+          hasMediaPanels: true
+        };
       }
     }
 
     if (containerCandidate && containerCandidate.rect.height < (m.scrollHeight * 0.65)) {
       const rect = containerCandidate.rect;
       const frac = Math.max(0, Math.min(1, (refY - rect.top) / rect.height));
-      return { anchorEl: containerCandidate.el, anchorFrac: frac, hasMediaPanels };
+      return { anchorEl: containerCandidate.el, anchorFrac: frac, anchorSrc: '', hasMediaPanels };
     }
 
-    return { anchorEl: null, anchorFrac: 0, hasMediaPanels };
+    return { anchorEl: null, anchorFrac: 0, anchorSrc: '', hasMediaPanels };
   }
 
   function hasViewportChanged() {
@@ -280,7 +298,7 @@
 
     const anchor = withAnchor
       ? findAnchor(scroller, m)
-      : { anchorEl: null, anchorFrac: 0, hasMediaPanels: false };
+      : { anchorEl: null, anchorFrac: 0, anchorSrc: '', hasMediaPanels: false };
 
     return {
       scroller,
@@ -290,6 +308,7 @@
       ratio: Math.max(0, Math.min(1, m.scrollTop / m.maxScroll)),
       anchorEl: anchor.anchorEl,
       anchorFrac: anchor.anchorFrac,
+      anchorSrc: anchor.anchorSrc,
       wasFullscreen: !!fsEl,
       wasFullOverlay: !fsEl && isFullViewportOverlay(scroller),
       hasMediaPanels: anchor.hasMediaPanels,
@@ -335,10 +354,13 @@
     if (m.scrollTop <= 4 &&
         snapshot &&
         snapshot.scroller === target &&
-        snapshot.scrollTop > MIN_SCROLL_TO_PRESERVE &&
-        (now - lastUserInputTime) > 350) {
-      pendingLostSnapshot = { snap: snapshot, savedAt: now };
-      return;
+        snapshot.scrollTop > MIN_SCROLL_TO_PRESERVE) {
+      // Preserve an abrupt jump to 0 (even right after a tap on a fullscreen toggle button)
+      // in case a fullscreenchange, viewport resize, or scroller switch follows within 800ms.
+      if (snapshot.scrollTop > 80 || (now - lastUserInputTime) > 350) {
+        pendingLostSnapshot = { snap: snapshot, savedAt: now };
+        return;
+      }
     }
 
     if (m.scrollTop > MIN_SCROLL_TO_PRESERVE) {
@@ -365,6 +387,13 @@
     pendingTimers = [];
   }
 
+  function clearClickWatchers() {
+    for (let i = 0; i < clickWatchTimers.length; i++) {
+      clearTimeout(clickWatchTimers[i]);
+    }
+    clickWatchTimers = [];
+  }
+
   function onUserInput() {
     lastUserInputTime = Date.now();
     if (pendingTimers.length > 0 || pendingRafId) {
@@ -373,10 +402,74 @@
     }
   }
 
-  function findReplacementScroller(snap) {
+  function findActiveScrollerAtCenter(fsEl) {
+    if (typeof document.elementsFromPoint === 'function') {
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (vw > 0 && vh > 0) {
+        const hits = document.elementsFromPoint(vw * 0.5, vh * 0.5);
+        for (let i = 0; i < hits.length; i++) {
+          let cur = hits[i];
+          while (cur) {
+            if (isEligibleScroller(cur, fsEl)) return cur;
+            cur = cur.parentElement;
+          }
+        }
+      }
+    }
+    const root = getRootScroller();
+    return isEligibleScroller(root, fsEl) ? root : null;
+  }
+
+  function findReplacementScroller(snap, reason) {
     const fsEl = getFullscreenElement();
+
+    // When entering or leaving DOM fullscreen, prefer the container currently associated with
+    // the fullscreen subtree (or normal flow once exited) before falling back to snap.scroller.
+    if (reason === 'fullscreen') {
+      if (fsEl && !isMediaElement(fsEl)) {
+        if (snap.anchorEl && snap.anchorEl.isConnected && fsEl.contains(snap.anchorEl)) {
+          let cur = snap.anchorEl.parentElement;
+          while (cur) {
+            if (isEligibleScroller(cur, fsEl)) return cur;
+            if (cur === fsEl) break;
+            cur = cur.parentElement;
+          }
+        }
+        if (isEligibleScroller(fsEl, fsEl)) return fsEl;
+        const centerFs = findActiveScrollerAtCenter(fsEl);
+        if (centerFs) return centerFs;
+        try {
+          const divs = fsEl.querySelectorAll('div, main, section');
+          for (let i = 0; i < divs.length && i < 80; i++) {
+            if (isEligibleScroller(divs[i], fsEl)) return divs[i];
+          }
+        } catch (e) {}
+        const root = getRootScroller();
+        if (isEligibleScroller(root, fsEl)) return root;
+        return null;
+      } else {
+        const centerNormal = findActiveScrollerAtCenter(null);
+        if (centerNormal && isSameReaderContent(centerNormal, snap)) return centerNormal;
+        if (snap.anchorEl && snap.anchorEl.isConnected) {
+          let cur = snap.anchorEl.parentElement;
+          while (cur) {
+            if (isEligibleScroller(cur, null)) return cur;
+            cur = cur.parentElement;
+          }
+        }
+        const root = getRootScroller();
+        if (isEligibleScroller(root, null)) return root;
+        return snap.scroller && snap.scroller.isConnected && isEligibleScroller(snap.scroller, null)
+          ? snap.scroller
+          : null;
+      }
+    }
+
     if (snap.scroller && snap.scroller.isConnected && isEligibleScroller(snap.scroller, fsEl)) {
-      return snap.scroller;
+      if (reason !== 'scroller_switch' || isFullViewportOverlay(snap.scroller) === snap.wasFullOverlay) {
+        return snap.scroller;
+      }
     }
     if (snap.anchorEl && snap.anchorEl.isConnected) {
       let cur = snap.anchorEl.parentElement;
@@ -397,25 +490,35 @@
       } catch (e) {}
       return null;
     }
-    // Normal mode fallback when responsive layout switches between an inner/fixed
-    // container and document.scrollingElement across portrait/landscape.
-    if (typeof document.elementsFromPoint === 'function') {
-      const vw = window.innerWidth || 0;
-      const vh = window.innerHeight || 0;
-      if (vw > 0 && vh > 0) {
-        const hits = document.elementsFromPoint(vw * 0.5, vh * 0.5);
-        for (let i = 0; i < hits.length; i++) {
-          let cur = hits[i];
-          while (cur) {
-            if (isEligibleScroller(cur, null)) return cur;
-            cur = cur.parentElement;
-          }
+    return findActiveScrollerAtCenter(null);
+  }
+
+  function findMatchingImageBySrc(scroller, src) {
+    if (!scroller || !src) return null;
+    try {
+      const imgs = scroller.querySelectorAll('img');
+      for (let i = 0; i < imgs.length && i < 600; i++) {
+        if (getImageSrc(imgs[i]) === src) {
+          const r = imgs[i].getBoundingClientRect();
+          if (r.height >= 16 && r.width >= 32) return { el: imgs[i], rect: r };
         }
       }
-    }
-    const root = getRootScroller();
-    if (isEligibleScroller(root, null)) return root;
+    } catch (e) {}
     return null;
+  }
+
+  function isSameReaderContent(scroller, snap) {
+    if (!scroller || !snap) return false;
+    if (isRootScroller(scroller)) return true;
+    if (snap.anchorEl && snap.anchorEl.isConnected && scroller.contains(snap.anchorEl)) return true;
+    if (snap.anchorSrc && findMatchingImageBySrc(scroller, snap.anchorSrc)) return true;
+    if (snap.hasMediaPanels) {
+      try {
+        const imgs = scroller.querySelectorAll('img, canvas');
+        if (imgs.length >= 2) return true;
+      } catch (e) {}
+    }
+    return false;
   }
 
   function setScrollTopInstant(scroller, top) {
@@ -435,14 +538,14 @@
     }
   }
 
-  function performRestorePass(myEpoch, snap, isFinalPass) {
+  function performRestorePass(myEpoch, snap, reason, isFinalPass) {
     if (myEpoch !== restoreEpoch) return;
     if (!snap || snap.href !== location.href) return;
 
     const fsEl = getFullscreenElement();
     if (fsEl && isMediaElement(fsEl)) return;
 
-    const scroller = findReplacementScroller(snap);
+    const scroller = findReplacementScroller(snap, reason);
     if (!scroller) return;
 
     const m = getScrollerMetrics(scroller);
@@ -460,24 +563,38 @@
           (m.clientHeight * ANCHOR_VIEWPORT_FRAC);
       }
     }
+    if ((targetTop === null || !isFinite(targetTop)) && snap.anchorSrc) {
+      const matched = findMatchingImageBySrc(scroller, snap.anchorSrc);
+      if (matched) {
+        const docOffsetInScroller = m.scrollTop + (matched.rect.top - m.vpTop);
+        targetTop = docOffsetInScroller +
+          (matched.rect.height * snap.anchorFrac) -
+          (m.clientHeight * ANCHOR_VIEWPORT_FRAC);
+      }
+    }
     if (targetTop === null || !isFinite(targetTop)) {
       targetTop = snap.ratio * m.maxScroll;
     }
     targetTop = Math.max(0, Math.min(m.maxScroll, targetTop));
 
     const isFullscreenOrOverlay = !!fsEl || snap.wasFullOverlay;
-    const minScroll = isFullscreenOrOverlay ? MIN_SCROLL_TO_PRESERVE : MIN_NORMAL_SCROLL_TO_PRESERVE;
+    const minScroll = (isFullscreenOrOverlay || reason !== 'viewport')
+      ? MIN_SCROLL_TO_PRESERVE
+      : MIN_NORMAL_SCROLL_TO_PRESERVE;
     const jumpedToTop = m.scrollTop <= 4 && snap.scrollTop > minScroll;
-    const anchorDriftThreshold = fsEl ? 48 : 64;
+    const anchorDriftThreshold = (reason === 'fullscreen' || reason === 'scroller_switch')
+      ? 24
+      : (fsEl ? 48 : 64);
     const drifted = Math.abs(m.scrollTop - targetTop) > anchorDriftThreshold;
 
     let shouldRestore = false;
-    if (isFullscreenOrOverlay) {
+    if (reason === 'fullscreen' || reason === 'scroller_switch') {
+      shouldRestore = jumpedToTop || drifted || (switchedScroller && Math.abs(m.scrollTop - targetTop) > 12);
+    } else if (isFullscreenOrOverlay) {
       shouldRestore = jumpedToTop || (fsEl ? drifted : (snap.hasMediaPanels && drifted));
     } else {
-      // In normal scrolling mode, never fight Gecko's native ScrollAnchor when it
-      // already preserved scroll position on the same scroller. Only intervene if
-      // scroll dropped to top or the layout switched to a different scroll container.
+      // In normal scrolling mode during rotation, never fight Gecko's native ScrollAnchor
+      // when it already preserved scroll position on the same scroller.
       shouldRestore = jumpedToTop || (switchedScroller && (m.scrollTop <= 4 || drifted));
     }
 
@@ -492,6 +609,38 @@
         snapshot = settled;
       }
     }
+  }
+
+  function scheduleRestore(snap, reason) {
+    if (!snap || snap.scrollTop <= MIN_SCROLL_TO_PRESERVE || snap.href !== location.href) return;
+    cancelPendingRestores();
+    const myEpoch = restoreEpoch;
+    rotatingLockUntil = Date.now() + ROTATION_LOCK_MS;
+
+    pendingRafId = requestAnimationFrame(() => {
+      pendingRafId = 0;
+      performRestorePass(myEpoch, snap, reason, false);
+    });
+
+    for (let i = 1; i < PASS_DELAYS_MS.length; i++) {
+      const delay = PASS_DELAYS_MS[i];
+      const isFinal = i === PASS_DELAYS_MS.length - 1;
+      const tid = setTimeout(() => {
+        performRestorePass(myEpoch, snap, reason, isFinal);
+      }, delay);
+      pendingTimers.push(tid);
+    }
+  }
+
+  function pickBestSnapshot(now) {
+    let snap = snapshot;
+    if (pendingLostSnapshot &&
+        (now - pendingLostSnapshot.savedAt) < 800 &&
+        (!snap || snap.scrollTop <= MIN_SCROLL_TO_PRESERVE)) {
+      snap = pendingLostSnapshot.snap;
+    }
+    pendingLostSnapshot = null;
+    return snap;
   }
 
   function handleViewportChange() {
@@ -509,14 +658,7 @@
 
     lastViewport = { w: newW, h: newH, orient: newOrient };
 
-    let snap = snapshot;
-    if (pendingLostSnapshot &&
-        (now - pendingLostSnapshot.savedAt) < 600 &&
-        (!snap || snap.scrollTop <= MIN_SCROLL_TO_PRESERVE)) {
-      snap = pendingLostSnapshot.snap;
-    }
-    pendingLostSnapshot = null;
-
+    const snap = pickBestSnapshot(now);
     if (!snap || snap.scrollTop <= MIN_SCROLL_TO_PRESERVE || snap.href !== location.href) {
       return;
     }
@@ -524,39 +666,55 @@
     const fsEl = getFullscreenElement();
     if (fsEl && isMediaElement(fsEl)) return;
 
-    cancelPendingRestores();
-    const myEpoch = restoreEpoch;
-    rotatingLockUntil = now + ROTATION_LOCK_MS;
-
-    pendingRafId = requestAnimationFrame(() => {
-      pendingRafId = 0;
-      performRestorePass(myEpoch, snap, false);
-    });
-
-    for (let i = 1; i < PASS_DELAYS_MS.length; i++) {
-      const delay = PASS_DELAYS_MS[i];
-      const isFinal = i === PASS_DELAYS_MS.length - 1;
-      const tid = setTimeout(() => {
-        performRestorePass(myEpoch, snap, isFinal);
-      }, delay);
-      pendingTimers.push(tid);
-    }
+    scheduleRestore(snap, 'viewport');
   }
 
   function onFullscreenChange() {
-    pendingLostSnapshot = null;
-    cancelPendingRestores();
-    rotatingLockUntil = 0;
     const fsEl = getFullscreenElement();
-    if (!fsEl && snapshot && snapshot.wasFullscreen) {
-      const prevScroller = snapshot.scroller;
-      requestAnimationFrame(() => {
-        if (!snapshot || hasViewportChanged()) return;
-        snapshot = (prevScroller && prevScroller.isConnected)
-          ? buildSnapshot(prevScroller, true)
-          : null;
-      });
+    if (fsEl && isMediaElement(fsEl)) return;
+
+    clearClickWatchers();
+    const now = Date.now();
+    const snap = pickBestSnapshot(now);
+    if (!snap || snap.scrollTop <= MIN_SCROLL_TO_PRESERVE || snap.href !== location.href) {
+      cancelPendingRestores();
+      rotatingLockUntil = 0;
+      return;
     }
+
+    scheduleRestore(snap, 'fullscreen');
+  }
+
+  function checkCssReaderModeToggle(clickSnap) {
+    if (!clickSnap || clickSnap.href !== location.href) return;
+    if (getFullscreenElement()) return;
+    if (Date.now() < rotatingLockUntil || pendingTimers.length > 0 || pendingRafId) return;
+
+    const curScroller = findActiveScrollerAtCenter(null);
+    if (!curScroller) return;
+
+    const switchedScroller = curScroller !== clickSnap.scroller;
+    const overlayToggled = !isRootScroller(curScroller) &&
+      (isFullViewportOverlay(curScroller) !== clickSnap.wasFullOverlay);
+
+    if ((switchedScroller || overlayToggled) && isSameReaderContent(curScroller, clickSnap)) {
+      clearClickWatchers();
+      scheduleRestore(clickSnap, 'scroller_switch');
+    }
+  }
+
+  function onDocumentClick() {
+    const now = Date.now();
+    if (now < rotatingLockUntil || getFullscreenElement()) return;
+    const clickSnap = (pendingLostSnapshot && (now - pendingLostSnapshot.savedAt) < 500)
+      ? pendingLostSnapshot.snap
+      : snapshot;
+    if (!clickSnap || clickSnap.scrollTop <= MIN_SCROLL_TO_PRESERVE || clickSnap.href !== location.href) {
+      return;
+    }
+    clearClickWatchers();
+    clickWatchTimers.push(setTimeout(() => checkCssReaderModeToggle(clickSnap), 60));
+    clickWatchTimers.push(setTimeout(() => checkCssReaderModeToggle(clickSnap), 200));
   }
 
   window.addEventListener('scroll', onScroll, { passive: true, capture: true });
@@ -564,6 +722,7 @@
   window.addEventListener('pointerdown', onUserInput, { passive: true, capture: true });
   window.addEventListener('wheel', onUserInput, { passive: true, capture: true });
   window.addEventListener('keydown', onUserInput, { passive: true, capture: true });
+  document.addEventListener('click', onDocumentClick, { passive: true, capture: true });
   window.addEventListener('orientationchange', handleViewportChange, { passive: true });
   window.addEventListener('resize', handleViewportChange, { passive: true });
   if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
