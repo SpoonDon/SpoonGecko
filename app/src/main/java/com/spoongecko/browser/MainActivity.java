@@ -2844,13 +2844,6 @@ public class MainActivity extends Activity
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (sRuntime != null && newConfig != null) {
-            try {
-                sRuntime.orientationChanged(newConfig.orientation);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "orientationChanged notification failed", e);
-            }
-        }
         if (fullScreenTab != null && tabManager != null
                 && fullScreenTab == tabManager.getActiveTab() && screen != null) {
             screen.reapplyFullScreenInsets();

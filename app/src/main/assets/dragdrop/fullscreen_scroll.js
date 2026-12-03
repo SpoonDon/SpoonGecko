@@ -4,8 +4,9 @@
 
   const ANCHOR_VIEWPORT_FRAC = 0.25;
   const MIN_SCROLL_TO_PRESERVE = 40;
+  const MIN_NORMAL_SCROLL_TO_PRESERVE = 60;
   const MIN_WIDTH_CHANGE_PX = 40;
-  const ROTATION_LOCK_MS = 650;
+  const ROTATION_LOCK_MS = 550;
   const PASS_DELAYS_MS = [0, 80, 220, 420];
 
   let snapshot = null;
@@ -84,17 +85,6 @@
     }
   }
 
-  function isFullscreenRelatedScroller(el, fsEl) {
-    if (fsEl) {
-      if (isMediaElement(fsEl)) return false;
-      return el === fsEl ||
-        fsEl.contains(el) ||
-        el.contains(fsEl) ||
-        (isRootScroller(el) && (fsEl === document.documentElement || fsEl === document.body));
-    }
-    return isFullViewportOverlay(el);
-  }
-
   function getScrollerMetrics(scroller) {
     const root = isRootScroller(scroller);
     if (root) {
@@ -127,27 +117,56 @@
     };
   }
 
-  function isEligibleScroller(el, fsEl) {
+  function isViewportSizedScroller(el, minFraction) {
     if (!el || el.nodeType !== 1 || !el.isConnected) return false;
-    if (!isFullscreenRelatedScroller(el, fsEl)) return false;
     const vw = window.innerWidth || 1;
     const vh = window.innerHeight || 1;
-    const ch = isRootScroller(el) ? vh : (el.clientHeight || 0);
-    const cw = isRootScroller(el) ? vw : (el.clientWidth || 0);
-    if (cw < vw * 0.45 || ch < vh * 0.45) return false;
-    return (el.scrollHeight || 0) > ch + 20;
+    const root = isRootScroller(el);
+    const ch = root ? vh : (el.clientHeight || 0);
+    const cw = root ? vw : (el.clientWidth || 0);
+    if (cw < vw * minFraction || ch < vh * minFraction) return false;
+    if ((el.scrollHeight || 0) <= ch + 20) return false;
+    try {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (!root) {
+        const oy = style.overflowY;
+        if (oy !== 'auto' && oy !== 'scroll' && oy !== 'overlay') return false;
+      }
+    } catch (e) {
+      return false;
+    }
+    return true;
+  }
+
+  function isEligibleScroller(el, fsEl) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (fsEl) {
+      if (isMediaElement(fsEl)) return false;
+      const related = el === fsEl ||
+        fsEl.contains(el) ||
+        el.contains(fsEl) ||
+        (isRootScroller(el) && (fsEl === document.documentElement || fsEl === document.body));
+      if (!related) return false;
+      return isViewportSizedScroller(el, 0.45);
+    }
+    if (isFullViewportOverlay(el)) {
+      return isViewportSizedScroller(el, 0.45);
+    }
+    if (isRootScroller(el)) {
+      return isViewportSizedScroller(el, 0.45);
+    }
+    return isViewportSizedScroller(el, 0.65);
   }
 
   function hasFixedAncestorInside(el, scroller) {
     let cur = el;
-    let depth = 0;
-    while (cur && cur !== scroller && depth < 5) {
+    while (cur && cur !== scroller) {
       try {
         const pos = window.getComputedStyle(cur).position;
         if (pos === 'fixed' || pos === 'sticky') return true;
       } catch (e) {}
       cur = cur.parentElement;
-      depth++;
     }
     return false;
   }
@@ -355,11 +374,10 @@
   }
 
   function findReplacementScroller(snap) {
-    if (snap.scroller && snap.scroller.isConnected) {
-      const fsEl = getFullscreenElement();
-      if (isEligibleScroller(snap.scroller, fsEl)) return snap.scroller;
-    }
     const fsEl = getFullscreenElement();
+    if (snap.scroller && snap.scroller.isConnected && isEligibleScroller(snap.scroller, fsEl)) {
+      return snap.scroller;
+    }
     if (snap.anchorEl && snap.anchorEl.isConnected) {
       let cur = snap.anchorEl.parentElement;
       while (cur) {
@@ -377,7 +395,26 @@
           if (isEligibleScroller(divs[i], fsEl)) return divs[i];
         }
       } catch (e) {}
+      return null;
     }
+    // Normal mode fallback when responsive layout switches between an inner/fixed
+    // container and document.scrollingElement across portrait/landscape.
+    if (typeof document.elementsFromPoint === 'function') {
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (vw > 0 && vh > 0) {
+        const hits = document.elementsFromPoint(vw * 0.5, vh * 0.5);
+        for (let i = 0; i < hits.length; i++) {
+          let cur = hits[i];
+          while (cur) {
+            if (isEligibleScroller(cur, null)) return cur;
+            cur = cur.parentElement;
+          }
+        }
+      }
+    }
+    const root = getRootScroller();
+    if (isEligibleScroller(root, null)) return root;
     return null;
   }
 
@@ -402,16 +439,16 @@
     if (myEpoch !== restoreEpoch) return;
     if (!snap || snap.href !== location.href) return;
 
-    const scroller = findReplacementScroller(snap);
-    if (!scroller) return;
-
     const fsEl = getFullscreenElement();
     if (fsEl && isMediaElement(fsEl)) return;
-    if (!fsEl && !snap.wasFullOverlay) return;
+
+    const scroller = findReplacementScroller(snap);
+    if (!scroller) return;
 
     const m = getScrollerMetrics(scroller);
     if (m.maxScroll <= 10) return;
 
+    const switchedScroller = scroller !== snap.scroller;
     let targetTop = null;
     if (snap.anchorEl && snap.anchorEl.isConnected &&
         (isRootScroller(scroller) || scroller.contains(snap.anchorEl))) {
@@ -428,12 +465,21 @@
     }
     targetTop = Math.max(0, Math.min(m.maxScroll, targetTop));
 
-    const jumpedToTop = m.scrollTop <= 4 && snap.scrollTop > MIN_SCROLL_TO_PRESERVE;
+    const isFullscreenOrOverlay = !!fsEl || snap.wasFullOverlay;
+    const minScroll = isFullscreenOrOverlay ? MIN_SCROLL_TO_PRESERVE : MIN_NORMAL_SCROLL_TO_PRESERVE;
+    const jumpedToTop = m.scrollTop <= 4 && snap.scrollTop > minScroll;
     const anchorDriftThreshold = fsEl ? 48 : 64;
     const drifted = Math.abs(m.scrollTop - targetTop) > anchorDriftThreshold;
-    const shouldRestore = fsEl
-      ? (jumpedToTop || drifted)
-      : (jumpedToTop || (snap.hasMediaPanels && drifted));
+
+    let shouldRestore = false;
+    if (isFullscreenOrOverlay) {
+      shouldRestore = jumpedToTop || (fsEl ? drifted : (snap.hasMediaPanels && drifted));
+    } else {
+      // In normal scrolling mode, never fight Gecko's native ScrollAnchor when it
+      // already preserved scroll position on the same scroller. Only intervene if
+      // scroll dropped to top or the layout switched to a different scroll container.
+      shouldRestore = jumpedToTop || (switchedScroller && (m.scrollTop <= 4 || drifted));
+    }
 
     if (shouldRestore && Math.abs(m.scrollTop - targetTop) > 4) {
       setScrollTopInstant(scroller, targetTop);
@@ -477,7 +523,6 @@
 
     const fsEl = getFullscreenElement();
     if (fsEl && isMediaElement(fsEl)) return;
-    if (!fsEl && !snap.wasFullOverlay) return;
 
     cancelPendingRestores();
     const myEpoch = restoreEpoch;
@@ -500,11 +545,17 @@
 
   function onFullscreenChange() {
     pendingLostSnapshot = null;
+    cancelPendingRestores();
+    rotatingLockUntil = 0;
     const fsEl = getFullscreenElement();
-    if (!fsEl && snapshot && snapshot.wasFullscreen && !isFullViewportOverlay(snapshot.scroller)) {
-      snapshot = null;
-      cancelPendingRestores();
-      rotatingLockUntil = 0;
+    if (!fsEl && snapshot && snapshot.wasFullscreen) {
+      const prevScroller = snapshot.scroller;
+      requestAnimationFrame(() => {
+        if (!snapshot || hasViewportChanged()) return;
+        snapshot = (prevScroller && prevScroller.isConnected)
+          ? buildSnapshot(prevScroller, true)
+          : null;
+      });
     }
   }
 
@@ -517,6 +568,10 @@
   window.addEventListener('resize', handleViewportChange, { passive: true });
   if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
     window.visualViewport.addEventListener('resize', handleViewportChange, { passive: true });
+  }
+  if (typeof screen !== 'undefined' && screen.orientation &&
+      typeof screen.orientation.addEventListener === 'function') {
+    screen.orientation.addEventListener('change', handleViewportChange, { passive: true });
   }
   document.addEventListener('fullscreenchange', onFullscreenChange, { passive: true });
   document.addEventListener('mozfullscreenchange', onFullscreenChange, { passive: true });
