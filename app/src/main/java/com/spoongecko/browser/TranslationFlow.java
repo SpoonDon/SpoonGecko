@@ -113,16 +113,13 @@ final class TranslationFlow {
                 && f.pairFrom == null && f.pendingFrom == null;
     }
 
-    /** The sentence shown in the banner. */
-    static String text(Ui ui, String fromName, String toName, long downloadBytes) {
+    /** Primary status headline shown in the banner header. */
+    static String primaryText(Ui ui, String fromName, String toName) {
         switch (ui.kind) {
             case OFFER:
                 return "Translate this page from " + fromName + " to " + toName + "?";
             case TRANSLATING:
-                final String base = "Translating from " + fromName + " to " + toName + "\u2026";
-                return downloadBytes > 0
-                        ? base + "\nDownloading language data (" + formatSize(downloadBytes) + ")"
-                        : base;
+                return "Translating from " + fromName + " to " + toName + "\u2026";
             case TRANSLATED:
                 return "Translated from " + fromName + " to " + toName;
             case ERROR:
@@ -130,6 +127,19 @@ final class TranslationFlow {
             default:
                 return "";
         }
+    }
+
+    /** Optional download status line shown cleanly below the header while downloading language data. */
+    static String downloadText(Ui ui, long downloadBytes) {
+        if (ui.kind != Kind.TRANSLATING || downloadBytes <= 0) return null;
+        return "Downloading language data (" + formatSize(downloadBytes) + ")";
+    }
+
+    /** The full sentence shown in the banner (headline + optional download note). */
+    static String text(Ui ui, String fromName, String toName, long downloadBytes) {
+        final String head = primaryText(ui, fromName, toName);
+        final String sub = downloadText(ui, downloadBytes);
+        return sub == null ? head : head + "\n" + sub;
     }
 
     /** "850 KB", "4.2 MB", "38 MB". */

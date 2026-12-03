@@ -114,6 +114,7 @@ final class PageTranslator {
     private FrameLayout bannerParent;
     private View banner;
     private TextView bannerMessage;
+    private TextView bannerSubtext;
     private ProgressBar bannerProgress;
     private TextView bannerPrimary;
     private TextView bannerSecondary;
@@ -178,6 +179,7 @@ final class PageTranslator {
         banner = null;
         bannerParent = null;
         bannerMessage = null;
+        bannerSubtext = null;
         bannerProgress = null;
         bannerPrimary = null;
         bannerSecondary = null;
@@ -494,6 +496,7 @@ final class PageTranslator {
         banner.setElevation(dp(6));
         banner.setVisibility(View.GONE);
         bannerMessage = banner.findViewById(R.id.tb_message);
+        bannerSubtext = banner.findViewById(R.id.tb_subtext);
         bannerProgress = banner.findViewById(R.id.tb_progress);
         bannerPrimary = banner.findViewById(R.id.tb_primary);
         bannerSecondary = banner.findViewById(R.id.tb_secondary);
@@ -550,12 +553,31 @@ final class PageTranslator {
             banner.setVisibility(View.GONE);
             return;
         }
-        bannerMessage.setText(TranslationFlow.text(ui, languageName(ui.from), languageName(ui.to),
-                p.downloadBytes));
-        bannerProgress.setVisibility(
-                ui.kind == TranslationFlow.Kind.TRANSLATING ? View.VISIBLE : View.GONE);
-        bannerSecondary.setVisibility(ui.kind == TranslationFlow.Kind.TRANSLATING
-                ? View.GONE : View.VISIBLE);
+        final String fromName = languageName(ui.from);
+        final String toName = languageName(ui.to);
+        bannerMessage.setText(TranslationFlow.primaryText(ui, fromName, toName));
+        final String sub = TranslationFlow.downloadText(ui, p.downloadBytes);
+        if (bannerSubtext != null) {
+            if (sub != null && !sub.isEmpty()) {
+                bannerSubtext.setText(sub);
+                bannerSubtext.setVisibility(View.VISIBLE);
+            } else {
+                bannerSubtext.setText("");
+                bannerSubtext.setVisibility(View.GONE);
+            }
+        }
+        final boolean showProgress = ui.kind == TranslationFlow.Kind.TRANSLATING;
+        bannerProgress.setVisibility(showProgress ? View.VISIBLE : View.GONE);
+        bannerSecondary.setVisibility(showProgress ? View.GONE : View.VISIBLE);
+        if (bannerPrimary.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            final ViewGroup.MarginLayoutParams pLp =
+                    (ViewGroup.MarginLayoutParams) bannerPrimary.getLayoutParams();
+            final int endMargin = showProgress ? 0 : dp(6);
+            if (pLp.getMarginEnd() != endMargin) {
+                pLp.setMarginEnd(endMargin);
+                bannerPrimary.setLayoutParams(pLp);
+            }
+        }
         switch (ui.kind) {
             case OFFER:
                 bannerPrimary.setText("Translate");
@@ -571,6 +593,7 @@ final class PageTranslator {
                 break;
         }
         banner.setVisibility(View.VISIBLE);
+        banner.requestLayout();
     }
 
     /** The main button of the banner; what it does depends on what the banner shows right now. */

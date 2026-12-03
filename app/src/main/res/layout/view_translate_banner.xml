@@ -18,6 +18,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
+        android:baselineAligned="false"
         android:gravity="top">
 
         <TextView
@@ -36,33 +37,50 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="38dp"
+            android:gravity="center_vertical|start"
             android:layout_marginStart="12dp"
-            android:layout_marginTop="2dp"
+            android:layout_marginEnd="6dp"
             android:fontFamily="@font/inter"
             android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
-            android:maxLines="3"
+            android:lineSpacingExtra="2dp"
+            android:maxLines="4"
             android:ellipsize="end" />
 
         <ImageButton
             android:id="@+id/tb_close"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:padding="8dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="10dp"
             android:src="@drawable/ic_close"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:scaleType="centerInside"
             android:contentDescription="Close" />
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/tb_subtext"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="2dp"
+        android:fontFamily="@font/inter"
+        android:textColor="@color/glass_text_secondary"
+        android:textSize="12.5sp"
+        android:lineSpacingExtra="2dp"
+        android:maxLines="3"
+        android:ellipsize="end"
+        android:visibility="gone" />
+
     <ProgressBar
         android:id="@+id/tb_progress"
-        style="?android:attr/progressBarStyleHorizontal"
+        style="@android:style/Widget.Material.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="3dp"
-        android:layout_marginTop="10dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:layout_marginBottom="2dp"
         android:indeterminate="true"
-        android:progressDrawable="@drawable/bg_glass_progress"
         android:indeterminateTint="@color/glass_accent_blue"
         android:visibility="gone" />
 
@@ -70,18 +88,27 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
+        android:baselineAligned="false"
         android:layout_marginTop="12dp">
 
         <TextView
             android:id="@+id/tb_primary"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
             android:gravity="center"
+            android:fontFamily="@font/inter"
             android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end"
             android:background="@drawable/bg_chip_selected"
             android:clickable="true"
             android:focusable="true" />
@@ -89,14 +116,22 @@
         <TextView
             android:id="@+id/tb_secondary"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
             android:gravity="center"
+            android:fontFamily="@font/inter"
             android:text="Options"
             android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
             android:focusable="true" />
