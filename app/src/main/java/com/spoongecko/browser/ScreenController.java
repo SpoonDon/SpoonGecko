@@ -287,20 +287,13 @@ public final class ScreenController {
         this.fullScreenMode = fullScreen;
         final Window window = activity.getWindow();
         if (fullScreen) {
-            urlPanel.setVisibility(View.GONE);
-            if (progressBar != null) progressBar.setVisibility(View.GONE);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                final android.view.WindowInsetsController ctrl = window.getInsetsController();
-                if (ctrl != null) {
-                    ctrl.setSystemBarsBehavior(
-                            android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    ctrl.hide(WindowInsets.Type.systemBars());
-                }
-            } else {
-                applyLegacyFullScreenUiVisibility(window, true);
+            if (urlPanel.getVisibility() != View.GONE) urlPanel.setVisibility(View.GONE);
+            if (progressBar != null && progressBar.getVisibility() != View.GONE) {
+                progressBar.setVisibility(View.GONE);
             }
+            hideSystemBars(window);
         } else {
-            urlPanel.setVisibility(View.VISIBLE);
+            if (urlPanel.getVisibility() != View.VISIBLE) urlPanel.setVisibility(View.VISIBLE);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 final android.view.WindowInsetsController ctrl = window.getInsetsController();
                 if (ctrl != null) {
@@ -311,6 +304,26 @@ public final class ScreenController {
             }
         }
         root.requestApplyInsets();
+    }
+
+    /** Re-asserts immersive fullscreen bars and zeroed insets after rotation or window config change. */
+    public void reapplyFullScreenInsets() {
+        if (!fullScreenMode) return;
+        hideSystemBars(activity.getWindow());
+        root.requestApplyInsets();
+    }
+
+    private static void hideSystemBars(Window window) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            final android.view.WindowInsetsController ctrl = window.getInsetsController();
+            if (ctrl != null) {
+                ctrl.setSystemBarsBehavior(
+                        android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                ctrl.hide(WindowInsets.Type.systemBars());
+            }
+        } else {
+            applyLegacyFullScreenUiVisibility(window, true);
+        }
     }
 
     @SuppressWarnings("deprecation")
