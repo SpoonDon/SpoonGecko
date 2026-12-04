@@ -2,7 +2,6 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -1006,7 +1005,7 @@ public final class ExtensionManager {
             row.addView(keep, lp2);
             content.addView(row);
 
-            final AlertDialog dialog = glassDialog(activity, content);
+            final Dialog dialog = glassDialog(activity, content);
             reenable.setOnClickListener(v -> {
                 dialog.dismiss();
                 try { controller.enableExtensionProcessSpawning(); } catch (Exception ignored) {}
@@ -2035,6 +2034,9 @@ public final class ExtensionManager {
         meta.setPadding(0, dp(c, 4), 0, dp(c, 8));
         content.addView(meta);
 
+        final int[] maxPermHeight = {maxPermissionListHeight(activity)};
+        final ScrollView[] permScrollRef = {null};
+
         String[] all = concat(permissions, origins, dataCollection);
         if (all.length == 0) {
             TextView none = new TextView(c);
@@ -2047,15 +2049,45 @@ public final class ExtensionManager {
             header.setText("It would like permission to:");
             header.setTextColor(0xB3FFFFFF);
             header.setTextSize(13);
+            header.setPadding(0, 0, 0, dp(c, 6));
             content.addView(header);
-            for (String p : all) {
-                TextView row = new TextView(c);
-                row.setText("• " + p);
-                row.setTextColor(0x99FFFFFF);
-                row.setTextSize(13);
-                row.setPadding(dp(c, 8), dp(c, 2), 0, 0);
-                content.addView(row);
+
+            final ScrollView permScroll = new ScrollView(c) {
+                @Override
+                protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                    final int maxH = maxPermHeight[0];
+                    if (maxH > 0) {
+                        final int mode = MeasureSpec.getMode(heightMeasureSpec);
+                        final int size = MeasureSpec.getSize(heightMeasureSpec);
+                        final int capped = (mode == MeasureSpec.UNSPECIFIED)
+                                ? maxH : Math.min(size, maxH);
+                        heightMeasureSpec = MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST);
+                    }
+                    super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+                }
+            };
+            permScroll.setBackgroundResource(R.drawable.bg_glass_input);
+            permScroll.setClipToOutline(true);
+            permScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            permScroll.setVerticalScrollBarEnabled(true);
+            permScroll.setScrollbarFadingEnabled(false);
+
+            final LinearLayout permList = new LinearLayout(c);
+            permList.setOrientation(LinearLayout.VERTICAL);
+            permList.setPadding(dp(c, 12), dp(c, 10), dp(c, 12), dp(c, 10));
+            for (int i = 0; i < all.length; i++) {
+                TextView permRow = new TextView(c);
+                permRow.setText("• " + all[i]);
+                permRow.setTextColor(0xCCFFFFFF);
+                permRow.setTextSize(13);
+                permRow.setPadding(0, i == 0 ? 0 : dp(c, 4), 0, 0);
+                permList.addView(permRow);
             }
+            permScroll.addView(permList, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            content.addView(permScroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            permScrollRef[0] = permScroll;
         }
 
         TextView cancel = dialogButton(c, "Cancel", false);
@@ -2078,12 +2110,16 @@ public final class ExtensionManager {
         // and the GeckoResult GeckoView is waiting on (install, update, optional permission)
         // stayed unresolved for good. The dismiss hook covers those ways; a button answers first.
         final boolean[] answered = {false};
-        final AlertDialog dialog = glassDialog(activity, content, () -> {
+        final Runnable onResize = permScrollRef[0] == null ? null : () -> {
+            maxPermHeight[0] = maxPermissionListHeight(activity);
+            permScrollRef[0].requestLayout();
+        };
+        final Dialog dialog = glassDialog(activity, content, () -> {
             if (!answered[0]) {
                 answered[0] = true;
                 outcome.onOutcome(false);
             }
-        });
+        }, onResize);
         cancel.setOnClickListener(v -> {
             answered[0] = true;
             outcome.onOutcome(false);
@@ -2096,10 +2132,18 @@ public final class ExtensionManager {
         });
     }
 
+    private static int maxPermissionListHeight(Activity activity) {
+        final int boundsH = DialogFit.visibleBounds(activity).height();
+        final int winH = DialogFit.windowHeight(activity);
+        final int availH = boundsH > 0 ? Math.min(boundsH, winH) : winH;
+        return Math.max(dp(activity, 72), (int) (availH * 0.86f) - dp(activity, 200));
+    }
+
     private LinearLayout dialogContent(Context c, int padDp) {
         LinearLayout content = new LinearLayout(c);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setBackgroundResource(R.drawable.bg_glass_dialog);
+        content.setClipToOutline(true);
         int pad = dp(c, padDp);
         content.setPadding(pad, pad, pad, dp(c, 12));
         return content;
@@ -2118,19 +2162,21 @@ public final class ExtensionManager {
         return b;
     }
 
-    private AlertDialog glassDialog(Activity activity, View content) {
-        return glassDialog(activity, content, null);
+    private Dialog glassDialog(Activity activity, View content) {
+        return glassDialog(activity, content, null, null);
     }
 
     /** Same, and onDismiss runs whenever the dialog closes: a button, Back or a tap outside. */
-    private AlertDialog glassDialog(Activity activity, View content, Runnable onDismiss) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
-        builder.setView(content);
-        AlertDialog dialog = builder.create();
+    private Dialog glassDialog(Activity activity, View content, Runnable onDismiss, Runnable onResize) {
+        Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(content);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialog.getWindow().setDimAmount(0.7f);
+            dialog.getWindow().setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
-        DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, null);
+        DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, onResize);
         dialog.show();
         trackDialog(activity, dialog, onDismiss);
         return dialog;
