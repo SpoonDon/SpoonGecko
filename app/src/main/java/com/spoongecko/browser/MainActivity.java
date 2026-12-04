@@ -123,9 +123,24 @@ public class MainActivity extends Activity
     static final String EXTRA_INITIAL_URL = "com.spoongecko.browser.INITIAL_URL";
     static final String EXTRA_OPEN_MODE = "com.spoongecko.browser.OPEN_MODE";
     static final String EXTRA_SOURCE_WINDOW_ID = "com.spoongecko.browser.SOURCE_WINDOW_ID";
+    static final String EXTRA_INTERNAL_TOKEN = "com.spoongecko.browser.INTERNAL_TOKEN";
     static final String OPEN_MODE_HISTORY_DEFAULT = "history_default";
     static final String OPEN_MODE_NEW_TAB = "new_tab";
     static final String OPEN_MODE_NEW_INCOGNITO_TAB = "new_incognito_tab";
+
+    private static final String INTERNAL_INTENT_TOKEN = java.util.UUID.randomUUID().toString();
+
+    static Intent markInternalIntent(Intent intent) {
+        if (intent != null) {
+            intent.putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_INTENT_TOKEN);
+        }
+        return intent;
+    }
+
+    private static boolean hasTrustedInternalToken(Intent intent) {
+        return intent != null
+                && INTERNAL_INTENT_TOKEN.equals(intent.getStringExtra(EXTRA_INTERNAL_TOKEN));
+    }
 
     private static final java.util.concurrent.atomic.AtomicInteger NEXT_WINDOW_ID =
             new java.util.concurrent.atomic.AtomicInteger(1);
@@ -508,8 +523,10 @@ public class MainActivity extends Activity
         // it hands back savedInstanceState, and the same intent must not open the page again.
         if (savedInstanceState == null) {
             final Intent launchIntent = getIntent();
-            final String initialUrl = safeWebUrl(launchIntent != null
-                    ? launchIntent.getStringExtra(EXTRA_INITIAL_URL) : null);
+            final boolean allowInternalExtras = hasTrustedInternalToken(launchIntent) || !ownsSavedTabs();
+            final String initialUrl = allowInternalExtras
+                    ? safeWebUrl(launchIntent != null ? launchIntent.getStringExtra(EXTRA_INITIAL_URL) : null)
+                    : null;
             if (initialUrl != null) {
                 navigateToUrl(initialUrl);
                 updateToolbarState();
@@ -611,7 +628,8 @@ public class MainActivity extends Activity
         if (historyDialog != null) historyDialog.dismiss();
         if (bookmarksDialog != null) bookmarksDialog.dismiss();
 
-        final String mode = intent != null ? intent.getStringExtra(EXTRA_OPEN_MODE) : null;
+        final String mode = hasTrustedInternalToken(intent)
+                ? intent.getStringExtra(EXTRA_OPEN_MODE) : null;
         if (OPEN_MODE_NEW_TAB.equals(mode)) {
             openUrlInNewTab(url, false);
             return;
@@ -922,8 +940,10 @@ public class MainActivity extends Activity
         // [FIX] It then starts over as the incognito window it was opened as. The extra used to be
         // read only when savedInstanceState == null, so the re-created window came back as a
         // regular one, and the tabs opened in it from then on were normal tabs.
-        final boolean startPrivate = getIntent() != null
-                && getIntent().getBooleanExtra(EXTRA_START_PRIVATE, false);
+        final Intent launchIntent = getIntent();
+        final boolean startPrivate = (hasTrustedInternalToken(launchIntent) || !ownsSavedTabs())
+                && launchIntent != null
+                && launchIntent.getBooleanExtra(EXTRA_START_PRIVATE, false);
         addNewTab(null, startPrivate);
         screen.showHomePanel(true);
     }
@@ -984,6 +1004,13 @@ public class MainActivity extends Activity
     }
 
     private void newTab(boolean privateMode) {
+        if (privateMode && hasLockedPrivateTabs(this)) {
+            IncognitoLockController.requestUnlock(this, () -> {
+                onIncognitoUnlocked();
+                newTab(true);
+            }, null);
+            return;
+        }
         if (privateMode) {
             askForIncognitoNotificationPermissionOnce();
         }
@@ -1010,7 +1037,14 @@ public class MainActivity extends Activity
 
     private void openNewWindow(boolean incognito, String initialUrl) {
         if (destroying || isFinishing()) return;
-        final Intent intent = new Intent(this, BrowserWindowActivity.class);
+        if (incognito && hasLockedPrivateTabs(this)) {
+            IncognitoLockController.requestUnlock(this, () -> {
+                onIncognitoUnlocked();
+                openNewWindow(true, initialUrl);
+            }, null);
+            return;
+        }
+        final Intent intent = markInternalIntent(new Intent(this, BrowserWindowActivity.class));
         intent.putExtra(EXTRA_START_PRIVATE, incognito);
         final String safe = safeWebUrl(initialUrl);
         if (safe != null) {
@@ -1032,7 +1066,8 @@ public class MainActivity extends Activity
         if (url == null || url.trim().isEmpty() || destroying || tabManager == null) return;
         final Tab active = tabManager.getActiveTab();
         final boolean onHome = screen != null && screen.isHomePanelVisible() && isActiveTabEmpty();
-        if (active != null && !active.awaitingOpen && active.session.isOpen() && onHome) {
+        if (active != null && !active.awaitingOpen && active.session.isOpen() && onHome
+                && !isActiveTabPrivacyLocked()) {
             urlBar.clearFocus();
             screen.hideKeyboard();
             suggestions.hide();
@@ -1046,6 +1081,13 @@ public class MainActivity extends Activity
 
     private void openUrlInNewTab(String url, boolean privateMode) {
         if (url == null || url.trim().isEmpty() || destroying || tabManager == null) return;
+        if (privateMode && hasLockedPrivateTabs(this)) {
+            IncognitoLockController.requestUnlock(this, () -> {
+                onIncognitoUnlocked();
+                openUrlInNewTab(url, true);
+            }, null);
+            return;
+        }
         addNewTab(null, privateMode);
         suggestions.setText("");
         urlBar.clearFocus();
@@ -1140,6 +1182,10 @@ public class MainActivity extends Activity
     private void navigateToUrl(String url) {
         Tab t = tabManager.getActiveTab();
         if (t == null) return;
+        if (isActiveTabPrivacyLocked()) {
+            IncognitoLockController.requestUnlock(this, this::onIncognitoUnlocked, null);
+            return;
+        }
         screen.showHomePanel(false);
         t.session.loadUri(url);
     }
@@ -1273,7 +1319,7 @@ public class MainActivity extends Activity
         }
         openSessionIfNeeded(tab);
         geckoView.setSession(tab.session);
-        tab.session.setActive(isTabForegrounded());
+        tab.session.setActive(!isActiveTabPrivacyLocked() && isTabForegrounded());
         CompositorController cc = tab.session.getCompositorController();
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
         suggestions.hide();
@@ -3354,6 +3400,14 @@ public class MainActivity extends Activity
         if (tabManager == null) return false;
         for (Tab t : tabManager.getTabs()) {
             if (t.isPrivate) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasLockedPrivateTabs(Context ctx) {
+        if (!IncognitoLockController.isLocked(ctx)) return false;
+        for (MainActivity w : WINDOWS) {
+            if (w != null && !w.destroying && w.windowHasPrivateTab()) return true;
         }
         return false;
     }

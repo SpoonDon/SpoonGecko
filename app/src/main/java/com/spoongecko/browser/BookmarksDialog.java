@@ -74,7 +74,7 @@ final class BookmarksDialog {
     void show(final String currentUrl, final String currentTitle,
               final Consumer<String> onNavigate) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
-        if (dialog != null && dialog.isShowing()) return;
+        if (dialog != null) return;
 
         final Dialog d = new Dialog(activity);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -107,6 +107,7 @@ final class BookmarksDialog {
         list.setAdapter(adapter);
         final boolean[] selectionMode = {false};
         final Set<String> selectedUrls = new HashSet<>();
+        final boolean[] shownOnce = {false};
 
         final Runnable updateUiState = () -> {
             final boolean none = adapter.getCount() == 0;
@@ -163,7 +164,14 @@ final class BookmarksDialog {
         };
 
         final Runnable reload = () -> repository.loadAll(items -> {
-            if (dialog != d || activity.isFinishing() || activity.isDestroyed()) return;
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                if (dialog == d) {
+                    dialog = null;
+                    reloadShowing = null;
+                }
+                return;
+            }
+            if (dialog != d) return;
             adapter.setItems(items);
             if (selectionMode[0]) {
                 final Set<String> remaining = new HashSet<>();
@@ -173,6 +181,11 @@ final class BookmarksDialog {
                 selectedUrls.retainAll(remaining);
             }
             updateUiState.run();
+            if (!shownOnce[0]) {
+                shownOnce[0] = true;
+                d.show();
+                followWindowSize(d, list, adapter);
+            }
         });
         reloadShowing = reload;
 
@@ -344,8 +357,6 @@ final class BookmarksDialog {
 
         dialog = d;
         reload.run();
-        d.show();
-        followWindowSize(d, list, adapter);
     }
 
     private void showClearBookmarksDialog(Consumer<ClearDataScope.TimeRange> onClearRange,
@@ -543,11 +554,13 @@ final class BookmarksDialog {
 
     private void fitListHeight(ListView list, BookmarkAdapter adapter) {
         final int max = maxListHeightPx();
-        final int listW = Math.max(dp(120), dialogWidthPx() - dp(32));
+        final int listW = Math.max(dp(120), dialogWidthPx() - dp(36));
         final int widthSpec = View.MeasureSpec.makeMeasureSpec(listW, View.MeasureSpec.EXACTLY);
+        final int dividerH = Math.max(0, list.getDividerHeight());
         int total = list.getPaddingTop() + list.getPaddingBottom();
         View rowView = null;
         for (int i = 0; i < adapter.getCount() && total < max; i++) {
+            if (i > 0 && dividerH > 0) total += dividerH;
             rowView = adapter.getView(i, rowView, list);
             rowView.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
             total += rowView.getMeasuredHeight();

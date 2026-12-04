@@ -115,7 +115,7 @@ final class HistoryDialog {
 
     void show(final Actions actions) {
         if (activity.isFinishing() || activity.isDestroyed() || actions == null) return;
-        if (dialog != null && dialog.isShowing()) return;
+        if (dialog != null) return;
 
         final Dialog d = new Dialog(activity);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -156,6 +156,7 @@ final class HistoryDialog {
         final RowAdapter adapter = new RowAdapter();
         list.setAdapter(adapter);
         final int[] loadGen = {0};
+        final boolean[] shownOnce = {false};
 
         final Runnable refreshControls = () -> {
             final boolean hasItems = adapter.getCount() > 0;
@@ -202,14 +203,22 @@ final class HistoryDialog {
             updateChips(targetMode, modes, chips);
             history.loadRowsAsync(targetMode, LIMIT, new HashSet<>(removed),
                     ZoneId.systemDefault(), Locale.getDefault(), rows -> {
-                        if (token != loadGen[0] || dialog != d
-                                || activity.isFinishing() || activity.isDestroyed()) {
+                        if (activity.isFinishing() || activity.isDestroyed()) {
+                            if (dialog == d) dialog = null;
+                            return;
+                        }
+                        if (token != loadGen[0] || dialog != d) {
                             return;
                         }
                         adapter.set(rows);
                         updateEmptyState.run();
                         if (!rows.isEmpty()) {
                             list.setSelection(0);
+                        }
+                        if (!shownOnce[0]) {
+                            shownOnce[0] = true;
+                            d.show();
+                            followWindowSize(d, list, adapter);
                         }
                     });
         };
@@ -385,8 +394,6 @@ final class HistoryDialog {
         });
         dialog = d;
         load.run();
-        d.show();
-        followWindowSize(d, list, adapter);
     }
 
     private void showClearHistoryDialog(Consumer<ClearDataScope.TimeRange> onClearRange,
@@ -735,12 +742,14 @@ final class HistoryDialog {
      */
     private void fitListHeight(ListView list, RowAdapter adapter) {
         final int max = maxListHeightPx();
-        final int listW = Math.max(dp(120), dialogWidthPx() - dp(32));
+        final int listW = Math.max(dp(120), dialogWidthPx() - dp(36));
         final int widthSpec = View.MeasureSpec.makeMeasureSpec(listW, View.MeasureSpec.EXACTLY);
+        final int dividerH = Math.max(0, list.getDividerHeight());
         int total = list.getPaddingTop() + list.getPaddingBottom();
         View headerView = null;
         View itemView = null;
         for (int i = 0; i < adapter.getCount() && total < max; i++) {
+            if (i > 0 && dividerH > 0) total += dividerH;
             final boolean isHeader = adapter.getItem(i).isHeader();
             final View row = adapter.getView(i, isHeader ? headerView : itemView, list);
             if (isHeader) headerView = row;

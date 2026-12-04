@@ -1999,7 +1999,10 @@ final class FilePicker {
             if (isUnderContextDir(path, context.getFilesDir())
                     || isUnderContextDir(path, context.getCacheDir())
                     || isUnderContextDir(path, context.getCodeCacheDir())
-                    || isUnderContextDir(path, context.getNoBackupFilesDir())) {
+                    || isUnderContextDir(path, context.getNoBackupFilesDir())
+                    || isUnderContextDir(path, context.getExternalFilesDir(null))
+                    || isUnderContextDir(path, context.getExternalCacheDir())
+                    || isUnderContextDir(path, context.getObbDir())) {
                 return true;
             }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {

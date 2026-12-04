@@ -1704,11 +1704,11 @@ public final class ExtensionManager {
 
             surfaceRef.setSession(sessionRef);
             sessionRef.open(runtime);
-            dialog.show();
             // [RESIZE] 340dp x 420dp, but never more than 90% of the app window, and worked out
             // again if the window is resized while the popup is open.
             fitActionPopup(activity, dialog);
             DialogFit.followResize(activity, dialog, () -> fitActionPopup(activity, dialog));
+            dialog.show();
             // [P3] One tracker owns the dismiss event: releases the view, closes the popup
             // session, AND removes the dialog from dialogsByActivity.
             trackDialog(activity, dialog, () -> {
@@ -2130,8 +2130,8 @@ public final class ExtensionManager {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
-        dialog.show();
         DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, null);
+        dialog.show();
         trackDialog(activity, dialog, onDismiss);
         return dialog;
     }

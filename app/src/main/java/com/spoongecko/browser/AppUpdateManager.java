@@ -788,11 +788,11 @@ final class AppUpdateManager {
             activity.finish();
             return;
         }
-        final Intent intent = new Intent(activity, MainActivity.class)
+        final Intent intent = MainActivity.markInternalIntent(new Intent(activity, MainActivity.class)
                 .setAction(Intent.ACTION_VIEW)
                 .setData(Uri.parse(target))
                 .putExtra(MainActivity.EXTRA_OPEN_MODE, MainActivity.OPEN_MODE_NEW_TAB)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         activity.startActivity(intent);
         activity.finish();
     }
@@ -893,8 +893,8 @@ final class AppUpdateManager {
             final List<Dialog> tracked = ACTIVE_DIALOGS.get(activity);
             if (tracked != null) tracked.remove(dialog);
         });
-        dialog.show();
         DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, null);
+        dialog.show();
         return dialog;
     }
 

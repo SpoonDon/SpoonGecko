@@ -161,7 +161,7 @@ final class IncognitoLockController {
                 activity.getString(R.string.incognito_lock_prompt_subtitle));
         if (intent == null) {
             authInProgress = false;
-            unlockedThisSession = true;
+            if (onFail != null) onFail.run();
             return;
         }
         try {

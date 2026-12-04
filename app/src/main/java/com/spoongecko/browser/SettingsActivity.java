@@ -1399,10 +1399,10 @@ public class SettingsActivity extends Activity {
         }
         final String lower = trimmed.toLowerCase(Locale.ROOT);
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            final Intent intent = new Intent(this, MainActivity.class)
+            final Intent intent = MainActivity.markInternalIntent(new Intent(this, MainActivity.class)
                     .setAction(Intent.ACTION_VIEW)
                     .setData(Uri.parse(trimmed))
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             if (openMode != null) {
                 intent.putExtra(MainActivity.EXTRA_OPEN_MODE, openMode);
             }
@@ -1425,7 +1425,8 @@ public class SettingsActivity extends Activity {
             openHistoryUrl(trimmed, MainActivity.OPEN_MODE_NEW_TAB);
             return;
         }
-        final Intent intent = new Intent(this, BrowserWindowActivity.class);
+        final Intent intent = MainActivity.markInternalIntent(
+                new Intent(this, BrowserWindowActivity.class));
         intent.putExtra(MainActivity.EXTRA_START_PRIVATE, incognito);
         intent.putExtra(MainActivity.EXTRA_INITIAL_URL, trimmed);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT

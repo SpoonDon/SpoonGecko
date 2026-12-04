@@ -349,7 +349,7 @@ public final class BrowserDelegates {
                 final String uri = request.uri;
                 final String scheme = uriScheme(uri);
                 if (scheme == null || BROWSER_SCHEMES.contains(scheme)) {
-                    if ("file".equals(scheme) && request.triggerUri != null) {
+                    if ("file".equals(scheme) && !request.isDirectNavigation) {
                         final String triggerScheme = uriScheme(request.triggerUri);
                         if (!"file".equals(triggerScheme)) {
                             return GeckoResult.deny();
@@ -562,15 +562,29 @@ public final class BrowserDelegates {
     }
 
     private static String resolveManifestUrl(String baseUrl, String rawSrc) {
-        if (rawSrc.startsWith("http://") || rawSrc.startsWith("https://")
-                || rawSrc.startsWith("data:image/")) {
-            return rawSrc;
+        if (rawSrc == null || rawSrc.isEmpty()) return null;
+        final String lowerRaw = rawSrc.toLowerCase(Locale.ROOT);
+        if (lowerRaw.startsWith("data:image/")) {
+            return lowerRaw.startsWith("data:image/svg") ? null : rawSrc;
         }
-        if (baseUrl == null || baseUrl.isEmpty()) return null;
-        try {
-            return URI.create(baseUrl).resolve(rawSrc).toString();
-        } catch (IllegalArgumentException e) {
-            return null;
+        final String resolved;
+        if (lowerRaw.startsWith("http://") || lowerRaw.startsWith("https://")) {
+            resolved = rawSrc;
+        } else {
+            if (baseUrl == null || baseUrl.isEmpty()) return null;
+            try {
+                resolved = URI.create(baseUrl).resolve(rawSrc).toString();
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
         }
+        final String lower = resolved.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            return resolved;
+        }
+        if (lower.startsWith("data:image/") && !lower.startsWith("data:image/svg")) {
+            return resolved;
+        }
+        return null;
     }
 }

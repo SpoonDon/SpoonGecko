@@ -515,11 +515,13 @@ final class TranslateDialogs {
     /** The list is as tall as its rows, up to a limit (a ListView ignores maxHeight). */
     private void fitHeight(ListView list, BaseAdapter adapter) {
         final int max = maxListHeight();
-        final int listW = Math.max(dp(120), (int) (DialogFit.windowWidth(activity) * 0.92f) - dp(32));
+        final int listW = Math.max(dp(120), (int) (DialogFit.windowWidth(activity) * 0.92f) - dp(36));
         final int widthSpec = View.MeasureSpec.makeMeasureSpec(listW, View.MeasureSpec.EXACTLY);
+        final int dividerH = Math.max(0, list.getDividerHeight());
         int total = list.getPaddingTop() + list.getPaddingBottom();
         View row = null;
         for (int i = 0; i < adapter.getCount() && total < max; i++) {
+            if (i > 0 && dividerH > 0) total += dividerH;
             row = adapter.getView(i, row, list);
             row.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
             total += row.getMeasuredHeight();
