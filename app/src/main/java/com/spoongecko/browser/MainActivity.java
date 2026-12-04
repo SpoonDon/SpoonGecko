@@ -2,7 +2,7 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.DownloadManager;
 import android.content.ComponentCallbacks2;
 import android.content.Context;
@@ -10,6 +10,8 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.PorterDuff;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -27,7 +29,10 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -40,12 +45,14 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.mozilla.geckoview.CompositorController;
 import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoView;
+import org.mozilla.geckoview.StorageController;
 import org.mozilla.geckoview.WebResponse;
 
 import java.io.File;
@@ -177,13 +184,20 @@ public class MainActivity extends Activity
     private boolean leavingWithNoTabs = false;
     private GeckoSession.PermissionDelegate.Callback pendingPermissionCallback;
 
+    private View incognitoLockOverlay;
+    private boolean pendingSwitcherAfterUnlock = false;
+    private boolean autoPromptedForCurrentLock = false;
+    private int lastSecIconVis = -1;
+    private int lastActionBtnVis = -1;
+
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
     private String pendingLocalNetworkUrl;
     /** [LAN] Address to load when the user returns from Settings with access granted. */
     private String retryAfterSettingsUrl;
-    /** [LAN] The local-network dialogs while they are up: onDestroy() closes them. */
-    private AlertDialog localNetworkPrompt;
-    private AlertDialog localNetworkDenied;
+    /** [LAN] & Site Info dialogs while up: onDestroy() closes them cleanly. */
+    private Dialog localNetworkPrompt;
+    private Dialog localNetworkDenied;
+    private Dialog siteInfoDialog;
 
     /** True while this activity is being destroyed — blocks tab revival below. */
     private boolean destroying = false;
@@ -342,6 +356,37 @@ public class MainActivity extends Activity
         ImageButton menuButton = findViewById(R.id.menu_button);
         ListView suggestionsList = findViewById(R.id.suggestions_list);
         extensionActions = findViewById(R.id.extension_actions);
+        incognitoLockOverlay = findViewById(R.id.incognito_lock_overlay);
+
+        DialogFit.capContentWidth(findViewById(R.id.home_content_column), 560, 24);
+        DialogFit.capContentWidth(findViewById(R.id.incognito_lock_card), 380, 0);
+
+        final View urlContainer = findViewById(R.id.url_input_container);
+        if (urlContainer != null) {
+            urlContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                    refreshUrlContainerTouchDelegates();
+                }
+            });
+        }
+        if (urlSecurityIcon != null) {
+            urlSecurityIcon.setOnClickListener(v -> showSiteInfoDialog());
+        }
+        final View unlockBtn = findViewById(R.id.btn_unlock_incognito);
+        if (unlockBtn != null) {
+            unlockBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                IncognitoLockController.requestUnlock(this, this::onIncognitoUnlocked, null);
+            });
+        }
+        final View openNormalBtn = findViewById(R.id.btn_incognito_open_normal);
+        if (openNormalBtn != null) {
+            openNormalBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                pendingSwitcherAfterUnlock = false;
+                newTab(false);
+            });
+        }
 
         geckoView.setBackgroundColor(android.graphics.Color.BLACK);
         history = new HistoryStore(this);
@@ -646,9 +691,16 @@ public class MainActivity extends Activity
                 updateUrlBarDecorations();
             }
         });
+        setupUrlBarTabSwipeGesture();
 
         tabButton.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (windowHasPrivateTab() && IncognitoLockController.isLocked(this)) {
+                pendingSwitcherAfterUnlock = true;
+                IncognitoLockController.requestUnlock(this, this::onIncognitoUnlocked,
+                        () -> pendingSwitcherAfterUnlock = false);
+                return;
+            }
             tabSwitcher.open();
         });   // [TABS]
         forwardButton.setOnClickListener(v -> {
@@ -932,6 +984,9 @@ public class MainActivity extends Activity
     }
 
     private void newTab(boolean privateMode) {
+        if (privateMode) {
+            askForIncognitoNotificationPermissionOnce();
+        }
         addNewTab(null, privateMode);
         suggestions.setText("");
         screen.showHomePanel(true);
@@ -1108,12 +1163,17 @@ public class MainActivity extends Activity
     public void updateToolbarState() {
         Tab t = tabManager.getActiveTab();
         runOnUiThread(() -> {
-            boolean fwd = t != null && t.canGoForward;
+            final boolean locked = isActiveTabPrivacyLocked();
+            boolean fwd = !locked && t != null && t.canGoForward;
             forwardButton.setAlpha(fwd ? 1f : 0.35f);
             forwardButton.setEnabled(fwd);
             // [F14] Always mirror tab.url into the bar — also when empty —
             // so a stale "about:blank" can never survive there.
-            if (t != null && !urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), t.url)) {
+            if (locked) {
+                if (!urlBar.hasFocus() && urlBar.getText().length() > 0) {
+                    suggestions.setText("");
+                }
+            } else if (t != null && !urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), t.url)) {
                 suggestions.setText(t.url);
             }
             updateUrlBarDecorations();
@@ -1172,6 +1232,8 @@ public class MainActivity extends Activity
         if (!hasPrivateTab) {
             DownloadEngine.get(this).clearPrivateFinishedEntries();
         }
+        syncIncognitoNotification(this);
+        updateIncognitoLockUi();
         if (tabManager.count() == 0 && !leavingWithNoTabs) newTab();
     }
 
@@ -1221,6 +1283,7 @@ public class MainActivity extends Activity
         updateToolbarState();
         updateTabCount();
         applyPrivacyUi(tab);   // [INCOGNITO]
+        updateIncognitoLockUi();
         ExtensionManager.get().setActiveSession(tab.session);   // tabs.onActivated
         updatePriority(tab);
     }
@@ -1931,16 +1994,17 @@ public class MainActivity extends Activity
             return;
         }
         pendingLocalNetworkUrl = uri;
-        localNetworkPrompt = new AlertDialog.Builder(this)
-                .setTitle("Allow local network access?")
-                .setMessage("This address is on your local network, such as your router. "
-                        + "Android needs your permission before SpoonGecko can connect to "
-                        + "devices on it.")
-                .setPositiveButton("Continue", (d, w) -> requestPermissions(
-                        new String[]{LocalNetworkAccess.PERMISSION}, REQ_LOCAL_NETWORK))
-                .setNegativeButton("Not now", (d, w) -> cancelLocalNetworkRequest())
-                .setOnCancelListener(d -> cancelLocalNetworkRequest())
-                .show();
+        closeDialog(localNetworkPrompt);
+        localNetworkPrompt = BrowserDialogs.showGlassMessageDialog(
+                this,
+                getString(R.string.lan_prompt_title),
+                getString(R.string.lan_prompt_message),
+                getString(R.string.action_continue),
+                BrowserDialogs.BTN_PRIMARY,
+                () -> requestPermissions(new String[]{LocalNetworkAccess.PERMISSION}, REQ_LOCAL_NETWORK),
+                getString(R.string.action_not_now),
+                this::cancelLocalNetworkRequest,
+                this::cancelLocalNetworkRequest);
     }
 
     private void cancelLocalNetworkRequest() {
@@ -1951,12 +2015,14 @@ public class MainActivity extends Activity
 
     private void showLocalNetworkDenied(final String url) {
         if (destroying || isFinishing()) return;
-        localNetworkDenied = new AlertDialog.Builder(this)
-                .setTitle("Local network access is off")
-                .setMessage("Without it Android blocks SpoonGecko from reaching your router and "
-                        + "other devices on your network. You can turn it on under Permissions "
-                        + "\u203a Nearby devices.")
-                .setPositiveButton("Open settings", (d, w) -> {
+        closeDialog(localNetworkDenied);
+        localNetworkDenied = BrowserDialogs.showGlassMessageDialog(
+                this,
+                getString(R.string.lan_denied_title),
+                getString(R.string.lan_denied_message),
+                getString(R.string.action_open_settings),
+                BrowserDialogs.BTN_PRIMARY,
+                () -> {
                     retryAfterSettingsUrl = url;
                     try {
                         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -1965,14 +2031,20 @@ public class MainActivity extends Activity
                         Log.w(TAG, "open app settings failed", e);
                         retryAfterSettingsUrl = null;
                     }
-                })
-                .setNegativeButton("Not now", null)
-                .show();
+                },
+                getString(R.string.action_not_now),
+                null,
+                null);
     }
 
-    /** Closes a local-network dialog that is still up (nothing happens to one that is gone). */
-    private static void closeDialog(AlertDialog d) {
-        if (d != null) d.dismiss();
+    /** Closes a dialog that is still up cleanly. */
+    private static void closeDialog(Dialog d) {
+        if (d != null) {
+            try {
+                if (d.isShowing()) d.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2236,11 +2308,13 @@ public class MainActivity extends Activity
         final Tab t = tabManager.getActiveTab();
         final boolean focused = urlBar.hasFocus();
         final boolean onHome = screen.isHomePanelVisible();
+        final boolean locked = isActiveTabPrivacyLocked();
         final String tabUrl = t != null && t.url != null ? t.url : "";
         final boolean hasUrl = !TextUtils.isEmpty(tabUrl);
 
         if (urlFavicon != null) {
             final boolean showFavicon = !destroying
+                    && !locked
                     && !focused
                     && !onHome
                     && hasUrl
@@ -2259,23 +2333,46 @@ public class MainActivity extends Activity
             }
         }
 
+        boolean touchDelegateDirty = false;
+
         if (urlSecurityIcon != null) {
-            final boolean showHttps = !destroying
-                    && !focused
-                    && !onHome
-                    && hasUrl
-                    && tabUrl.toLowerCase(Locale.ROOT).startsWith("https://");
-            final int targetVis = showHttps ? View.VISIBLE : View.GONE;
+            final boolean showSiteBadge = !destroying && !locked && !focused && !onHome && hasUrl;
+            final int targetVis = showSiteBadge ? View.VISIBLE : View.GONE;
+            if (showSiteBadge) {
+                final String lower = tabUrl.toLowerCase(Locale.ROOT);
+                if (lower.startsWith("https://")) {
+                    urlSecurityIcon.setImageResource(R.drawable.ic_lock);
+                    urlSecurityIcon.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
+                    urlSecurityIcon.setContentDescription(getString(R.string.cd_secure_connection));
+                } else if (lower.startsWith("http://")) {
+                    urlSecurityIcon.setImageResource(R.drawable.ic_info);
+                    final boolean localHost = LocalAddress.isOverrideEligible(LocalAddress.hostOf(tabUrl));
+                    urlSecurityIcon.setColorFilter(localHost ? 0x99FFFFFF : 0xFFF59E0B, PorterDuff.Mode.SRC_IN);
+                    urlSecurityIcon.setContentDescription(getString(R.string.cd_insecure_connection));
+                } else {
+                    urlSecurityIcon.setImageResource(R.drawable.ic_info);
+                    urlSecurityIcon.setColorFilter(0x99FFFFFF, PorterDuff.Mode.SRC_IN);
+                    urlSecurityIcon.setContentDescription(getString(R.string.cd_site_info));
+                }
+            }
             if (urlSecurityIcon.getVisibility() != targetVis) {
                 urlSecurityIcon.setVisibility(targetVis);
+            }
+            if (lastSecIconVis != targetVis) {
+                lastSecIconVis = targetVis;
+                touchDelegateDirty = true;
             }
         }
 
         if (urlActionButton != null) {
-            if (focused) {
+            if (locked) {
+                if (urlActionButton.getVisibility() != View.GONE) {
+                    urlActionButton.setVisibility(View.GONE);
+                }
+            } else if (focused) {
                 if (urlBar.getText().length() > 0) {
                     urlActionButton.setImageResource(R.drawable.ic_close);
-                    urlActionButton.setContentDescription("Clear address");
+                    urlActionButton.setContentDescription(getString(R.string.cd_clear_address));
                     if (urlActionButton.getVisibility() != View.VISIBLE) {
                         urlActionButton.setVisibility(View.VISIBLE);
                     }
@@ -2284,13 +2381,22 @@ public class MainActivity extends Activity
                 }
             } else if (!onHome && hasUrl) {
                 urlActionButton.setImageResource(R.drawable.ic_retry);
-                urlActionButton.setContentDescription("Reload page");
+                urlActionButton.setContentDescription(getString(R.string.cd_reload_page));
                 if (urlActionButton.getVisibility() != View.VISIBLE) {
                     urlActionButton.setVisibility(View.VISIBLE);
                 }
             } else if (urlActionButton.getVisibility() != View.GONE) {
                 urlActionButton.setVisibility(View.GONE);
             }
+            final int actVis = urlActionButton.getVisibility();
+            if (lastActionBtnVis != actVis) {
+                lastActionBtnVis = actVis;
+                touchDelegateDirty = true;
+            }
+        }
+
+        if (touchDelegateDirty) {
+            refreshUrlContainerTouchDelegates();
         }
     }
 
@@ -2412,7 +2518,10 @@ public class MainActivity extends Activity
                 requestCode, permissions, grantResults)) {
             return;
         }
-        if (requestCode == REQ_POST_NOTIFICATIONS) return;   // [MEDIA] nothing to do; the next update shows it
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            syncIncognitoNotification(this);
+            return;
+        }
         if (requestCode == REQ_LOCAL_NETWORK) {
             final String url = pendingLocalNetworkUrl;
             pendingLocalNetworkUrl = null;
@@ -2448,6 +2557,14 @@ public class MainActivity extends Activity
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (IncognitoLockController.handleActivityResult(requestCode, resultCode)) {
+            if (!IncognitoLockController.isLocked(this)) {
+                onIncognitoUnlocked();
+            } else {
+                pendingSwitcherAfterUnlock = false;
+            }
+            return;
+        }
         if (AppUpdateManager.handleActivityResult(this, requestCode)) {
             return;
         }
@@ -2638,11 +2755,23 @@ public class MainActivity extends Activity
             tabManager.notifyActiveChanged();
         }
         if (t != null) {
-            t.session.setActive(true);
+            final boolean privLocked = t.isPrivate && IncognitoLockController.isLocked(this);
+            t.session.setActive(!privLocked);
             updatePriority(t);   // HIGH: it is the visible tab (see updatePriority)
             if (!claimedExtension && !t.awaitingOpen && t.session.isOpen()) {
                 ExtensionManager.get().setActiveSession(t.session);
             }
+        }
+        updateIncognitoLockUi();
+        if (isActiveTabPrivacyLocked()
+                && !autoPromptedForCurrentLock
+                && !IncognitoLockController.isAuthInProgress()) {
+            autoPromptedForCurrentLock = true;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (!destroying && !isFinishing() && resumed && isActiveTabPrivacyLocked()) {
+                    IncognitoLockController.requestUnlock(this, this::onIncognitoUnlocked, null);
+                }
+            });
         }
         if (fullScreenTab != null && fullScreenTab == t && screen != null) {
             screen.setFullScreenMode(true);
@@ -2702,6 +2831,17 @@ public class MainActivity extends Activity
     @Override protected void onStop() {
         started = false;
         resumed = false;
+        boolean anyForegroundWindow = false;
+        for (MainActivity w : WINDOWS) {
+            if (w != null && w.started && !w.destroying && !w.isFinishing()) {
+                anyForegroundWindow = true;
+                break;
+            }
+        }
+        IncognitoLockController.lockIfBackgrounded(this, anyForegroundWindow);
+        if (IncognitoLockController.isLocked(this)) {
+            autoPromptedForCurrentLock = false;
+        }
         ExtensionManager.get().clearCurrentActivity(this);
         final MainActivity fallback = getTopActiveWindow();
         if (fallback != null && (fallback.hasWindowFocus() || fallback.resumed)) {
@@ -2843,6 +2983,7 @@ public class MainActivity extends Activity
         AppUpdateManager.dismissDialogs(this);
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
+        closeDialog(siteInfoDialog);
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window
         // that is still open keeps (or, once in front, takes over) its own.
         if (translatorOwner == this) {
@@ -2860,6 +3001,7 @@ public class MainActivity extends Activity
             tabManager.setListener(null);   // fix for the destroy-revive loop (C4)
             tabManager.closeAll();
         }
+        syncIncognitoNotification(this);
         if (!lastWindow) {
             // The listener may have been this window's: hand it to a window that is still open,
             // and forget the media of the tabs that were just closed.
@@ -2889,5 +3031,431 @@ public class MainActivity extends Activity
                 && fullScreenTab == tabManager.getActiveTab() && screen != null) {
             screen.reapplyFullScreenInsets();
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Site Info, URL swipe tab switching, TouchDelegates & Incognito UX
+    // ------------------------------------------------------------------
+
+    private void showSiteInfoDialog() {
+        if (destroying || isFinishing() || tabManager == null) return;
+        final Tab t = tabManager.getActiveTab();
+        if (t == null || TextUtils.isEmpty(t.url)) return;
+        closeDialog(siteInfoDialog);
+
+        final String url = t.url;
+        final String lower = url.toLowerCase(Locale.ROOT);
+        final String rawHost = LocalAddress.hostOf(url);
+        final String displayHost = (rawHost == null || rawHost.isEmpty()) ? url : rawHost;
+        final boolean isHttp = lower.startsWith("http://");
+        final boolean isHttps = lower.startsWith("https://");
+        final boolean isExtension = lower.startsWith("moz-extension://") || lower.startsWith("extension://");
+        final boolean isLocal = LocalAddress.isOverrideEligible(rawHost);
+
+        final LinearLayout content = BrowserDialogs.glassContent(this);
+        final TextView titleView = BrowserDialogs.glassTitle(this, displayHost);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        content.addView(titleView);
+
+        final TextView urlView = new TextView(this);
+        urlView.setText(url);
+        urlView.setTextColor(0x99FFFFFF);
+        urlView.setTextSize(12f);
+        urlView.setMaxLines(2);
+        urlView.setEllipsize(TextUtils.TruncateAt.END);
+        final LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = BrowserDialogs.dp(this, 4);
+        content.addView(urlView, ulp);
+
+        final int statusTextRes;
+        final int statusColor;
+        final int statusIconRes;
+        if (isHttps) {
+            statusTextRes = R.string.site_info_secure;
+            statusColor = 0xFF64B5FF;
+            statusIconRes = R.drawable.ic_lock;
+        } else if (isHttp && isLocal) {
+            statusTextRes = R.string.site_info_local;
+            statusColor = 0xD9FFFFFF;
+            statusIconRes = R.drawable.ic_info;
+        } else if (isHttp) {
+            statusTextRes = R.string.site_info_insecure;
+            statusColor = 0xFFF59E0B;
+            statusIconRes = R.drawable.ic_info;
+        } else if (isExtension) {
+            statusTextRes = R.string.site_info_extension;
+            statusColor = 0xD9FFFFFF;
+            statusIconRes = R.drawable.ic_info;
+        } else {
+            statusTextRes = R.string.site_info_internal;
+            statusColor = 0xD9FFFFFF;
+            statusIconRes = R.drawable.ic_info;
+        }
+
+        final LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setBackgroundResource(R.drawable.bg_chip);
+        final int pad = BrowserDialogs.dp(this, 12);
+        statusRow.setPadding(pad, BrowserDialogs.dp(this, 10), pad, BrowserDialogs.dp(this, 10));
+        final LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = BrowserDialogs.dp(this, 12);
+        content.addView(statusRow, srlp);
+
+        final ImageView statusIcon = new ImageView(this);
+        statusIcon.setImageResource(statusIconRes);
+        statusIcon.setColorFilter(statusColor, PorterDuff.Mode.SRC_IN);
+        final LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(
+                BrowserDialogs.dp(this, 18), BrowserDialogs.dp(this, 18));
+        silp.setMarginEnd(BrowserDialogs.dp(this, 10));
+        statusRow.addView(statusIcon, silp);
+
+        final TextView statusLabel = new TextView(this);
+        statusLabel.setText(getString(statusTextRes));
+        statusLabel.setTextColor(statusColor);
+        statusLabel.setTextSize(13.5f);
+        statusLabel.setTypeface(null, Typeface.BOLD);
+        statusRow.addView(statusLabel);
+
+        final TextView etpLabel = BrowserDialogs.glassMessage(
+                this,
+                getString(R.string.site_info_etp_label,
+                        BrowserSettings.getTrackingLevel(this).displayName));
+        final LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.topMargin = BrowserDialogs.dp(this, 10);
+        content.addView(etpLabel, elp);
+
+        if ((isHttp || isHttps) && !isLocal) {
+            final boolean httpsOnlyOn = BrowserSettings.isHttpsOnlyMode(this);
+            final boolean bypassed = httpsOnlyOn && HttpsOnlyController.isHostAllowedForSession(url);
+            final int httpsTextRes = bypassed ? R.string.site_info_https_only_bypassed
+                    : (httpsOnlyOn ? R.string.site_info_https_only_on : R.string.site_info_https_only_off);
+            final TextView httpsLabel = BrowserDialogs.glassMessage(this, getString(httpsTextRes));
+            final LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hlp.topMargin = BrowserDialogs.dp(this, 4);
+            content.addView(httpsLabel, hlp);
+
+            if (isHttp) {
+                final TextView upgradeBtn = BrowserDialogs.glassButton(
+                        this,
+                        getString(bypassed ? R.string.site_info_reenable_https : R.string.site_info_try_https),
+                        BrowserDialogs.BTN_PRIMARY);
+                final LinearLayout.LayoutParams ublp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(this, 48));
+                ublp.topMargin = BrowserDialogs.dp(this, 12);
+                upgradeBtn.setOnClickListener(v -> {
+                    closeDialog(siteInfoDialog);
+                    HttpsOnlyController.disallowHostForSession(url);
+                    final String httpsTarget = HttpsOnlyController.toHttps(url);
+                    if (httpsTarget != null) {
+                        navigateToUrl(httpsTarget);
+                    }
+                });
+                content.addView(upgradeBtn, ublp);
+            }
+        }
+
+        if ((isHttp || isHttps) && rawHost != null && !rawHost.isEmpty()) {
+            final TextView clearSiteBtn = BrowserDialogs.glassButton(
+                    this, getString(R.string.site_info_clear_data), BrowserDialogs.BTN_DANGER);
+            final LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(this, 48));
+            cslp.topMargin = BrowserDialogs.dp(this, 10);
+            clearSiteBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                if (sRuntime != null) {
+                    final long flags = StorageController.ClearFlags.COOKIES
+                            | StorageController.ClearFlags.DOM_STORAGES
+                            | StorageController.ClearFlags.SITE_DATA;
+                    sRuntime.getStorageController().clearDataFromHost(rawHost, flags);
+                }
+                Toast.makeText(this,
+                        getString(R.string.site_info_data_cleared, rawHost),
+                        Toast.LENGTH_SHORT).show();
+                closeDialog(siteInfoDialog);
+            });
+            content.addView(clearSiteBtn, cslp);
+        }
+
+        final TextView settingsBtn = BrowserDialogs.glassButton(
+                this, getString(R.string.site_info_privacy_settings), BrowserDialogs.BTN_NEUTRAL);
+        final TextView closeBtn = BrowserDialogs.glassButton(
+                this, getString(R.string.action_close), BrowserDialogs.BTN_PRIMARY);
+        content.addView(BrowserDialogs.glassButtonRow(this, settingsBtn, closeBtn));
+
+        final Dialog d = BrowserDialogs.createGlassDialog(this, content, true, 0.88f);
+        settingsBtn.setOnClickListener(v -> {
+            d.dismiss();
+            onShowSettings();
+        });
+        closeBtn.setOnClickListener(v -> d.dismiss());
+        d.setOnDismissListener(x -> {
+            if (siteInfoDialog == d) siteInfoDialog = null;
+        });
+        siteInfoDialog = d;
+        d.show();
+    }
+
+    private void setupUrlBarTabSwipeGesture() {
+        if (urlBar == null) return;
+        final float density = getResources().getDisplayMetrics().density;
+        final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        final float maxVisualShift = 44f * density;
+        final float switchThreshold = 48f * density;
+
+        urlBar.setOnTouchListener(new View.OnTouchListener() {
+            private float downX;
+            private float downY;
+            private boolean dragging;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (urlBar.hasFocus()
+                        || destroying
+                        || tabManager == null
+                        || tabManager.count() <= 1
+                        || (tabSwitcher != null && tabSwitcher.isShowing())
+                        || isActiveTabPrivacyLocked()) {
+                    if (dragging) {
+                        resetUrlDragVisual(v);
+                        dragging = false;
+                    }
+                    return false;
+                }
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getRawX();
+                        downY = event.getRawY();
+                        dragging = false;
+                        return false;
+                    case MotionEvent.ACTION_MOVE: {
+                        final float dx = event.getRawX() - downX;
+                        final float dy = event.getRawY() - downY;
+                        if (!dragging) {
+                            if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.4f) {
+                                dragging = true;
+                                if (v.getParent() != null) {
+                                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                                }
+                                v.cancelLongPress();
+                            }
+                        }
+                        if (dragging) {
+                            final float shift = Math.max(-maxVisualShift,
+                                    Math.min(maxVisualShift, dx * 0.35f));
+                            v.setTranslationX(shift);
+                            v.setAlpha(Math.max(0.55f,
+                                    1f - (Math.abs(shift) / maxVisualShift) * 0.35f));
+                            return true;
+                        }
+                        return false;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        if (!dragging) return false;
+                        final float dx = event.getRawX() - downX;
+                        final boolean completed = event.getActionMasked() == MotionEvent.ACTION_UP;
+                        dragging = false;
+                        resetUrlDragVisual(v);
+                        if (completed && Math.abs(dx) >= switchThreshold) {
+                            final int count = tabManager.count();
+                            final int active = tabManager.getActiveIndex();
+                            if (count > 1 && active >= 0) {
+                                final int next = dx < 0
+                                        ? (active + 1) % count
+                                        : (active - 1 + count) % count;
+                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                                final Tab targetTab = tabManager.getTabs().get(next);
+                                if (targetTab.isPrivate && IncognitoLockController.isLocked(MainActivity.this)) {
+                                    tabManager.switchTo(next);
+                                    IncognitoLockController.requestUnlock(
+                                            MainActivity.this,
+                                            MainActivity.this::onIncognitoUnlocked,
+                                            null);
+                                } else {
+                                    tabManager.switchTo(next);
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                    default:
+                        return false;
+                }
+            }
+
+            private void resetUrlDragVisual(View v) {
+                v.animate().translationX(0f).alpha(1f).setDuration(140).start();
+            }
+        });
+    }
+
+    private void refreshUrlContainerTouchDelegates() {
+        final View container = findViewById(R.id.url_input_container);
+        if (container == null) return;
+        container.post(() -> {
+            if (destroying || container.getWidth() <= 0 || container.getHeight() <= 0) return;
+            final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
+            final List<TouchDelegate> list = new ArrayList<>();
+            addExpandedTouchDelegate(list, container, urlSecurityIcon, minSize);
+            addExpandedTouchDelegate(list, container, urlActionButton, minSize);
+            container.setTouchDelegate(list.isEmpty() ? null
+                    : new TouchDelegateComposite(container, list));
+        });
+    }
+
+    private static void addExpandedTouchDelegate(
+            List<TouchDelegate> out, View parent, View child, int minSizePx) {
+        if (child == null || child.getVisibility() != View.VISIBLE) return;
+        final Rect hit = new Rect();
+        child.getHitRect(hit);
+        if (hit.isEmpty()) return;
+        final int padW = Math.max(0, (minSizePx - hit.width() + 1) / 2);
+        final int padH = Math.max(0, (minSizePx - hit.height() + 1) / 2);
+        hit.left = Math.max(0, hit.left - padW);
+        hit.top = Math.max(0, hit.top - padH);
+        hit.right = Math.min(parent.getWidth(), hit.right + padW);
+        hit.bottom = Math.min(parent.getHeight(), hit.bottom + padH);
+        out.add(new TouchDelegate(hit, child));
+    }
+
+    private static final class TouchDelegateComposite extends TouchDelegate {
+        private final List<TouchDelegate> delegates;
+        private TouchDelegate active;
+
+        TouchDelegateComposite(View parent, List<TouchDelegate> delegates) {
+            super(new Rect(), parent);
+            this.delegates = delegates;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            final int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                active = null;
+                for (TouchDelegate d : delegates) {
+                    final MotionEvent copy = MotionEvent.obtain(event);
+                    final boolean handled = d.onTouchEvent(copy);
+                    copy.recycle();
+                    if (handled) {
+                        active = d;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (active != null) {
+                final MotionEvent copy = MotionEvent.obtain(event);
+                final boolean handled = active.onTouchEvent(copy);
+                copy.recycle();
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    active = null;
+                }
+                return handled;
+            }
+            return false;
+        }
+    }
+
+    private boolean windowHasPrivateTab() {
+        if (tabManager == null) return false;
+        for (Tab t : tabManager.getTabs()) {
+            if (t.isPrivate) return true;
+        }
+        return false;
+    }
+
+    private boolean isActiveTabPrivacyLocked() {
+        if (tabManager == null) return false;
+        final Tab t = tabManager.getActiveTab();
+        return t != null && t.isPrivate && IncognitoLockController.isLocked(this);
+    }
+
+    private void updateIncognitoLockUi() {
+        if (incognitoLockOverlay == null || geckoView == null || tabManager == null) return;
+        final boolean locked = isActiveTabPrivacyLocked();
+        final Tab active = tabManager.getActiveTab();
+        if (locked) {
+            if (incognitoLockOverlay.getVisibility() != View.VISIBLE) {
+                incognitoLockOverlay.setVisibility(View.VISIBLE);
+            }
+            if (geckoView.getVisibility() != View.INVISIBLE) {
+                geckoView.setVisibility(View.INVISIBLE);
+            }
+            if (suggestions != null && suggestions.isVisible()) suggestions.hide();
+            if (urlBar != null && urlBar.hasFocus()) urlBar.clearFocus();
+            if (screen != null) screen.hideKeyboard();
+            if (active != null && active.session.isOpen()) {
+                active.session.setActive(false);
+            }
+        } else {
+            autoPromptedForCurrentLock = false;
+            if (incognitoLockOverlay.getVisibility() != View.GONE) {
+                incognitoLockOverlay.setVisibility(View.GONE);
+            }
+            if (geckoView.getVisibility() != View.VISIBLE) {
+                geckoView.setVisibility(View.VISIBLE);
+            }
+            if (active != null && !active.awaitingOpen && active.session.isOpen()) {
+                active.session.setActive(isTabForegrounded());
+            }
+        }
+        updateToolbarState();
+    }
+
+    private void onIncognitoUnlocked() {
+        if (destroying || isFinishing()) return;
+        autoPromptedForCurrentLock = false;
+        updateIncognitoLockUi();
+        if (pendingSwitcherAfterUnlock) {
+            pendingSwitcherAfterUnlock = false;
+            if (tabSwitcher != null) tabSwitcher.open();
+        }
+    }
+
+    private void askForIncognitoNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 || destroying || isFinishing() || !resumed) return;
+        final String perm = "android.permission.POST_NOTIFICATIONS";
+        if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        if (BrowserSettings.wasIncognitoNotificationAsked(this)) return;
+        BrowserSettings.markIncognitoNotificationAsked(this);
+        requestPermissions(new String[]{perm}, REQ_POST_NOTIFICATIONS);
+    }
+
+    static void syncIncognitoNotification(Context ctx) {
+        int privateCount = 0;
+        for (MainActivity w : WINDOWS) {
+            if (w == null || w.destroying || w.tabManager == null) continue;
+            for (Tab t : w.tabManager.getTabs()) {
+                if (t.isPrivate) privateCount++;
+            }
+        }
+        IncognitoSessionHelper.updateNotification(ctx, privateCount);
+    }
+
+    static void closeAllPrivateTabsAcrossWindows() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            Context appCtx = null;
+            for (MainActivity w : new ArrayList<>(WINDOWS)) {
+                if (w == null || w.destroying || w.isFinishing() || w.tabManager == null) continue;
+                if (appCtx == null) appCtx = w.getApplicationContext();
+                final List<Tab> tabs = w.tabManager.getTabs();
+                for (int i = tabs.size() - 1; i >= 0; i--) {
+                    if (tabs.get(i).isPrivate) {
+                        w.tabManager.closeTab(i);
+                    }
+                }
+                w.updateIncognitoLockUi();
+            }
+            IncognitoLockController.unlockForSession();
+            if (appCtx != null) {
+                syncIncognitoNotification(appCtx);
+            }
+        });
     }
 }

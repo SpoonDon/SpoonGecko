@@ -26,7 +26,7 @@
             android:layout_width="38dp"
             android:layout_height="38dp"
             android:gravity="center"
-            android:text="A文"
+            android:text="@string/translate_banner_badge"
             android:textColor="@color/glass_text_primary"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -50,13 +50,13 @@
 
         <ImageButton
             android:id="@+id/tb_close"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:padding="10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:padding="14dp"
             android:src="@drawable/ic_close"
             android:background="?android:attr/selectableItemBackgroundBorderless"
             android:scaleType="centerInside"
-            android:contentDescription="Close" />
+            android:contentDescription="@string/cd_close" />
     </LinearLayout>
 
     <TextView
@@ -126,7 +126,7 @@
             android:paddingBottom="12dp"
             android:gravity="center"
             android:fontFamily="@font/inter"
-            android:text="Options"
+            android:text="@string/translate_banner_options"
             android:textColor="@color/glass_text_primary"
             android:textSize="14sp"
             android:textStyle="bold"

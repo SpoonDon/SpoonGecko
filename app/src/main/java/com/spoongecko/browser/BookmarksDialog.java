@@ -496,7 +496,7 @@ final class BookmarksDialog {
     }
 
     private int dialogWidthPx() {
-        return (int) (windowWidthPx() * WIDTH_FRACTION);
+        return DialogFit.cappedWidth(activity, WIDTH_FRACTION, DialogFit.DEFAULT_MAX_DIALOG_DP);
     }
 
     private int maxListHeightPx() {

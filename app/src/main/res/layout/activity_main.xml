@@ -23,9 +23,9 @@
         <!-- Tab Manager Button (Left) -->
         <FrameLayout
             android:id="@+id/tab_button"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:contentDescription="Tabs"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:contentDescription="@string/cd_tabs"
             android:layout_marginEnd="6dp"
             android:background="@drawable/bg_glass_button"
             android:clickable="true"
@@ -36,7 +36,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center"
-                android:text="1/1"
+                android:text="@string/tab_count_initial"
                 android:textColor="@color/glass_text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -45,23 +45,23 @@
         <!-- Forward Button -->
         <ImageButton
             android:id="@+id/forward_button"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:padding="10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:padding="12dp"
             android:src="@drawable/ic_forward"
             android:background="@drawable/bg_glass_button"
             android:layout_marginEnd="6dp"
             android:scaleType="centerInside"
-            android:contentDescription="Forward" />
+            android:contentDescription="@string/cd_forward" />
 
         <LinearLayout
             android:id="@+id/url_input_container"
             android:layout_width="0dp"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="10dp"
+            android:paddingStart="8dp"
             android:paddingEnd="4dp"
             android:addStatesFromChildren="true"
             android:background="@drawable/bg_glass_input">
@@ -71,27 +71,31 @@
                 android:layout_width="18dp"
                 android:layout_height="18dp"
                 android:layout_marginStart="2dp"
-                android:layout_marginEnd="6dp"
+                android:layout_marginEnd="4dp"
                 android:scaleType="centerCrop"
                 android:visibility="gone"
                 android:contentDescription="@null" />
 
             <ImageView
                 android:id="@+id/url_security_icon"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_marginEnd="6dp"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:padding="6dp"
+                android:layout_marginEnd="2dp"
                 android:src="@drawable/ic_lock"
                 android:tint="@color/glass_accent_blue_text"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
                 android:visibility="gone"
-                android:contentDescription="Secure connection" />
+                android:contentDescription="@string/cd_site_info" />
 
             <EditText
                 android:id="@+id/url_bar"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
-                android:hint="Enter address"
+                android:hint="@string/hint_enter_address"
                 android:fontFamily="@font/inter"
                 android:textColorHint="@color/glass_text_muted"
                 android:textColor="@color/glass_text_primary"
@@ -108,21 +112,21 @@
 
             <ImageButton
                 android:id="@+id/url_action_button"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:padding="9dp"
+                android:layout_width="40dp"
+                android:layout_height="48dp"
+                android:padding="10dp"
                 android:src="@drawable/ic_retry"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:scaleType="centerInside"
                 android:visibility="gone"
-                android:contentDescription="Reload or clear address" />
+                android:contentDescription="@string/cd_reload_or_clear" />
         </LinearLayout>
 
         <!-- Browser/page action buttons added by extensions (managed at runtime) -->
         <LinearLayout
             android:id="@+id/extension_actions"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
+            android:layout_height="48dp"
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:layout_marginStart="6dp"
@@ -131,14 +135,14 @@
         <!-- Menu Button -->
         <ImageButton
             android:id="@+id/menu_button"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:padding="10dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:padding="12dp"
             android:src="@drawable/ic_menu"
             android:background="@drawable/bg_glass_button"
             android:layout_marginStart="6dp"
             android:scaleType="centerInside"
-            android:contentDescription="Menu" />
+            android:contentDescription="@string/cd_menu" />
     </LinearLayout>
 
     <ProgressBar
@@ -183,6 +187,7 @@
             android:background="@drawable/bg_glass_start_backdrop">
 
             <LinearLayout
+                android:id="@+id/home_content_column"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
@@ -196,7 +201,7 @@
                     android:id="@+id/logo_text"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="SpoonGecko"
+                    android:text="@string/app_name"
                     android:textColor="#E6FFFFFF"
                     android:textSize="24sp"
                     android:textStyle="bold"
@@ -211,7 +216,7 @@
                     android:paddingEnd="10dp"
                     android:paddingTop="3dp"
                     android:paddingBottom="3dp"
-                    android:text="INCOGNITO MODE"
+                    android:text="@string/home_incognito_badge"
                     android:fontFamily="@font/inter"
                     android:textColor="@color/glass_incognito_accent_text"
                     android:textSize="10sp"
@@ -228,8 +233,8 @@
                     android:id="@+id/search_bar"
                     android:layout_width="match_parent"
                     android:layout_height="52dp"
-                    android:hint="Search with Brave"
-                    android:contentDescription="Search with Brave"
+                    android:hint="@string/home_search_hint_default"
+                    android:contentDescription="@string/home_search_hint_default"
                     android:fontFamily="@font/inter"
                     android:textColorHint="@color/glass_text_muted"
                     android:textColor="@color/glass_text_primary"
@@ -265,7 +270,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="QUICK ACCESS"
+                            android:text="@string/home_quick_access"
                             android:fontFamily="@font/inter"
                             android:textColor="@color/glass_text_muted"
                             android:textSize="11sp"
@@ -276,11 +281,11 @@
                             android:id="@+id/home_bookmarks_manage"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:gravity="center"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
-                            android:paddingTop="4dp"
-                            android:paddingBottom="4dp"
-                            android:text="Manage"
+                            android:text="@string/action_manage"
                             android:fontFamily="@font/inter"
                             android:textColor="@color/glass_accent_blue_text"
                             android:textSize="12sp"
@@ -301,6 +306,85 @@
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>
+
+        <!-- Incognito Lock Screen Overlay -->
+        <LinearLayout
+            android:id="@+id/incognito_lock_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:padding="28dp"
+            android:elevation="10dp"
+            android:background="@drawable/bg_glass_start_backdrop_incognito"
+            android:clickable="true"
+            android:focusable="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/incognito_lock_card"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:gravity="center_horizontal"
+                android:padding="24dp"
+                android:background="@drawable/bg_glass_dialog">
+
+                <ImageView
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:src="@drawable/ic_lock"
+                    android:tint="@color/glass_incognito_accent_text"
+                    android:contentDescription="@null" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:gravity="center"
+                    android:text="@string/incognito_lock_title"
+                    android:textColor="@color/glass_text_primary"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:text="@string/incognito_lock_subtitle"
+                    android:textColor="@color/glass_text_secondary"
+                    android:textSize="13.5sp" />
+
+                <TextView
+                    android:id="@+id/btn_unlock_incognito"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="20dp"
+                    android:gravity="center"
+                    android:text="@string/incognito_lock_unlock_btn"
+                    android:textColor="@color/glass_incognito_accent_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:background="@drawable/bg_glass_tab_button_incognito"
+                    android:clickable="true"
+                    android:focusable="true" />
+
+                <TextView
+                    android:id="@+id/btn_incognito_open_normal"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center"
+                    android:text="@string/incognito_lock_normal_btn"
+                    android:textColor="@color/glass_text_primary"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold"
+                    android:background="@drawable/bg_glass_button"
+                    android:clickable="true"
+                    android:focusable="true" />
+            </LinearLayout>
+        </LinearLayout>
 
         <!-- Frosted Glass Suggestions Overlay -->
         <ListView

@@ -996,10 +996,10 @@ public final class ExtensionManager {
             TextView keep = dialogButton(activity, "Keep disabled", true);
             LinearLayout row = new LinearLayout(activity);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(activity, 44), 1f);
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
             lp1.topMargin = dp(activity, 12);
             lp1.setMarginEnd(dp(activity, 4));
-            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(activity, 44), 1f);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
             lp2.topMargin = dp(activity, 12);
             lp2.setMarginStart(dp(activity, 4));
             row.addView(reenable, lp1);
@@ -2063,10 +2063,10 @@ public final class ExtensionManager {
         confirm.setTypeface(confirm.getTypeface(), Typeface.BOLD);
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(c, 44), 1f);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(c, 48), 1f);
         lp1.topMargin = dp(c, 12);
         lp1.setMarginEnd(dp(c, 4));
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(c, 44), 1f);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(c, 48), 1f);
         lp2.topMargin = dp(c, 12);
         lp2.setMarginStart(dp(c, 4));
         row.addView(cancel, lp1);
@@ -2131,6 +2131,7 @@ public final class ExtensionManager {
             dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
         dialog.show();
+        DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, null);
         trackDialog(activity, dialog, onDismiss);
         return dialog;
     }

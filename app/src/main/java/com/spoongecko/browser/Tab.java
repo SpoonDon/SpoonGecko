@@ -81,6 +81,12 @@ public class Tab {
     public int deaths = 0;
     public long lastDeathAt = 0L;
 
+    /** Pending/last HTTPS-Only upgrade source and target URLs for loop-safe fallback handling. */
+    public String httpsUpgradeSourceUrl;
+    public String httpsUpgradeTargetUrl;
+    public String pendingHttpsBypassUrl;
+    public String pendingHttpsBypassHost;
+
     public Tab(GeckoSession session) {
         this.session = session;
     }

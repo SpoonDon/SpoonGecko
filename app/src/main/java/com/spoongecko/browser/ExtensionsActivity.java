@@ -1,12 +1,10 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -128,6 +126,8 @@ public class ExtensionsActivity extends Activity {
 
         adapter.setData(em.getInstalled());
         updateAutoButton();
+        DialogFit.capContentWidth(findViewById(R.id.ext_actions_bar), 640, 10);
+        DialogFit.capContentWidth(list, 640, 0);
         em.refresh();
     }
 
@@ -223,7 +223,7 @@ public class ExtensionsActivity extends Activity {
         content.addView(fromFile);
         content.addView(cancel);
 
-        final AlertDialog dialog = glassDialog(content);
+        final Dialog dialog = glassDialog(content);
 
         install.setOnClickListener(v -> {
             String u = url.getText().toString().trim();
@@ -362,7 +362,7 @@ public class ExtensionsActivity extends Activity {
         TextView close = button("Close", false);
         content.addView(close);
 
-        final AlertDialog dialog = glassDialog(content);
+        final Dialog dialog = glassDialog(content);
 
         update.setOnClickListener(v -> {
             dialog.dismiss();
@@ -389,7 +389,7 @@ public class ExtensionsActivity extends Activity {
             final TextView cancelBtn = button("Cancel", false);
             confirmContent.addView(confirmBtn);
             confirmContent.addView(cancelBtn);
-            final AlertDialog confirmDialog = glassDialog(confirmContent);
+            final Dialog confirmDialog = glassDialog(confirmContent);
             confirmBtn.setOnClickListener(x -> {
                 confirmDialog.dismiss();
                 em.uninstall(ext, null);
@@ -631,7 +631,7 @@ public class ExtensionsActivity extends Activity {
         content.addView(details);
         TextView ok = button("OK", false);
         content.addView(ok);
-        final AlertDialog dialog = glassDialog(content);
+        final Dialog dialog = glassDialog(content);
         ok.setOnClickListener(v -> dialog.dismiss());
     }
 
@@ -789,14 +789,8 @@ public class ExtensionsActivity extends Activity {
         return b;
     }
 
-    private AlertDialog glassDialog(View content) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setView(DialogFit.wrapGlassScroll(this, content));
-        AlertDialog dialog = builder.create();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(
-                    new ColorDrawable(android.graphics.Color.TRANSPARENT));
-        }
+    private Dialog glassDialog(View content) {
+        final Dialog dialog = BrowserDialogs.createGlassDialog(this, content, true, 0.90f);
         trackDialog(dialog);                              // [M8]
         dialog.show();
         return dialog;

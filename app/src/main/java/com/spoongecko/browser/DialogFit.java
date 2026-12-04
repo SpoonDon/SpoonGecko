@@ -93,14 +93,54 @@ final class DialogFit {
         return h > 0 ? h : activity.getResources().getDisplayMetrics().heightPixels;
     }
 
+    static final int DEFAULT_MAX_DIALOG_DP = 540;
+
+    /** Returns capped pixel width for dialogs/overlays so wide tablets keep readable line lengths. */
+    static int cappedWidth(Activity activity, float widthFraction, int maxWidthDp) {
+        final int fracWidth = (int) (windowWidth(activity) * widthFraction);
+        if (maxWidthDp <= 0) return fracWidth;
+        final int maxPx = Math.round(maxWidthDp * activity.getResources().getDisplayMetrics().density);
+        return Math.min(fracWidth, maxPx);
+    }
+
     /**
-     * Sets the dialog's window size from the app window: {@code widthFraction} of its width, and
-     * {@code heightFraction} of its height (0 or less: as tall as the content needs).
+     * Centers a full-width layout column on wide screens/tablets by adding symmetric horizontal
+     * padding whenever the parent exceeds {@code maxWidthDp}, preserving edge scrollbars.
+     */
+    static void capContentWidth(final View target, final int maxWidthDp, final int baseSidePaddingDp) {
+        if (target == null || maxWidthDp <= 0) return;
+        final float density = target.getResources().getDisplayMetrics().density;
+        final int maxPx = Math.round(maxWidthDp * density);
+        final int basePad = Math.round(baseSidePaddingDp * density);
+        final Runnable apply = () -> {
+            final int w = target.getWidth();
+            if (w <= 0) return;
+            final int extra = Math.max(0, (w - maxPx) / 2);
+            final int side = basePad + extra;
+            if (target.getPaddingLeft() != side || target.getPaddingRight() != side) {
+                target.setPadding(side, target.getPaddingTop(), side, target.getPaddingBottom());
+            }
+        };
+        target.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol)) apply.run();
+        });
+        target.post(apply);
+    }
+
+    /**
+     * Sets the dialog's window size from the app window: {@code widthFraction} of its width
+     * (capped at {@value #DEFAULT_MAX_DIALOG_DP}dp on tablets), and {@code heightFraction} of its
+     * height (0 or less: as tall as the content needs).
      */
     static void apply(Activity activity, Dialog dialog, float widthFraction, float heightFraction) {
+        apply(activity, dialog, widthFraction, heightFraction, DEFAULT_MAX_DIALOG_DP);
+    }
+
+    static void apply(Activity activity, Dialog dialog, float widthFraction, float heightFraction,
+                      int maxWidthDp) {
         final Window w = dialog.getWindow();
         if (w == null) return;
-        w.setLayout((int) (windowWidth(activity) * widthFraction),
+        w.setLayout(cappedWidth(activity, widthFraction, maxWidthDp),
                 heightFraction > 0f ? (int) (windowHeight(activity) * heightFraction)
                         : WindowManager.LayoutParams.WRAP_CONTENT);
     }
@@ -114,10 +154,16 @@ final class DialogFit {
     static void fitAndFollow(final Activity activity, final Dialog dialog,
                              final float widthFraction, final float heightFraction,
                              final Runnable alsoOnResize) {
-        apply(activity, dialog, widthFraction, heightFraction);
+        fitAndFollow(activity, dialog, widthFraction, heightFraction, DEFAULT_MAX_DIALOG_DP, alsoOnResize);
+    }
+
+    static void fitAndFollow(final Activity activity, final Dialog dialog,
+                             final float widthFraction, final float heightFraction,
+                             final int maxWidthDp, final Runnable alsoOnResize) {
+        apply(activity, dialog, widthFraction, heightFraction, maxWidthDp);
         followResize(activity, dialog, new Runnable() {
             @Override public void run() {
-                apply(activity, dialog, widthFraction, heightFraction);
+                apply(activity, dialog, widthFraction, heightFraction, maxWidthDp);
                 if (alsoOnResize != null) alsoOnResize.run();
             }
         });

@@ -863,7 +863,7 @@ final class AppUpdateManager {
         b.setClickable(true);
         b.setFocusable(true);
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 42));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 48));
         lp.topMargin = dp(activity, 6);
         b.setLayoutParams(lp);
         return b;
@@ -894,6 +894,7 @@ final class AppUpdateManager {
             if (tracked != null) tracked.remove(dialog);
         });
         dialog.show();
+        DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, null);
         return dialog;
     }
 

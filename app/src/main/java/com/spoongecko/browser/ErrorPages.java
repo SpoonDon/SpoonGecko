@@ -40,11 +40,13 @@ final class ErrorPages {
     static final String TITLE_SSL = "Secure connection failed";
     static final String TITLE_LOCAL_BLOCKED = "Local network access is off";
     static final String TITLE_UNREACHABLE = "Can\u2019t reach this page";
+    static final String TITLE_HTTPS_ONLY = "Secure connection isn\u2019t available";
     static final String TITLE_GENERIC = "Can\u2019t open this page";
 
     /** Titles of our own error pages (used to keep them out of the history). */
     private static final Set<String> TITLES = new HashSet<>(Arrays.asList(
-            TITLE_CERT, TITLE_SSL, TITLE_LOCAL_BLOCKED, TITLE_UNREACHABLE, TITLE_GENERIC));
+            TITLE_CERT, TITLE_SSL, TITLE_LOCAL_BLOCKED, TITLE_UNREACHABLE,
+            TITLE_HTTPS_ONLY, TITLE_GENERIC));
 
     static final String DATA_PREFIX = "data:text/html;charset=utf-8;base64,";
     private static final int MAX_ISSUED_URIS = 64;
@@ -102,9 +104,23 @@ final class ErrorPages {
 
     /** The data: URI to hand back from onLoadError(). */
     static String build(String uri, WebRequestError e, boolean localNetworkBlocked) {
+        return build(uri, e, localNetworkBlocked, null);
+    }
+
+    static String build(String uri, WebRequestError e, boolean localNetworkBlocked,
+                        String httpFallbackUrl) {
         final byte[] nonce = new byte[16];
         NONCE_RNG.nextBytes(nonce);
-        final String html = ErrorPageHtml.render(model(uri, e, localNetworkBlocked))
+        final String html = ErrorPageHtml.render(
+                model(uri, e, localNetworkBlocked, httpFallbackUrl))
+                + "\n<!-- sg-err:" + toHex(nonce) + " -->";
+        return dataUri(html);
+    }
+
+    static String buildHttpsOnly(String httpUrl) {
+        final byte[] nonce = new byte[16];
+        NONCE_RNG.nextBytes(nonce);
+        final String html = ErrorPageHtml.render(httpsOnlyModel(httpUrl, null))
                 + "\n<!-- sg-err:" + toHex(nonce) + " -->";
         return dataUri(html);
     }
@@ -145,6 +161,19 @@ final class ErrorPages {
     // ------------------------------------------------------------------
 
     static ErrorPageHtml.Model model(String uri, WebRequestError e, boolean localNetworkBlocked) {
+        return model(uri, e, localNetworkBlocked, null);
+    }
+
+    static ErrorPageHtml.Model model(String uri, WebRequestError e, boolean localNetworkBlocked,
+                                     String httpFallbackUrl) {
+        if (!localNetworkBlocked
+                && ((e != null && e.code == WebRequestError.ERROR_HTTPS_ONLY)
+                    || (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()))) {
+            final String targetHttp = (httpFallbackUrl != null && !httpFallbackUrl.isEmpty())
+                    ? httpFallbackUrl
+                    : HttpsOnlyController.toHttp(uri == null ? "" : uri);
+            return httpsOnlyModel(targetHttp, e);
+        }
         final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
         final String url = uri == null ? "" : uri;
         m.failedUrl = url.length() > 500 ? url.substring(0, 500) + "\u2026" : url;
@@ -225,6 +254,25 @@ final class ErrorPages {
         }
 
         m.details.add("Error: category " + category + ", code " + code);
+        return m;
+    }
+
+    private static ErrorPageHtml.Model httpsOnlyModel(String httpUrl, WebRequestError e) {
+        final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
+        final String safeUrl = httpUrl == null ? "" : httpUrl;
+        final String host = LocalAddress.hostOf(safeUrl);
+        final String shownHost = host == null || host.isEmpty() ? "this site" : host;
+        m.title = TITLE_HTTPS_ONLY;
+        m.failedUrl = safeUrl.length() > 500 ? safeUrl.substring(0, 500) + "\u2026" : safeUrl;
+        m.lead = shownHost + " doesn\u2019t support an encrypted HTTPS connection, or the HTTPS upgrade failed.";
+        m.paragraphs.add("HTTPS-Only mode is turned on. If you continue without encryption, others on the network could see or modify information you send or receive.");
+        if (!safeUrl.isEmpty()) {
+            m.altUrl = safeUrl;
+            m.altLabel = "Continue to HTTP site (unencrypted)";
+        }
+        if (e != null) {
+            m.details.add("Error: category " + e.category + ", code " + e.code);
+        }
         return m;
     }
 

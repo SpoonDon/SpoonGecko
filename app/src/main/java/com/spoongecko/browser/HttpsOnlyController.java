@@ -1,0 +1,102 @@
+package com.spoongecko.browser;
+
+import android.content.Context;
+
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Coordinates HTTPS-Only Mode navigation upgrades, LAN exemptions, and
+ * session-only host exceptions when the user chooses to proceed to HTTP.
+ */
+final class HttpsOnlyController {
+
+    private static final Set<String> SESSION_HTTP_ALLOW_HOSTS =
+            Collections.synchronizedSet(new HashSet<>());
+
+    private HttpsOnlyController() {}
+
+    static boolean isPublicHttpUrl(String url) {
+        if (url == null || !url.regionMatches(true, 0, "http://", 0, 7)) {
+            return false;
+        }
+        final String host = normalizeHost(LocalAddress.hostOf(url));
+        if (host.isEmpty()) return false;
+        return !LocalAddress.isOverrideEligible(host);
+    }
+
+    static boolean isHttpsUrl(String url) {
+        return url != null && url.regionMatches(true, 0, "https://", 0, 8);
+    }
+
+    static boolean shouldUpgrade(Context ctx, String url) {
+        return BrowserSettings.isHttpsOnlyMode(ctx)
+                && isPublicHttpUrl(url)
+                && !isHostAllowedForSession(url);
+    }
+
+    static boolean isHostAllowedForSession(String urlOrHost) {
+        final String host = extractNormalizedHost(urlOrHost);
+        if (host.isEmpty()) return false;
+        return SESSION_HTTP_ALLOW_HOSTS.contains(host);
+    }
+
+    static void allowHostForSession(String urlOrHost) {
+        final String host = extractNormalizedHost(urlOrHost);
+        if (!host.isEmpty()) {
+            SESSION_HTTP_ALLOW_HOSTS.add(host);
+        }
+    }
+
+    static void disallowHostForSession(String urlOrHost) {
+        final String host = extractNormalizedHost(urlOrHost);
+        if (!host.isEmpty()) {
+            SESSION_HTTP_ALLOW_HOSTS.remove(host);
+        }
+    }
+
+    static void clearSessionExceptions() {
+        SESSION_HTTP_ALLOW_HOSTS.clear();
+    }
+
+    static String toHttps(String httpUrl) {
+        if (httpUrl == null) return null;
+        if (httpUrl.regionMatches(true, 0, "http://", 0, 7)) {
+            return "https://" + httpUrl.substring(7);
+        }
+        return httpUrl;
+    }
+
+    static String toHttp(String httpsUrl) {
+        if (httpsUrl == null) return null;
+        if (httpsUrl.regionMatches(true, 0, "https://", 0, 8)) {
+            return "http://" + httpsUrl.substring(8);
+        }
+        return httpsUrl;
+    }
+
+    static boolean sameHost(String urlA, String urlB) {
+        final String a = extractNormalizedHost(urlA);
+        final String b = extractNormalizedHost(urlB);
+        return !a.isEmpty() && a.equals(b);
+    }
+
+    static String extractNormalizedHost(String urlOrHost) {
+        if (urlOrHost == null) return "";
+        if (urlOrHost.contains("://")) {
+            return normalizeHost(LocalAddress.hostOf(urlOrHost));
+        }
+        return normalizeHost(urlOrHost);
+    }
+
+    private static String normalizeHost(String host) {
+        if (host == null) return "";
+        String s = host.trim().toLowerCase(Locale.ROOT);
+        if (s.startsWith("[") && s.endsWith("]") && s.length() > 2) {
+            s = s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+}

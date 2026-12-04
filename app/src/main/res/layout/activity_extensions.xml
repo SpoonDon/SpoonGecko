@@ -26,14 +26,14 @@
             android:src="@drawable/ic_back"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"
-            android:contentDescription="Back" />
+            android:contentDescription="@string/cd_back" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="12dp"
-            android:text="Extensions"
+            android:text="@string/extensions_title"
             android:textColor="@color/glass_text_primary"
             android:textSize="18sp"
             android:textStyle="bold" />
@@ -46,11 +46,12 @@
             android:src="@drawable/ic_add"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"
-            android:contentDescription="Add extension" />
+            android:contentDescription="@string/cd_add_extension" />
     </LinearLayout>
 
     <!-- Quick actions -->
     <LinearLayout
+        android:id="@+id/ext_actions_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
@@ -66,7 +67,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="4dp"
             android:gravity="center"
-            android:text="Check updates"
+            android:text="@string/ext_check_updates"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -81,7 +82,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="4dp"
             android:gravity="center"
-            android:text="Backup"
+            android:text="@string/ext_backup"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -96,7 +97,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="4dp"
             android:gravity="center"
-            android:text="Restore"
+            android:text="@string/ext_restore"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -110,7 +111,7 @@
             android:layout_height="38dp"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Auto-update: ON"
+            android:text="@string/ext_auto_on"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -136,7 +137,7 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:padding="24dp"
-        android:text="No extensions installed.\nTap + to add one from addons.mozilla.org"
+        android:text="@string/ext_empty"
         android:textColor="@color/glass_text_muted"
         android:textSize="14sp" />
 </LinearLayout>

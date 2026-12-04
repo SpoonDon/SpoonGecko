@@ -163,6 +163,12 @@ public final class BrowserDelegates {
                             tab.url, tab.title, System.currentTimeMillis());
                 }
                 lastProgress[0] = -1;
+                if (success && !tab.hasLoadError) {
+                    tab.httpsUpgradeSourceUrl = null;
+                    tab.httpsUpgradeTargetUrl = null;
+                    tab.pendingHttpsBypassUrl = null;
+                    tab.pendingHttpsBypassHost = null;
+                }
                 final String loadedUrl = (success && !tab.hasLoadError) ? tab.url : null;
                 activity.runOnUiThread(() -> {
                     host.setProgressBarVisible(false);
@@ -357,6 +363,52 @@ public final class BrowserDelegates {
                         activity.runOnUiThread(() -> host.requestLocalNetworkAccess(uri));
                         return GeckoResult.deny();
                     }
+                    // [HTTPS-ONLY] Consume explicit HTTP bypass or upgrade public HTTP URLs to HTTPS.
+                    if (tab.pendingHttpsBypassUrl != null && uri != null
+                            && uri.equals(tab.pendingHttpsBypassUrl)) {
+                        final String bypassHost = tab.pendingHttpsBypassHost != null
+                                ? tab.pendingHttpsBypassHost : LocalAddress.hostOf(uri);
+                        HttpsOnlyController.allowHostForSession(bypassHost);
+                        tab.pendingHttpsBypassUrl = null;
+                        tab.pendingHttpsBypassHost = null;
+                        tab.httpsUpgradeSourceUrl = null;
+                        tab.httpsUpgradeTargetUrl = null;
+                        return null;
+                    }
+                    if (BrowserSettings.isHttpsOnlyMode(activity)
+                            && "http".equals(scheme)
+                            && request.isRedirect
+                            && tab.httpsUpgradeTargetUrl != null
+                            && HttpsOnlyController.sameHost(uri, tab.httpsUpgradeTargetUrl)
+                            && !HttpsOnlyController.isHostAllowedForSession(uri)) {
+                        tab.httpsUpgradeSourceUrl = null;
+                        tab.httpsUpgradeTargetUrl = null;
+                        tab.pendingHttpsBypassUrl = uri;
+                        tab.pendingHttpsBypassHost = LocalAddress.hostOf(uri);
+                        tab.hasLoadError = true;
+                        tab.url = uri;
+                        activity.runOnUiThread(() -> {
+                            if (sess == tab.session) {
+                                sess.loadUri(ErrorPages.buildHttpsOnly(uri));
+                                host.onTabLocationChanged(tab, uri);
+                            }
+                        });
+                        return GeckoResult.deny();
+                    }
+                    if (HttpsOnlyController.shouldUpgrade(activity, uri)) {
+                        final String upgraded = HttpsOnlyController.toHttps(uri);
+                        tab.httpsUpgradeSourceUrl = uri;
+                        tab.httpsUpgradeTargetUrl = upgraded;
+                        tab.pendingHttpsBypassUrl = null;
+                        tab.pendingHttpsBypassHost = null;
+                        tab.url = uri;
+                        activity.runOnUiThread(() -> {
+                            if (sess == tab.session) {
+                                sess.loadUri(upgraded);
+                            }
+                        });
+                        return GeckoResult.deny();
+                    }
                     // [DOWNLOAD] A link a PAGE started that points at a file (audio, video, text,
                     // archive ...) is a download, not something for the viewer or player to open.
                     // Typed addresses and loads the app starts itself are never touched.
@@ -388,7 +440,28 @@ public final class BrowserDelegates {
                         // The permission is what's missing: ask for it, then reload.
                         activity.runOnUiThread(() -> host.requestLocalNetworkAccess(uri));
                     }
-                    return GeckoResult.fromValue(ErrorPages.build(uri, error, blocked));
+                    String httpFallbackUrl = null;
+                    if (!blocked && error != null && error.code == WebRequestError.ERROR_HTTPS_ONLY) {
+                        httpFallbackUrl = HttpsOnlyController.toHttp(uri);
+                    } else if (!blocked && BrowserSettings.isHttpsOnlyMode(activity)
+                            && tab.httpsUpgradeTargetUrl != null
+                            && uri != null
+                            && (uri.equals(tab.httpsUpgradeTargetUrl)
+                                || HttpsOnlyController.sameHost(uri, tab.httpsUpgradeTargetUrl))
+                            && !HttpsOnlyController.isHostAllowedForSession(uri)
+                            && isHttpsUpgradeFailure(error)) {
+                        httpFallbackUrl = tab.httpsUpgradeSourceUrl != null
+                                ? tab.httpsUpgradeSourceUrl
+                                : HttpsOnlyController.toHttp(uri);
+                    }
+                    tab.httpsUpgradeSourceUrl = null;
+                    tab.httpsUpgradeTargetUrl = null;
+                    if (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()) {
+                        tab.pendingHttpsBypassUrl = httpFallbackUrl;
+                        tab.pendingHttpsBypassHost = LocalAddress.hostOf(httpFallbackUrl);
+                    }
+                    return GeckoResult.fromValue(
+                            ErrorPages.build(uri, error, blocked, httpFallbackUrl));
                 } catch (Exception e) {
                     Log.w(TAG, "onLoadError failed", e);
                     return null;   // previous behaviour: halt the load
@@ -412,6 +485,17 @@ public final class BrowserDelegates {
                 return result;
             }
         });
+    }
+
+    private static boolean isHttpsUpgradeFailure(WebRequestError e) {
+        if (e == null) return false;
+        if (e.category == WebRequestError.ERROR_CATEGORY_SECURITY) return true;
+        return e.code == WebRequestError.ERROR_CONNECTION_REFUSED
+                || e.code == WebRequestError.ERROR_NET_TIMEOUT
+                || e.code == WebRequestError.ERROR_NET_RESET
+                || e.code == WebRequestError.ERROR_NET_INTERRUPT
+                || e.code == WebRequestError.ERROR_UNKNOWN_SOCKET_TYPE
+                || e.code == WebRequestError.ERROR_REDIRECT_LOOP;
     }
 
     private static String uriScheme(String uri) {

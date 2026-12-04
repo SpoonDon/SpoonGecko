@@ -26,7 +26,7 @@
             android:src="@drawable/ic_back"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"
-            android:contentDescription="Back" />
+            android:contentDescription="@string/cd_back" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -38,7 +38,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Downloads"
+                android:text="@string/downloads_title"
                 android:textColor="@color/glass_text_primary"
                 android:textSize="18sp"
                 android:textStyle="bold" />
@@ -48,7 +48,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="@font/inter"
-                android:text="No downloads"
+                android:text="@string/downloads_empty_summary"
                 android:textColor="@color/glass_text_secondary"
                 android:textSize="12sp"
                 android:singleLine="true" />
@@ -63,7 +63,7 @@
             android:src="@drawable/ic_folder"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"
-            android:contentDescription="Open Downloads folder" />
+            android:contentDescription="@string/cd_open_downloads_folder" />
 
         <ImageButton
             android:id="@+id/btn_dl_add"
@@ -73,11 +73,12 @@
             android:src="@drawable/ic_add"
             android:background="@drawable/bg_glass_button"
             android:scaleType="centerInside"
-            android:contentDescription="Add download URL" />
+            android:contentDescription="@string/cd_add_download_url" />
     </LinearLayout>
 
     <!-- Filter chips -->
     <LinearLayout
+        android:id="@+id/dl_filter_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
@@ -93,7 +94,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
             android:gravity="center"
-            android:text="All"
+            android:text="@string/filter_all"
             android:textColor="@color/glass_text_primary"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -108,7 +109,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
             android:gravity="center"
-            android:text="Active"
+            android:text="@string/filter_active"
             android:textColor="@color/glass_text_secondary"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -122,7 +123,7 @@
             android:layout_height="38dp"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Completed"
+            android:text="@string/filter_completed"
             android:textColor="@color/glass_text_secondary"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -148,7 +149,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
             android:gravity="center"
-            android:text="Pause all"
+            android:text="@string/dl_pause_all"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -163,7 +164,7 @@
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
             android:gravity="center"
-            android:text="Resume all"
+            android:text="@string/dl_resume_all"
             android:textColor="@color/glass_text_primary"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -177,7 +178,7 @@
             android:layout_height="36dp"
             android:layout_weight="1"
             android:gravity="center"
-            android:text="Clear finished"
+            android:text="@string/dl_clear_finished"
             android:textColor="@color/glass_danger_text"
             android:textSize="11sp"
             android:textStyle="bold"
@@ -205,7 +206,7 @@
         android:layout_weight="1"
         android:gravity="center"
         android:padding="28dp"
-        android:text="No downloads yet.\nFiles you save from web pages or add with + appear here."
+        android:text="@string/dl_empty"
         android:textColor="@color/glass_text_muted"
         android:textSize="14sp" />
 </LinearLayout>

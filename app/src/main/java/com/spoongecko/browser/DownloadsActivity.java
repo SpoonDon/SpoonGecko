@@ -1,11 +1,9 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -108,6 +106,10 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             return true;
         });
 
+        DialogFit.capContentWidth(findViewById(R.id.dl_filter_bar), 640, 10);
+        DialogFit.capContentWidth(findViewById(R.id.dl_bulk_bar), 640, 10);
+        DialogFit.capContentWidth(listView, 640, 0);
+
         refreshUi();
     }
 
@@ -175,7 +177,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         msg.setPadding(0, dp(6), 0, dp(8));
         content.addView(msg);
 
-        final AlertDialog[] dialogRef = new AlertDialog[1];
+        final Dialog[] dialogRef = new Dialog[1];
 
         final TextView settingsBtn = button("Open Settings", false);
         settingsBtn.setOnClickListener(v -> {
@@ -327,7 +329,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         content.addView(startBtn);
         content.addView(cancelBtn);
 
-        final AlertDialog dialog = glassDialog(content);
+        final Dialog dialog = glassDialog(content);
         startBtn.setOnClickListener(v -> {
             String raw = input.getText().toString().trim();
             if (raw.isEmpty()) {
@@ -370,7 +372,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             addDetailRow(content, "Error", e.errorMessage);
         }
 
-        final AlertDialog[] dialogRef = new AlertDialog[1];
+        final Dialog[] dialogRef = new Dialog[1];
 
         if (e.status == DownloadEntry.Status.COMPLETED) {
             final TextView openBtn = button("Open file", false);
@@ -439,12 +441,16 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             final TextView deleteFileBtn = button("Delete file from device", true);
             deleteFileBtn.setOnClickListener(v -> {
                 dialogRef[0].dismiss();
-                trackDialog(new AlertDialog.Builder(this)
-                        .setTitle("Delete file?")
-                        .setMessage("Delete \"" + e.fileName + "\" from device storage?")
-                        .setPositiveButton("Delete", (d2, w) -> engine.removeEntry(e.id, true))
-                        .setNegativeButton("Cancel", null)
-                        .show());
+                trackDialog(BrowserDialogs.showGlassMessageDialog(
+                        this,
+                        getString(R.string.dl_delete_title),
+                        getString(R.string.dl_delete_message, e.fileName),
+                        getString(R.string.action_delete),
+                        BrowserDialogs.BTN_DANGER,
+                        () -> engine.removeEntry(e.id, true),
+                        getString(R.string.action_cancel),
+                        null,
+                        null));
             });
             content.addView(deleteFileBtn);
         }
@@ -670,20 +676,14 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         b.setClickable(true);
         b.setFocusable(true);
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         lp.topMargin = dp(6);
         b.setLayoutParams(lp);
         return b;
     }
 
-    private AlertDialog glassDialog(View content) {
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(DialogFit.wrapGlassScroll(this, content))
-                .create();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(
-                    new ColorDrawable(android.graphics.Color.TRANSPARENT));
-        }
+    private Dialog glassDialog(View content) {
+        final Dialog dialog = BrowserDialogs.createGlassDialog(this, content, true, 0.88f);
         trackDialog(dialog);
         dialog.show();
         return dialog;

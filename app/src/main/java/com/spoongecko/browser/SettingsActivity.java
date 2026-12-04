@@ -1,7 +1,6 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -66,6 +65,8 @@ public class SettingsActivity extends Activity {
     private TextView valAutoplay;
     private TextView valTracking;
     private TextView valDoh;
+    private Switch switchHttpsOnly;
+    private Switch switchLockIncognito;
     private TextView valAppUpdateStatus;
     private TextView valAppUpdateInterval;
     private TextView valAbout;
@@ -121,11 +122,14 @@ public class SettingsActivity extends Activity {
         valAutoplay = findViewById(R.id.val_autoplay);
         valTracking = findViewById(R.id.val_tracking);
         valDoh = findViewById(R.id.val_doh);
+        switchHttpsOnly = findViewById(R.id.switch_https_only);
+        switchLockIncognito = findViewById(R.id.switch_lock_incognito);
         valAppUpdateStatus = findViewById(R.id.val_app_update_status);
         valAppUpdateInterval = findViewById(R.id.val_app_update_interval);
         valAbout = findViewById(R.id.val_about);
         valGeckoView = findViewById(R.id.val_geckoview);
 
+        DialogFit.capContentWidth(findViewById(R.id.settings_scroll_content), 640, 12);
         wireRows();
         refreshValues();
         PageTranslator.get().whenRulesLoaded(() -> {
@@ -169,6 +173,9 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_autoplay).setOnClickListener(v -> pickAutoplayPolicy());
         findViewById(R.id.row_tracking).setOnClickListener(v -> pickTrackingLevel());
         findViewById(R.id.row_doh).setOnClickListener(v -> showDnsSettingsDialog());
+        wireSwitchRow(R.id.row_https_only, switchHttpsOnly, enabled ->
+                BrowserSettings.setHttpsOnlyMode(this, enabled));
+        wireSwitchRow(R.id.row_lock_incognito, switchLockIncognito, this::onLockIncognitoToggled);
 
         findViewById(R.id.row_bookmarks).setOnClickListener(v ->
                 bookmarksDialog.show(null, null, this::openUrlInBrowser));
@@ -312,6 +319,12 @@ public class SettingsActivity extends Activity {
         valAutoplay.setText(BrowserSettings.getAutoplayPolicy(this).displayName);
         valTracking.setText(BrowserSettings.getTrackingLevel(this).displayName);
         valDoh.setText(BrowserSettings.dohSummary(this));
+        setSwitchSilently(switchHttpsOnly,
+                BrowserSettings.isHttpsOnlyMode(this),
+                enabled -> BrowserSettings.setHttpsOnlyMode(this, enabled));
+        setSwitchSilently(switchLockIncognito,
+                BrowserSettings.isLockIncognitoEnabled(this),
+                this::onLockIncognitoToggled);
 
         if (valAppUpdateInterval != null) {
             valAppUpdateInterval.setText(BrowserSettings.getAppUpdateInterval(this).displayName);
@@ -354,6 +367,16 @@ public class SettingsActivity extends Activity {
             onChanged.accept(isChecked);
             refreshValues();
         });
+    }
+
+    private void onLockIncognitoToggled(boolean enabled) {
+        if (enabled && !IncognitoLockController.isDeviceSecure(this)) {
+            Toast.makeText(this, R.string.settings_lock_incognito_no_credential,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        BrowserSettings.setLockIncognitoEnabled(this, enabled);
+        IncognitoLockController.unlockForSession();
     }
 
     private int countUserExtensions() {
@@ -717,7 +740,7 @@ public class SettingsActivity extends Activity {
 
         content.addView(bottomRow, blp);
 
-        final AlertDialog dialog = glassDialog(content);
+        final Dialog dialog = glassDialog(content);
         resetBtn.setOnClickListener(v -> {
             selectedMode[0] = BrowserSettings.DohMode.FIRST;
             selectedProvider[0] = BrowserSettings.DnsProvider.DEFAULT;
@@ -757,7 +780,7 @@ public class SettingsActivity extends Activity {
         final LinearLayout content = dialogContent(20);
         content.addView(text(title, 0xFFFFFFFF, 17, true));
 
-        final AlertDialog[] dialogRef = new AlertDialog[1];
+        final Dialog[] dialogRef = new Dialog[1];
         for (int i = 0; i < options.length; i++) {
             final int index = i;
             final boolean isSelected = i == selectedIdx;
@@ -973,7 +996,7 @@ public class SettingsActivity extends Activity {
         content.addView(clearBtn);
         content.addView(cancelBtn);
 
-        final AlertDialog dialog = glassDialog(content);
+        final Dialog dialog = glassDialog(content);
         clearBtn.setOnClickListener(v -> {
             final boolean delHistory = cbHistory.isChecked();
             final boolean delCache = cbCache.isChecked();
@@ -1464,14 +1487,8 @@ public class SettingsActivity extends Activity {
         return b;
     }
 
-    private AlertDialog glassDialog(View content) {
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(DialogFit.wrapGlassScroll(this, content))
-                .create();
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(
-                    new ColorDrawable(android.graphics.Color.TRANSPARENT));
-        }
+    private Dialog glassDialog(View content) {
+        final Dialog dialog = BrowserDialogs.createGlassDialog(this, content, true, 0.90f);
         trackDialog(dialog);
         dialog.show();
         return dialog;

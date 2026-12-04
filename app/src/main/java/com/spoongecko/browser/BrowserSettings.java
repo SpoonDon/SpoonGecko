@@ -42,6 +42,9 @@ final class BrowserSettings {
     private static final String KEY_APP_UPDATE_CACHED_JSON = "pref_app_update_cached_json";
     private static final String KEY_APP_UPDATE_CACHED_ETAG = "pref_app_update_cached_etag";
     private static final String KEY_APP_UPDATE_NOTIF_ASKED = "pref_app_update_notif_asked";
+    private static final String KEY_HTTPS_ONLY_MODE = "pref_https_only_mode";
+    private static final String KEY_LOCK_INCOGNITO = "pref_lock_incognito";
+    private static final String KEY_INCOGNITO_NOTIF_ASKED = "pref_incognito_notif_asked";
 
     private static final Pattern NUMERIC_IPV4 = Pattern.compile(
             "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
@@ -313,6 +316,33 @@ final class BrowserSettings {
     static void setTrackingLevel(Context ctx, TrackingLevel level) {
         if (level == null) return;
         prefs(ctx).edit().putString(KEY_TRACKING_LEVEL, level.key).apply();
+    }
+
+    static boolean isHttpsOnlyMode(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_HTTPS_ONLY_MODE, false);
+    }
+
+    static void setHttpsOnlyMode(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_HTTPS_ONLY_MODE, enabled).apply();
+        if (!enabled) {
+            HttpsOnlyController.clearSessionExceptions();
+        }
+    }
+
+    static boolean isLockIncognitoEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_LOCK_INCOGNITO, false);
+    }
+
+    static void setLockIncognitoEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_LOCK_INCOGNITO, enabled).apply();
+    }
+
+    static boolean wasIncognitoNotificationAsked(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_INCOGNITO_NOTIF_ASKED, false);
+    }
+
+    static void markIncognitoNotificationAsked(Context ctx) {
+        prefs(ctx).edit().putBoolean(KEY_INCOGNITO_NOTIF_ASKED, true).apply();
     }
 
     static DohMode getDohMode(Context ctx) {

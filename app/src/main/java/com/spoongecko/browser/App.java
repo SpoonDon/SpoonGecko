@@ -1,14 +1,15 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Application;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.view.ViewGroup;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -26,18 +27,6 @@ import java.util.Locale;
 
 /**
  * [C5] Startup-crash diagnosis without a PC.
- *
- * This project is built entirely on the GitHub web UI + GitHub Actions, so
- * there is no adb / logcat available. This Application class closes that gap:
- *
- *   1. It installs a default uncaught-exception handler that writes the full
- *      stack trace (plus device and ABI info) to files/last_crash.txt before
- *      the system kills the process.
- *
- *   2. showLastCrashIfAny(activity) is called by MainActivity at the very
- *      start of onCreate(): if the previous run crashed, the user gets a
- *      dialog containing the complete trace with Copy / Share buttons, so
- *      the report can be pasted into a bug report straight from the phone.
  */
 public class App extends Application {
 
@@ -52,7 +41,6 @@ public class App extends Application {
             try {
                 writeCrash(App.this, thread, throwable);
             } catch (Throwable ignored) {
-                // Never let the logger itself break crash delivery.
             }
             if (system != null) {
                 system.uncaughtException(thread, throwable);
@@ -80,8 +68,6 @@ public class App extends Application {
                 new FileOutputStream(f, false), StandardCharsets.UTF_8)) {
             w.write(sb.toString());
         } catch (Exception e) {
-            // [C5] Never let the crash logger itself throw — the uncaught
-            // exception handler depends on it to deliver the report.
         }
     }
 
@@ -114,44 +100,68 @@ public class App extends Application {
         final String report = takeCrashReport(activity);
         if (report == null) return;
 
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(activity,
+                activity.getString(R.string.crash_dialog_title)));
+
         TextView text = new TextView(activity);
         text.setText(report);
         text.setTextIsSelectable(true);
         text.setTypeface(android.graphics.Typeface.MONOSPACE);
-        text.setTextSize(10f);
-        int pad = dp(activity, 16);
+        text.setTextColor(0xD9FFFFFF);
+        text.setTextSize(10.5f);
+        int pad = dp(activity, 12);
         text.setPadding(pad, pad, pad, pad);
 
         ScrollView scroll = new ScrollView(activity);
+        scroll.setBackgroundResource(R.drawable.bg_glass_input);
+        DialogFit.clipRoundedScroll(scroll, 12);
         scroll.addView(text, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 240));
+        slp.topMargin = dp(activity, 10);
+        content.addView(scroll, slp);
+
+        final TextView shareBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.action_share), BrowserDialogs.BTN_PRIMARY);
+        final TextView copyBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.action_copy), BrowserDialogs.BTN_NEUTRAL);
+        final TextView dismissBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.action_dismiss), BrowserDialogs.BTN_NEUTRAL);
+
+        content.addView(BrowserDialogs.glassButtonRow(activity, copyBtn, shareBtn));
+        final LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 48));
+        dlp.topMargin = dp(activity, 8);
+        content.addView(dismissBtn, dlp);
+
         try {
-            new AlertDialog.Builder(activity)
-                    .setTitle("SpoonGecko crashed last time")
-                    .setView(scroll)
-                    .setPositiveButton("Share", (d, w) -> {
-                        Intent i = new Intent(Intent.ACTION_SEND);
-                        i.setType("text/plain");
-                        i.putExtra(Intent.EXTRA_SUBJECT, "SpoonGecko crash report");
-                        i.putExtra(Intent.EXTRA_TEXT, report);
-                        try {
-                            activity.startActivity(Intent.createChooser(i, "Share crash report"));
-                        } catch (Exception ignored) {}
-                    })
-                    .setNeutralButton("Copy", (d, w) -> {
-                        ClipboardManager cm = (ClipboardManager)
-                                activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) {
-                            cm.setPrimaryClip(ClipData.newPlainText("crash", report));
-                        }
-                        Toast.makeText(activity, "Crash report copied",
-                                Toast.LENGTH_SHORT).show();
-                    })
-                    .setNegativeButton("Dismiss", null)
-                    .show();
+            final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.9f);
+            shareBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_SUBJECT, activity.getString(R.string.crash_share_subject));
+                i.putExtra(Intent.EXTRA_TEXT, report);
+                try {
+                    activity.startActivity(Intent.createChooser(i,
+                            activity.getString(R.string.crash_share_chooser)));
+                } catch (Exception ignored) {}
+            });
+            copyBtn.setOnClickListener(v -> {
+                ClipboardManager cm = (ClipboardManager)
+                        activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("crash", report));
+                }
+                Toast.makeText(activity, activity.getString(R.string.crash_copied_toast),
+                        Toast.LENGTH_SHORT).show();
+            });
+            dismissBtn.setOnClickListener(v -> dialog.dismiss());
+            dialog.show();
         } catch (Exception ignored) {
-            // A dying activity can refuse to show dialogs — never fatal.
         }
     }
 

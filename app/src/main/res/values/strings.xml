@@ -1,0 +1,218 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SpoonGecko</string>
+
+    <!-- Main browser & navigation -->
+    <string name="cd_tabs">Tabs</string>
+    <string name="cd_forward">Forward</string>
+    <string name="cd_menu">Menu</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_close">Close</string>
+    <string name="hint_enter_address">Enter address</string>
+    <string name="cd_secure_connection">Connection is secure</string>
+    <string name="cd_insecure_connection">Connection is not secure</string>
+    <string name="cd_site_info">Site information</string>
+    <string name="cd_reload_or_clear">Reload or clear address</string>
+    <string name="cd_clear_address">Clear address</string>
+    <string name="cd_reload_page">Reload page</string>
+    <string name="home_incognito_badge">INCOGNITO MODE</string>
+    <string name="home_search_hint_default">Search with Brave</string>
+    <string name="home_quick_access">QUICK ACCESS</string>
+    <string name="action_manage">Manage</string>
+    <string name="tab_count_initial">1/1</string>
+
+    <!-- Common dialog actions -->
+    <string name="action_ok">OK</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_allow">Allow</string>
+    <string name="action_block">Block</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_not_now">Not now</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_set">Set</string>
+    <string name="action_done">Done</string>
+    <string name="action_select">Select</string>
+    <string name="action_all">All</string>
+    <string name="action_none">None</string>
+
+    <!-- Exit & Tab Switcher -->
+    <string name="dialog_exit_title">Exit SpoonGecko?</string>
+    <string name="dialog_exit_message">Your session will be saved.</string>
+    <string name="action_exit">Exit</string>
+    <string name="tab_switcher_title">Tabs</string>
+    <string name="tab_switcher_close_all">Close all</string>
+    <string name="tab_switcher_new_tab">New tab</string>
+    <string name="cd_open_new_tab">Open new tab</string>
+    <string name="cd_close_tab">Close tab</string>
+    <string name="tab_card_active">Active</string>
+
+    <!-- Crash dialog -->
+    <string name="crash_dialog_title">SpoonGecko crashed last time</string>
+    <string name="crash_share_subject">SpoonGecko crash report</string>
+    <string name="crash_share_chooser">Share crash report</string>
+    <string name="crash_copied_toast">Crash report copied</string>
+    <string name="action_share">Share</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_dismiss">Dismiss</string>
+
+    <!-- Permission & Local Network dialogs -->
+    <string name="perm_dialog_title">Permission request</string>
+    <string name="perm_dialog_message">%1$s wants to %2$s.</string>
+    <string name="perm_location">use your location</string>
+    <string name="perm_notifications">send notifications</string>
+    <string name="perm_autoplay_audio">play audio</string>
+    <string name="perm_autoplay_video">play video</string>
+    <string name="perm_storage">store data on this device</string>
+    <string name="perm_drm">use protected media (DRM)</string>
+    <string name="perm_cookies">access first-party cookies</string>
+    <string name="perm_tracking">disable tracking protection</string>
+    <string name="perm_xr">use WebXR</string>
+    <string name="perm_local_device">access local devices</string>
+    <string name="perm_local_network">access your local network</string>
+    <string name="perm_generic">use this permission</string>
+    <string name="perm_camera_and_mic">use your camera and microphone</string>
+    <string name="perm_camera">use your camera</string>
+    <string name="perm_mic">use your microphone</string>
+
+    <string name="lan_prompt_title">Allow local network access?</string>
+    <string name="lan_prompt_message">This address is on your local network, such as your router. Android needs your permission before SpoonGecko can connect to devices on it.</string>
+    <string name="lan_denied_title">Local network access is off</string>
+    <string name="lan_denied_message">Without it Android blocks SpoonGecko from reaching your router and other devices on your network. You can turn it on under Permissions \u203a Nearby devices.</string>
+    <string name="action_open_settings">Open settings</string>
+
+    <!-- Web prompts & form pickers -->
+    <string name="prompt_notice_title">Page message</string>
+    <string name="prompt_confirm_title">Confirm action</string>
+    <string name="prompt_input_title">Input required</string>
+    <string name="prompt_auth_title">Sign in</string>
+    <string name="prompt_auth_username_hint">Username</string>
+    <string name="prompt_auth_password_hint">Password</string>
+    <string name="prompt_popup_title">Allow pop-up?</string>
+    <string name="prompt_popup_msg_with_url">This site wants to open a pop-up window:\n%1$s</string>
+    <string name="prompt_popup_msg">This site wants to open a pop-up window.</string>
+    <string name="prompt_beforeunload_title">Leave page?</string>
+    <string name="prompt_beforeunload_message">Changes you made may not be saved.</string>
+    <string name="action_leave">Leave</string>
+    <string name="action_stay">Stay</string>
+    <string name="prompt_repost_title">Confirm form submission</string>
+    <string name="prompt_repost_message">This page needs to resend the data you previously entered. Continue?</string>
+    <string name="action_send">Send</string>
+    <string name="prompt_choice_title">Choose an option</string>
+    <string name="picker_color_title">Pick a color</string>
+    <string name="picker_date_title">Pick a date</string>
+    <string name="picker_time_title">Pick a time</string>
+    <string name="picker_datetime_title">Pick date &amp; time</string>
+    <string name="picker_month_title">Pick a month</string>
+    <string name="picker_week_title">Pick a week</string>
+    <string name="picker_tab_date">Date</string>
+    <string name="picker_tab_time">Time</string>
+    <string name="picker_year_label">Year</string>
+    <string name="picker_month_label">Month</string>
+    <string name="picker_week_label">Week</string>
+
+    <!-- Site Info dialog -->
+    <string name="site_info_secure">Connection is secure (HTTPS)</string>
+    <string name="site_info_insecure">Connection is not secure (HTTP)</string>
+    <string name="site_info_local">Local network address</string>
+    <string name="site_info_extension">Browser extension page</string>
+    <string name="site_info_internal">Internal browser page</string>
+    <string name="site_info_etp_label">Tracking protection: %1$s</string>
+    <string name="site_info_https_only_on">HTTPS-Only mode: Enabled</string>
+    <string name="site_info_https_only_bypassed">HTTPS-Only mode: HTTP allowed for this session</string>
+    <string name="site_info_https_only_off">HTTPS-Only mode: Off</string>
+    <string name="site_info_try_https">Upgrade to HTTPS</string>
+    <string name="site_info_reenable_https">Require HTTPS again</string>
+    <string name="site_info_clear_data">Clear cookies &amp; site data</string>
+    <string name="site_info_data_cleared">Cleared cookies and site data for %1$s</string>
+    <string name="site_info_privacy_settings">Privacy &amp; security settings</string>
+
+    <!-- Settings & Privacy features -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_general">GENERAL &amp; SEARCH</string>
+    <string name="settings_section_display">DISPLAY &amp; BROWSING</string>
+    <string name="settings_section_translation">TRANSLATION</string>
+    <string name="settings_section_ext_dl">EXTENSIONS &amp; DOWNLOADS</string>
+    <string name="settings_section_privacy">PRIVACY, SECURITY &amp; DATA</string>
+    <string name="settings_section_system">SYSTEM &amp; ABOUT</string>
+    <string name="settings_https_only_title">HTTPS-Only mode</string>
+    <string name="settings_https_only_summary">Upgrade public connections to HTTPS and warn before unencrypted HTTP</string>
+    <string name="settings_lock_incognito_title">Lock incognito tabs</string>
+    <string name="settings_lock_incognito_summary">Require screen lock or biometrics when returning to incognito tabs</string>
+    <string name="settings_lock_incognito_no_credential">Set up a device PIN, pattern, or biometric lock in Android Settings first</string>
+
+    <!-- Incognito notification & lock -->
+    <string name="incognito_notif_channel_name">Private browsing</string>
+    <string name="incognito_notif_channel_desc">Shows while incognito tabs remain open with a shortcut to close them</string>
+    <string name="incognito_notif_title_one">1 incognito tab open</string>
+    <string name="incognito_notif_title_many">%1$d incognito tabs open</string>
+    <string name="incognito_notif_text">Private data clears automatically when all incognito tabs close</string>
+    <string name="incognito_notif_close_all">Close all private tabs</string>
+    <string name="incognito_lock_title">Incognito tabs are locked</string>
+    <string name="incognito_lock_subtitle">Unlock with your device screen lock to view private tabs.</string>
+    <string name="incognito_lock_unlock_btn">Unlock incognito</string>
+    <string name="incognito_lock_normal_btn">Open normal tab</string>
+    <string name="incognito_lock_prompt_title">Unlock incognito tabs</string>
+    <string name="incognito_lock_prompt_subtitle">Confirm your identity to continue private browsing</string>
+
+    <!-- Extensions & Downloads & History & Bookmarks & Translate layouts -->
+    <string name="extensions_title">Extensions</string>
+    <string name="cd_add_extension">Add extension</string>
+    <string name="ext_check_updates">Check updates</string>
+    <string name="ext_backup">Backup</string>
+    <string name="ext_restore">Restore</string>
+    <string name="ext_auto_on">Auto-update: ON</string>
+    <string name="ext_empty">No extensions installed.\nTap + to add one from addons.mozilla.org</string>
+
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_empty_summary">No downloads</string>
+    <string name="cd_open_downloads_folder">Open Downloads folder</string>
+    <string name="cd_add_download_url">Add download URL</string>
+    <string name="filter_all">All</string>
+    <string name="filter_active">Active</string>
+    <string name="filter_completed">Completed</string>
+    <string name="dl_pause_all">Pause all</string>
+    <string name="dl_resume_all">Resume all</string>
+    <string name="dl_clear_finished">Clear finished</string>
+    <string name="dl_empty">No downloads yet.\nFiles you save from web pages or add with + appear here.</string>
+    <string name="dl_delete_title">Delete file?</string>
+    <string name="dl_delete_message">Delete \"%1$s\" from device storage?</string>
+    <string name="dl_badge_file">FILE</string>
+    <string name="cd_dl_action">Download action</string>
+    <string name="cd_dl_more">More download action</string>
+
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="selection_zero">0 selected</string>
+    <string name="bookmark_current_page">Bookmark current page</string>
+    <string name="bookmarks_empty">No bookmarks yet</string>
+    <string name="action_import_file">Import file</string>
+    <string name="action_export_file">Export file</string>
+    <string name="cd_delete_bookmark">Delete bookmark</string>
+
+    <string name="history_title">History</string>
+    <string name="sort_newest">Newest</string>
+    <string name="sort_oldest">Oldest</string>
+    <string name="sort_site">Site</string>
+    <string name="history_empty">No history yet</string>
+    <string name="cd_remove_history">Remove from history</string>
+
+    <string name="hint_search_languages">Search languages</string>
+    <string name="no_matching_languages">No matching languages</string>
+    <string name="language_rules_title">Language rules</string>
+    <string name="language_rules_subtitle">Pages in these languages are translated automatically, or never offered.</string>
+    <string name="no_rules_yet">No rules yet</string>
+    <string name="action_add_language">Add language</string>
+
+    <string name="translate_title">Translate</string>
+    <string name="translate_from">From</string>
+    <string name="translate_to">To</string>
+    <string name="translate_ask">Ask</string>
+    <string name="translate_always">Always</string>
+    <string name="translate_never">Never</string>
+    <string name="translate_never_site">Never translate this site</string>
+    <string name="translate_offer_pages">Offer to translate pages</string>
+    <string name="translate_language_rules">Language rules\u2026</string>
+    <string name="translate_banner_badge">A\u6587</string>
+    <string name="translate_banner_options">Options</string>
+</resources>
