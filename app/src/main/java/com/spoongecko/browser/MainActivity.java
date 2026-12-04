@@ -359,7 +359,7 @@ public class MainActivity extends Activity
         incognitoLockOverlay = findViewById(R.id.incognito_lock_overlay);
 
         DialogFit.capContentWidth(findViewById(R.id.home_content_column), 560, 24);
-        DialogFit.capContentWidth(findViewById(R.id.incognito_lock_card), 380, 0);
+        DialogFit.capContentWidth(incognitoLockOverlay, 436, 28);
 
         final View urlContainer = findViewById(R.id.url_input_container);
         if (urlContainer != null) {
@@ -2721,15 +2721,56 @@ public class MainActivity extends Activity
         }
     }
 
+    private void syncVisibleWindowState(boolean forceRedraw) {
+        if (destroying || isFinishing() || isDestroyed() || tabManager == null) return;
+        applyToolbarChrome();
+        Tab t = tabManager.getActiveTab();
+        if (t != null && !t.awaitingOpen && !t.session.isOpen()) {
+            tabManager.notifyActiveChanged();
+            t = tabManager.getActiveTab();
+        }
+        if (t != null && !t.awaitingOpen && t.session.isOpen()) {
+            final boolean privLocked = t.isPrivate && IncognitoLockController.isLocked(this);
+            t.session.setActive(!privLocked);
+            updatePriority(t);
+        }
+        updateIncognitoLockUi();
+        if (forceRedraw && screen != null) {
+            screen.refreshAfterWindowChange();
+        }
+    }
+
     @Override protected void onStart() {
         super.onStart();
         started = true;
-        if (!destroying && tabManager != null && isInMultiWindowMode()) {
-            final Tab t = tabManager.getActiveTab();
-            if (t != null && !t.awaitingOpen && t.session.isOpen()) {
-                t.session.setActive(true);
-                updatePriority(t);
+        syncVisibleWindowState(true);
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode, Configuration newConfig) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        if (destroying || isFinishing() || isDestroyed()) return;
+        if (started) {
+            syncVisibleWindowState(true);
+            if (geckoView != null) {
+                geckoView.post(() -> {
+                    if (started && !destroying && !isFinishing() && !isDestroyed()) {
+                        syncVisibleWindowState(true);
+                    }
+                });
             }
+        }
+    }
+
+    @Override
+    public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
+        super.onTopResumedActivityChanged(isTopResumedActivity);
+        if (destroying || isFinishing() || isDestroyed()) return;
+        if (isTopResumedActivity) {
+            ensureActiveForPopup();
+            syncVisibleWindowState(true);
+        } else if (started && isInMultiWindowMode()) {
+            syncVisibleWindowState(false);
         }
     }
 
@@ -3027,9 +3068,15 @@ public class MainActivity extends Activity
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (destroying || isFinishing() || isDestroyed()) return;
         if (fullScreenTab != null && tabManager != null
                 && fullScreenTab == tabManager.getActiveTab() && screen != null) {
             screen.reapplyFullScreenInsets();
+        }
+        if (started) {
+            syncVisibleWindowState(true);
+        } else if (screen != null) {
+            screen.refreshAfterWindowChange();
         }
     }
 
@@ -3202,97 +3249,38 @@ public class MainActivity extends Activity
     }
 
     private void setupUrlBarTabSwipeGesture() {
-        if (urlBar == null) return;
-        final float density = getResources().getDisplayMetrics().density;
-        final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
-        final float maxVisualShift = 44f * density;
-        final float switchThreshold = 48f * density;
-
-        urlBar.setOnTouchListener(new View.OnTouchListener() {
-            private float downX;
-            private float downY;
-            private boolean dragging;
+        final View container = findViewById(R.id.url_input_container);
+        if (!(container instanceof SwipeableUrlContainer) || urlBar == null) return;
+        ((SwipeableUrlContainer) container).setSwipeDelegate(new SwipeableUrlContainer.SwipeDelegate() {
+            @Override
+            public boolean canSwipeTabs() {
+                return !urlBar.hasFocus()
+                        && !destroying
+                        && tabManager != null
+                        && tabManager.count() > 1
+                        && (tabSwitcher == null || !tabSwitcher.isShowing())
+                        && !isActiveTabPrivacyLocked();
+            }
 
             @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                if (urlBar.hasFocus()
-                        || destroying
-                        || tabManager == null
-                        || tabManager.count() <= 1
-                        || (tabSwitcher != null && tabSwitcher.isShowing())
-                        || isActiveTabPrivacyLocked()) {
-                    if (dragging) {
-                        resetUrlDragVisual(v);
-                        dragging = false;
-                    }
-                    return false;
-                }
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX = event.getRawX();
-                        downY = event.getRawY();
-                        dragging = false;
-                        return false;
-                    case MotionEvent.ACTION_MOVE: {
-                        final float dx = event.getRawX() - downX;
-                        final float dy = event.getRawY() - downY;
-                        if (!dragging) {
-                            if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.4f) {
-                                dragging = true;
-                                if (v.getParent() != null) {
-                                    v.getParent().requestDisallowInterceptTouchEvent(true);
-                                }
-                                v.cancelLongPress();
-                            }
-                        }
-                        if (dragging) {
-                            final float shift = Math.max(-maxVisualShift,
-                                    Math.min(maxVisualShift, dx * 0.35f));
-                            v.setTranslationX(shift);
-                            v.setAlpha(Math.max(0.55f,
-                                    1f - (Math.abs(shift) / maxVisualShift) * 0.35f));
-                            return true;
-                        }
-                        return false;
-                    }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL: {
-                        if (!dragging) return false;
-                        final float dx = event.getRawX() - downX;
-                        final boolean completed = event.getActionMasked() == MotionEvent.ACTION_UP;
-                        dragging = false;
-                        resetUrlDragVisual(v);
-                        if (completed && Math.abs(dx) >= switchThreshold) {
-                            final int count = tabManager.count();
-                            final int active = tabManager.getActiveIndex();
-                            if (count > 1 && active >= 0) {
-                                final int next = dx < 0
-                                        ? (active + 1) % count
-                                        : (active - 1 + count) % count;
-                                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                                final Tab targetTab = tabManager.getTabs().get(next);
-                                if (targetTab.isPrivate && IncognitoLockController.isLocked(MainActivity.this)) {
-                                    tabManager.switchTo(next);
-                                    IncognitoLockController.requestUnlock(
-                                            MainActivity.this,
-                                            MainActivity.this::onIncognitoUnlocked,
-                                            null);
-                                } else {
-                                    tabManager.switchTo(next);
-                                }
-                            }
-                        }
-                        return true;
-                    }
-                    default:
-                        return false;
+            public void onSwipeSwitchTab(int delta) {
+                if (destroying || tabManager == null) return;
+                final int count = tabManager.count();
+                final int active = tabManager.getActiveIndex();
+                if (count <= 1 || active < 0) return;
+                final int next = (active + delta + count) % count;
+                final Tab targetTab = tabManager.getTabs().get(next);
+                if (targetTab.isPrivate && IncognitoLockController.isLocked(MainActivity.this)) {
+                    tabManager.switchTo(next);
+                    IncognitoLockController.requestUnlock(
+                            MainActivity.this,
+                            MainActivity.this::onIncognitoUnlocked,
+                            null);
+                } else {
+                    tabManager.switchTo(next);
                 }
             }
-
-            private void resetUrlDragVisual(View v) {
-                v.animate().translationX(0f).alpha(1f).setDuration(140).start();
-            }
-        });
+        }, urlBar);
     }
 
     private void refreshUrlContainerTouchDelegates() {

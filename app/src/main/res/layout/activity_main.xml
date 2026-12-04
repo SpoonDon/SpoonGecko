@@ -54,7 +54,7 @@
             android:scaleType="centerInside"
             android:contentDescription="@string/cd_forward" />
 
-        <LinearLayout
+        <com.spoongecko.browser.SwipeableUrlContainer
             android:id="@+id/url_input_container"
             android:layout_width="0dp"
             android:layout_height="48dp"
@@ -120,7 +120,7 @@
                 android:scaleType="centerInside"
                 android:visibility="gone"
                 android:contentDescription="@string/cd_reload_or_clear" />
-        </LinearLayout>
+        </com.spoongecko.browser.SwipeableUrlContainer>
 
         <!-- Browser/page action buttons added by extensions (managed at runtime) -->
         <LinearLayout

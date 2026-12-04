@@ -313,6 +313,24 @@ public final class ScreenController {
         root.requestApplyInsets();
     }
 
+    /** Re-applies insets, re-layouts, and invalidates views after multi-window or stop/start transitions. */
+    public void refreshAfterWindowChange() {
+        if (root == null) return;
+        root.requestApplyInsets();
+        root.requestLayout();
+        root.invalidate();
+        if (contentContainer != null) {
+            contentContainer.requestApplyInsets();
+            contentContainer.requestLayout();
+            contentContainer.invalidate();
+        }
+        final View gv = activity.findViewById(R.id.geckoview);
+        if (gv != null) {
+            gv.requestLayout();
+            gv.invalidate();
+        }
+    }
+
     private static void hideSystemBars(Window window) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             final android.view.WindowInsetsController ctrl = window.getInsetsController();

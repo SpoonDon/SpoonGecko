@@ -106,25 +106,86 @@ final class DialogFit {
     /**
      * Centers a full-width layout column on wide screens/tablets by adding symmetric horizontal
      * padding whenever the parent exceeds {@code maxWidthDp}, preserving edge scrollbars.
+     * Updates padding outside layout passes and intercepts pre-draw so children re-measure cleanly
+     * before any un-capped or partially clipped frame is drawn.
      */
     static void capContentWidth(final View target, final int maxWidthDp, final int baseSidePaddingDp) {
         if (target == null || maxWidthDp <= 0) return;
         final float density = target.getResources().getDisplayMetrics().density;
         final int maxPx = Math.round(maxWidthDp * density);
         final int basePad = Math.round(baseSidePaddingDp * density);
+        final boolean[] queued = {false};
+
         final Runnable apply = () -> {
-            final int w = target.getWidth();
-            if (w <= 0) return;
-            final int extra = Math.max(0, (w - maxPx) / 2);
-            final int side = basePad + extra;
-            if (target.getPaddingLeft() != side || target.getPaddingRight() != side) {
-                target.setPadding(side, target.getPaddingTop(), side, target.getPaddingBottom());
+            queued[0] = false;
+            if (!target.isAttachedToWindow()) return;
+            applyCapPadding(target, maxPx, basePad);
+        };
+
+        final ViewTreeObserver.OnPreDrawListener preDraw = () -> {
+            if (!target.isAttachedToWindow()) return true;
+            return !applyCapPadding(target, maxPx, basePad);
+        };
+
+        final ViewTreeObserver[] registeredVto = {null};
+        final Runnable attachPreDraw = () -> {
+            final ViewTreeObserver current = target.getViewTreeObserver();
+            if (registeredVto[0] != null && registeredVto[0] != current && registeredVto[0].isAlive()) {
+                registeredVto[0].removeOnPreDrawListener(preDraw);
+            }
+            if (current.isAlive()) {
+                current.removeOnPreDrawListener(preDraw);
+                current.addOnPreDrawListener(preDraw);
+                registeredVto[0] = current;
             }
         };
-        target.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if ((r - l) != (or - ol)) apply.run();
+        final Runnable detachPreDraw = () -> {
+            if (registeredVto[0] != null && registeredVto[0].isAlive()) {
+                registeredVto[0].removeOnPreDrawListener(preDraw);
+            }
+            registeredVto[0] = null;
+        };
+
+        target.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {
+                attachPreDraw.run();
+                if (!queued[0]) {
+                    queued[0] = true;
+                    target.post(apply);
+                }
+            }
+
+            @Override public void onViewDetachedFromWindow(View v) {
+                detachPreDraw.run();
+            }
         });
-        target.post(apply);
+        if (target.isAttachedToWindow()) {
+            attachPreDraw.run();
+        }
+
+        target.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol) && !queued[0]) {
+                queued[0] = true;
+                target.post(apply);
+            }
+        });
+        if (!queued[0]) {
+            queued[0] = true;
+            target.post(apply);
+        }
+    }
+
+    private static boolean applyCapPadding(View target, int maxPx, int basePad) {
+        if (target.isInLayout()) return false;
+        final int w = target.getWidth();
+        if (w <= 0) return false;
+        final int extra = Math.max(0, (w - maxPx) / 2);
+        final int side = basePad + extra;
+        if (target.getPaddingLeft() != side || target.getPaddingRight() != side) {
+            target.setPadding(side, target.getPaddingTop(), side, target.getPaddingBottom());
+            return true;
+        }
+        return false;
     }
 
     /**

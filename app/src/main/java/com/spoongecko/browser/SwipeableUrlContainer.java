@@ -1,0 +1,218 @@
+package com.spoongecko.browser;
+
+import android.content.Context;
+import android.graphics.Rect;
+import android.os.Build;
+import android.util.AttributeSet;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewParent;
+import android.widget.LinearLayout;
+
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * URL bar pill container that cleanly intercepts horizontal swipes across the entire address
+ * bar area (working identically for both top and bottom toolbar positions, and avoiding bottom
+ * system-gesture conflicts).
+ */
+public class SwipeableUrlContainer extends LinearLayout {
+
+    public interface SwipeDelegate {
+        boolean canSwipeTabs();
+        void onSwipeSwitchTab(int delta);
+    }
+
+    private final int touchSlop;
+    private final float maxVisualShift;
+    private final float switchThreshold;
+    private final Rect exclusionRect = new Rect();
+    private final List<Rect> exclusionList = Collections.singletonList(exclusionRect);
+
+    private SwipeDelegate swipeDelegate;
+    private View visualTarget;
+    private float downX;
+    private float downY;
+    private int activePointerId = MotionEvent.INVALID_POINTER_ID;
+    private boolean dragging = false;
+
+    public SwipeableUrlContainer(Context context) {
+        this(context, null);
+    }
+
+    public SwipeableUrlContainer(Context context, AttributeSet attrs) {
+        this(context, attrs, 0);
+    }
+
+    public SwipeableUrlContainer(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+        final float density = context.getResources().getDisplayMetrics().density;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        maxVisualShift = 44f * density;
+        switchThreshold = 48f * density;
+    }
+
+    public void setSwipeDelegate(SwipeDelegate delegate, View visualTarget) {
+        this.swipeDelegate = delegate;
+        this.visualTarget = visualTarget;
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            final int w = r - l;
+            final int h = b - t;
+            if (w > 0 && h > 0) {
+                exclusionRect.set(0, 0, w, h);
+                setSystemGestureExclusionRects(exclusionList);
+            }
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelDrag();
+        super.onDetachedFromWindow();
+    }
+
+    private boolean canSwipe() {
+        return swipeDelegate != null && swipeDelegate.canSwipeTabs();
+    }
+
+    private View targetView() {
+        return visualTarget != null ? visualTarget : this;
+    }
+
+    private void resetVisual() {
+        final View target = targetView();
+        target.animate().translationX(0f).alpha(1f).setDuration(140).start();
+    }
+
+    private void cancelDrag() {
+        if (dragging) {
+            resetVisual();
+            dragging = false;
+        }
+        activePointerId = MotionEvent.INVALID_POINTER_ID;
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent ev) {
+        if (!canSwipe()) {
+            cancelDrag();
+            return false;
+        }
+        final int action = ev.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                activePointerId = ev.getPointerId(0);
+                downX = ev.getRawX();
+                downY = ev.getRawY();
+                dragging = false;
+                return false;
+
+            case MotionEvent.ACTION_POINTER_DOWN:
+                cancelDrag();
+                return false;
+
+            case MotionEvent.ACTION_MOVE: {
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID
+                        || ev.findPointerIndex(activePointerId) < 0) {
+                    return false;
+                }
+                if (dragging) return true;
+                final float dx = ev.getRawX() - downX;
+                final float dy = ev.getRawY() - downY;
+                if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.05f) {
+                    dragging = true;
+                    final ViewParent parent = getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
+                    cancelLongPress();
+                    return true;
+                }
+                return false;
+            }
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                cancelDrag();
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        if (!canSwipe()) {
+            cancelDrag();
+            return super.onTouchEvent(ev);
+        }
+        final int action = ev.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                activePointerId = ev.getPointerId(0);
+                downX = ev.getRawX();
+                downY = ev.getRawY();
+                dragging = false;
+                return super.onTouchEvent(ev) || true;
+
+            case MotionEvent.ACTION_POINTER_DOWN:
+                cancelDrag();
+                return super.onTouchEvent(ev);
+
+            case MotionEvent.ACTION_MOVE: {
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID
+                        || ev.findPointerIndex(activePointerId) < 0) {
+                    return super.onTouchEvent(ev);
+                }
+                final float dx = ev.getRawX() - downX;
+                final float dy = ev.getRawY() - downY;
+                if (!dragging) {
+                    if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.05f) {
+                        dragging = true;
+                        final ViewParent parent = getParent();
+                        if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
+                        cancelLongPress();
+                    }
+                }
+                if (dragging) {
+                    final float shift = Math.max(-maxVisualShift,
+                            Math.min(maxVisualShift, dx * 0.35f));
+                    final View target = targetView();
+                    target.setTranslationX(shift);
+                    target.setAlpha(Math.max(0.55f,
+                            1f - (Math.abs(shift) / maxVisualShift) * 0.35f));
+                    return true;
+                }
+                return super.onTouchEvent(ev);
+            }
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                if (!dragging) {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID;
+                    return super.onTouchEvent(ev);
+                }
+                final float dx = ev.getRawX() - downX;
+                final boolean completed = action == MotionEvent.ACTION_UP;
+                dragging = false;
+                activePointerId = MotionEvent.INVALID_POINTER_ID;
+                resetVisual();
+                if (completed && Math.abs(dx) >= switchThreshold && swipeDelegate != null) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    swipeDelegate.onSwipeSwitchTab(dx < 0 ? 1 : -1);
+                }
+                return true;
+            }
+
+            default:
+                return super.onTouchEvent(ev);
+        }
+    }
+}
