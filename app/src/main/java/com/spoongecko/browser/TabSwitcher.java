@@ -126,6 +126,7 @@ public final class TabSwitcher {
     private boolean selectionMode = false;
     private final Set<Tab> selectedTabs = new LinkedHashSet<>();
     private final Map<Tab, View> renderedCardViews = new HashMap<>();
+    private Object selectionBackCallback;
 
     private Tab draggingTab = null;
     private boolean dragMovedOutsideOrigin = false;
@@ -378,6 +379,7 @@ public final class TabSwitcher {
 
         d.setOnDismissListener(x -> {
             if (dialog == d) {
+                unregisterSelectionBackCallback(d);
                 handler.removeCallbacks(dragAutoScrollRunnable);
                 handler.removeCallbacks(undoTimeoutRunnable);
                 dismissSubDialogs();
@@ -647,12 +649,46 @@ public final class TabSwitcher {
     // Selection Mode
     // ------------------------------------------------------------------
 
+    private void registerSelectionBackCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || dialog == null
+                || selectionBackCallback != null) {
+            return;
+        }
+        try {
+            final android.window.OnBackInvokedCallback cb = () -> {
+                if (selectionMode) {
+                    exitSelectionMode();
+                } else if (dialog != null) {
+                    dialog.dismiss();
+                }
+            };
+            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, cb);
+            selectionBackCallback = cb;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterSelectionBackCallback(Dialog d) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || selectionBackCallback == null || d == null) {
+            selectionBackCallback = null;
+            return;
+        }
+        try {
+            d.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) selectionBackCallback);
+        } catch (Exception ignored) {
+        }
+        selectionBackCallback = null;
+    }
+
     private void enterSelectionMode(Tab initialSelection) {
         if (!isGroupsEnabled()) return;
         hideUndoBanner();
         selectionMode = true;
         selectedTabs.clear();
         if (initialSelection != null) selectedTabs.add(initialSelection);
+        registerSelectionBackCallback();
         updateChromeState();
         rebuildContent();
     }
@@ -660,6 +696,7 @@ public final class TabSwitcher {
     private void exitSelectionMode() {
         selectionMode = false;
         selectedTabs.clear();
+        unregisterSelectionBackCallback(dialog);
         updateChromeState();
         rebuildContent();
     }

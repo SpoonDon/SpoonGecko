@@ -236,10 +236,12 @@ public class MainActivity extends Activity
     private int lastToolbarPanelWidthPx = -1;
     private int lastUrlContainerWidthPx = -1;
     private boolean lastExtensionBarVisible = false;
+    private boolean lastExtensionTouchVis = false;
     private int lastExtensionSyncWidthPx = -1;
     private int lastExtensionExpectedWidthPx = -1;
     private Runnable pendingToolbarTouchDelegateRunnable;
     private Runnable pendingUrlTouchDelegateRunnable;
+    private Object backInvokedCallback;
     private boolean skipNextUrlRevertOnBlur = false;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
@@ -872,9 +874,10 @@ public class MainActivity extends Activity
     private void setupBackHandler() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
+                final android.window.OnBackInvokedCallback cb = this::handleBackAction;
                 getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                        this::handleBackAction);
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                backInvokedCallback = cb;
             } catch (Exception e) { Log.w(TAG, "register back callback failed", e); }
         }
     }
@@ -3602,6 +3605,22 @@ public class MainActivity extends Activity
         closeDialog(localNetworkDenied);
         closeDialog(siteInfoDialog);
         uiHandler.removeCallbacks(mainGroupUndoTimeout);
+        if (urlBarPanel != null && pendingToolbarTouchDelegateRunnable != null) {
+            urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
+            pendingToolbarTouchDelegateRunnable = null;
+        }
+        if (urlInputContainer != null && pendingUrlTouchDelegateRunnable != null) {
+            urlInputContainer.removeCallbacks(pendingUrlTouchDelegateRunnable);
+            pendingUrlTouchDelegateRunnable = null;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (android.window.OnBackInvokedCallback) backInvokedCallback);
+            } catch (Exception ignored) {
+            }
+            backInvokedCallback = null;
+        }
         closeDialog(activeGroupDialog);
         activeGroupDialog = null;
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window
@@ -3954,7 +3973,12 @@ public class MainActivity extends Activity
         }
 
         boolean extChildChanged = false;
-        if (extensionActions != null && extensionActions.getChildCount() > 0) {
+        final boolean extTouchVis = extensionActions != null
+                && extensionActions.getVisibility() == View.VISIBLE
+                && extensionActions.getChildCount() > 0;
+        final boolean extVisChanged = extTouchVis != lastExtensionTouchVis;
+        lastExtensionTouchVis = extTouchVis;
+        if (extTouchVis) {
             final View extChild = extensionActions.getChildAt(0);
             if (extChild != null && extChild.getLayoutParams() != null) {
                 final ViewGroup.LayoutParams clp = extChild.getLayoutParams();
@@ -3967,7 +3991,7 @@ public class MainActivity extends Activity
             }
         }
 
-        if (modeChanged || extChildChanged) {
+        if (modeChanged || extChildChanged || extVisChanged) {
             refreshToolbarTouchDelegates();
         }
     }

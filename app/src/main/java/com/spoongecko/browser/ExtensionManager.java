@@ -400,7 +400,7 @@ public final class ExtensionManager {
     public void refresh() {
         final WebExtensionController c = controller;
         if (c == null) return;
-        c.list().accept(extensions -> {
+        c.list().accept(extensions -> runOnMain(() -> {
             installed.clear();
             if (extensions != null) {
                 for (WebExtension ext : extensions) {
@@ -426,7 +426,7 @@ public final class ExtensionManager {
             }
             rebuildToolbar();
             notifyListeners();
-        }, error -> Log.w(TAG, "listing extensions failed", error));
+        }), error -> Log.w(TAG, "listing extensions failed", error));
     }
 
     public void registerTabSession(GeckoSession session) {

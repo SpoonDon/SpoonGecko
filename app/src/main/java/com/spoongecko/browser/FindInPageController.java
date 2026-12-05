@@ -222,7 +222,8 @@ public final class FindInPageController {
             GeckoResult<GeckoSession.FinderResult> result =
                     targetSession.getFinder().find(query, flags);
             if (result == null) return;
-            result.accept(r -> {
+            result.accept(r -> activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
                 final Tab active = host.activeSearchTab();
                 if (r == null || !isVisible() || searchedSession != targetSession
                         || active == null || active.session != targetSession
@@ -230,7 +231,7 @@ public final class FindInPageController {
                     return;
                 }
                 updateCounter(r);
-            });
+            }));
         } catch (RuntimeException e) {
             // The session closed between the check and the call: nothing to search.
         }

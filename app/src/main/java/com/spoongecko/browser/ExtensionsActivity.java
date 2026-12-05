@@ -327,7 +327,7 @@ public class ExtensionsActivity extends Activity {
             final android.widget.CompoundButton.OnCheckedChangeListener[] pbListener = new android.widget.CompoundButton.OnCheckedChangeListener[1];
             pbListener[0] = (btn, isChecked) -> {
                 pbSwitch.setEnabled(false);
-                em.setAllowedInPrivateBrowsing(ext, isChecked, updated -> {
+                em.setAllowedInPrivateBrowsing(ext, isChecked, updated -> runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         pbSwitch.setEnabled(true);
                         if (updated == null) {
@@ -336,7 +336,7 @@ public class ExtensionsActivity extends Activity {
                             pbSwitch.setOnCheckedChangeListener(pbListener[0]);
                         }
                     }
-                });
+                }));
             };
             pbSwitch.setOnCheckedChangeListener(pbListener[0]);
             pbRow.addView(pbSwitch);
@@ -540,17 +540,14 @@ public class ExtensionsActivity extends Activity {
     private void writeBackup(Uri uri) {
         final String json = ExtensionManager.get().buildBackupJson();
         if (json == null) { toast("Backup failed"); return; }
-        final OutputStream os;
-        try {
-            os = getContentResolver().openOutputStream(uri, "w");
-        } catch (Exception e) {
-            Log.w(TAG, "backup failed", e);
-            toast("Backup failed: " + e.getMessage());
-            return;
-        }
-        if (os == null) { toast("Backup failed"); return; }
         ioExecutor.execute(() -> {
-            try (OutputStream out = os) {
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+                if (out == null) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) toast("Backup failed");
+                    });
+                    return;
+                }
                 out.write(json.getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 runOnUiThread(() -> {

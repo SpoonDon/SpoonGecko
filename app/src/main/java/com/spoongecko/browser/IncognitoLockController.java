@@ -135,6 +135,7 @@ final class IncognitoLockController {
         launchConfirmCredentialIntent(activity, onCancelOrFail);
     }
 
+    @androidx.annotation.RequiresApi(28)
     @SuppressWarnings("deprecation")
     private static void showBiometricPrompt(
             Activity activity,
