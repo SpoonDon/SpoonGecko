@@ -170,6 +170,8 @@ public class MainActivity extends Activity
     private PullToRefreshLayout pullRefresh;
     private HistoryStore history;
 
+    private View urlBarPanel;
+    private View urlInputContainer;
     private EditText urlBar;
     private ImageView urlFavicon;
     private ImageView urlSecurityIcon;
@@ -184,6 +186,7 @@ public class MainActivity extends Activity
     private TextView tabCountText;
     private ImageButton forwardButton;
     private LinearLayout extensionActions;
+    private ImageButton menuButton;
     private View tabGroupBar;
     private View tabGroupBarBadge;
     private View tabGroupBarDot;
@@ -225,6 +228,12 @@ public class MainActivity extends Activity
     private boolean autoPromptedForCurrentLock = false;
     private int lastSecIconVis = -1;
     private int lastActionBtnVis = -1;
+    private Boolean lastCompactToolbar = null;
+    private Boolean lastCrampedUrlBar = null;
+    private Boolean lastCompactGroupBar = null;
+    private int lastToolbarPanelWidthPx = -1;
+    private int lastUrlContainerWidthPx = -1;
+    private boolean lastExtensionBarVisible = false;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
     private String pendingLocalNetworkUrl;
@@ -389,7 +398,9 @@ public class MainActivity extends Activity
         tabButton = findViewById(R.id.tab_button);
         tabCountText = findViewById(R.id.tab_count_text);
         forwardButton = findViewById(R.id.forward_button);
-        ImageButton menuButton = findViewById(R.id.menu_button);
+        menuButton = findViewById(R.id.menu_button);
+        urlBarPanel = findViewById(R.id.url_bar_panel);
+        urlInputContainer = findViewById(R.id.url_input_container);
         ListView suggestionsList = findViewById(R.id.suggestions_list);
         extensionActions = findViewById(R.id.extension_actions);
         incognitoLockOverlay = findViewById(R.id.incognito_lock_overlay);
@@ -408,10 +419,48 @@ public class MainActivity extends Activity
         DialogFit.capContentWidth(findViewById(R.id.home_content_column), 560, 24);
         DialogFit.capContentWidth(incognitoLockOverlay, 436, 28);
 
-        final View urlContainer = findViewById(R.id.url_input_container);
-        if (urlContainer != null) {
-            urlContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+        if (urlBarPanel != null) {
+            urlBarPanel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                final int w = r - l;
+                if (w > 0 && w != lastToolbarPanelWidthPx) {
+                    lastToolbarPanelWidthPx = w;
+                    v.post(() -> {
+                        if (destroying || isFinishing()) return;
+                        applyResponsiveToolbarLayout();
+                        updateToolbarState();
+                        updateTabGroupBar();
+                    });
+                }
+            });
+        }
+        if (extensionActions != null) {
+            extensionActions.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                final int w = r - l;
+                final boolean vis = v.getVisibility() == View.VISIBLE && w > 0;
+                final float density = getResources().getDisplayMetrics().density;
+                final int expectedExtW = Math.round((isCompactToolbarWidth() ? 38f : 40f) * density);
+                if (vis != lastExtensionBarVisible || (vis && w != expectedExtW)) {
+                    lastExtensionBarVisible = vis;
+                    v.post(() -> {
+                        if (destroying || isFinishing()) return;
+                        applyResponsiveToolbarLayout();
+                        updateToolbarState();
+                    });
+                }
+            });
+        }
+        if (urlInputContainer != null) {
+            urlInputContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                final int w = r - l;
+                final int h = b - t;
+                if (w != (or - ol) || h != (ob - ot)) {
+                    if (w > 0 && w != lastUrlContainerWidthPx) {
+                        lastUrlContainerWidthPx = w;
+                        v.post(() -> {
+                            if (destroying || isFinishing()) return;
+                            updateUrlBarDecorations();
+                        });
+                    }
                     refreshUrlContainerTouchDelegates();
                 }
             });
@@ -444,6 +493,7 @@ public class MainActivity extends Activity
         screen.installFlashGuard();
         screen.setupWindowInsets();
         applyToolbarChrome();
+        applyResponsiveToolbarLayout();
         new Handler(Looper.getMainLooper()).postDelayed(screen::removeFlashGuard, 1500);
         refreshHomeBookmarks();
 
@@ -1286,10 +1336,10 @@ public class MainActivity extends Activity
     public void updateToolbarState() {
         Tab t = tabManager.getActiveTab();
         runOnUiThread(() -> {
+            applyResponsiveToolbarLayout();
             final boolean locked = isActiveTabPrivacyLocked();
             boolean fwd = !locked && t != null && t.canGoForward;
-            forwardButton.setAlpha(fwd ? 1f : 0.35f);
-            forwardButton.setEnabled(fwd);
+            syncForwardButtonState(fwd);
             // [F14] Always mirror tab.url into the bar — also when empty —
             // so a stale "about:blank" can never survive there.
             if (locked) {
@@ -1673,6 +1723,16 @@ public class MainActivity extends Activity
     @Override public void onNewIncognitoTab() { newIncognitoTab(); }   // [INCOGNITO]
     @Override public void onNewWindow() { openNewWindow(false); }        // [WINDOW]
     @Override public void onNewIncognitoWindow() { openNewWindow(true); } // [WINDOW] + [INCOGNITO]
+    @Override public boolean canGoForward() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return !isActiveTabPrivacyLocked() && t != null && t.canGoForward;
+    }
+    @Override public void onForward() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        if (!isActiveTabPrivacyLocked() && t != null && t.canGoForward) {
+            stepHistory(t, true);
+        }
+    }
     @Override public void onReload() {
         Tab t = tabManager.getActiveTab();
         if (t != null) t.session.reload();
@@ -2585,11 +2645,45 @@ public class MainActivity extends Activity
         final String tabUrl = t != null && t.url != null ? t.url : "";
         final boolean hasUrl = !TextUtils.isEmpty(tabUrl);
 
+        final float density = getResources().getDisplayMetrics().density;
+        final float urlWidthDp = estimatedUrlContainerWidthDp();
+        final boolean crampedUrlBar = urlWidthDp > 0f && urlWidthDp < 220f;
+        final boolean ultraCrampedUrlBar = urlWidthDp > 0f && urlWidthDp < 145f;
+        boolean touchDelegateDirty = false;
+
+        if (lastCrampedUrlBar == null || lastCrampedUrlBar != crampedUrlBar) {
+            lastCrampedUrlBar = crampedUrlBar;
+            if (urlInputContainer != null) {
+                urlInputContainer.setPaddingRelative(
+                        Math.round((crampedUrlBar ? 6f : 8f) * density),
+                        urlInputContainer.getPaddingTop(),
+                        Math.round((crampedUrlBar ? 2f : 4f) * density),
+                        urlInputContainer.getPaddingBottom());
+            }
+            if (urlSecurityIcon != null && urlSecurityIcon.getLayoutParams() != null) {
+                final ViewGroup.LayoutParams slp = urlSecurityIcon.getLayoutParams();
+                slp.width = Math.round((crampedUrlBar ? 24f : 28f) * density);
+                urlSecurityIcon.setLayoutParams(slp);
+                final int secPad = Math.round((crampedUrlBar ? 4f : 6f) * density);
+                urlSecurityIcon.setPadding(secPad, secPad, secPad, secPad);
+            }
+            if (urlActionButton != null && urlActionButton.getLayoutParams() != null) {
+                final ViewGroup.LayoutParams alp = urlActionButton.getLayoutParams();
+                alp.width = Math.round((crampedUrlBar ? 34f : 40f) * density);
+                urlActionButton.setLayoutParams(alp);
+                final int actPadH = Math.round((crampedUrlBar ? 8f : 10f) * density);
+                final int actPadV = Math.round(10f * density);
+                urlActionButton.setPadding(actPadH, actPadV, actPadH, actPadV);
+            }
+            touchDelegateDirty = true;
+        }
+
         if (urlFavicon != null) {
             final boolean showFavicon = !destroying
                     && !locked
                     && !focused
                     && !onHome
+                    && !crampedUrlBar
                     && hasUrl
                     && t.favicon != null
                     && !t.favicon.isRecycled();
@@ -2605,8 +2699,6 @@ public class MainActivity extends Activity
                 }
             }
         }
-
-        boolean touchDelegateDirty = false;
 
         if (urlSecurityIcon != null) {
             final boolean showSiteBadge = !destroying && !locked && !focused && !onHome && hasUrl;
@@ -2652,7 +2744,7 @@ public class MainActivity extends Activity
                 } else if (urlActionButton.getVisibility() != View.GONE) {
                     urlActionButton.setVisibility(View.GONE);
                 }
-            } else if (!onHome && hasUrl) {
+            } else if (!onHome && hasUrl && !ultraCrampedUrlBar) {
                 urlActionButton.setImageResource(R.drawable.ic_retry);
                 urlActionButton.setContentDescription(getString(R.string.cd_reload_page));
                 if (urlActionButton.getVisibility() != View.VISIBLE) {
@@ -3430,6 +3522,14 @@ public class MainActivity extends Activity
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (destroying || isFinishing() || isDestroyed()) return;
+        lastToolbarPanelWidthPx = -1;
+        lastUrlContainerWidthPx = -1;
+        lastCompactToolbar = null;
+        lastCrampedUrlBar = null;
+        lastCompactGroupBar = null;
+        applyResponsiveToolbarLayout();
+        updateToolbarState();
+        updateTabGroupBar();
         if (fullScreenTab != null && tabManager != null
                 && fullScreenTab == tabManager.getActiveTab() && screen != null) {
             screen.reapplyFullScreenInsets();
@@ -3644,8 +3744,173 @@ public class MainActivity extends Activity
         }, urlBar);
     }
 
+    private float availableToolbarWidthDp() {
+        final float density = getResources().getDisplayMetrics().density;
+        if (density <= 0f) return 400f;
+        final int horizInset = screen != null ? screen.getHorizontalInsetPx() : 0;
+        final int wPx = (urlBarPanel != null && urlBarPanel.getWidth() > 0)
+                ? urlBarPanel.getWidth()
+                : Math.max(DialogFit.windowWidth(this), getResources().getDisplayMetrics().widthPixels);
+        return Math.max(0f, (wPx - horizInset) / density);
+    }
+
+    private boolean isCompactToolbarWidth() {
+        return availableToolbarWidthDp() < 400f;
+    }
+
+    private float estimatedUrlContainerWidthDp() {
+        final float density = getResources().getDisplayMetrics().density;
+        if (urlInputContainer != null && urlInputContainer.getWidth() > 0 && density > 0f) {
+            return urlInputContainer.getWidth() / density;
+        }
+        final float panelDp = availableToolbarWidthDp();
+        final boolean compact = panelDp < 400f;
+        final float outerPad = compact ? 12f : 20f;
+        final float sideW = (compact ? 42f : 48f) + (compact ? 4f : 6f);
+        final boolean extVis = extensionActions != null && extensionActions.getVisibility() == View.VISIBLE;
+        final float extW = extVis ? ((compact ? 38f : 40f) + (compact ? 4f : 6f)) : 0f;
+        final boolean fwdVis = forwardButton != null && forwardButton.getVisibility() == View.VISIBLE;
+        final float fwdW = fwdVis ? ((compact ? 40f : 48f) + (compact ? 4f : 6f)) : 0f;
+        return Math.max(0f, panelDp - outerPad - sideW - sideW - extW - fwdW);
+    }
+
+    private void applyResponsiveToolbarLayout() {
+        final float panelDp = availableToolbarWidthDp();
+        final boolean compact = panelDp < 400f;
+        final float density = getResources().getDisplayMetrics().density;
+
+        if (screen != null) {
+            screen.setCompactToolbarInsets(compact);
+        }
+
+        final int gapPx = Math.round((compact ? 4f : 6f) * density);
+        final int sideBtnW = Math.round((compact ? 42f : 48f) * density);
+        final int fwdBtnW = Math.round((compact ? 40f : 48f) * density);
+        final int extBtnW = Math.round((compact ? 38f : 40f) * density);
+        final int extBtnH = Math.round((compact ? 42f : 40f) * density);
+
+        final boolean modeChanged = lastCompactToolbar == null || lastCompactToolbar != compact;
+        lastCompactToolbar = compact;
+
+        if (modeChanged) {
+            if (tabButton != null && tabButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) tabButton.getLayoutParams();
+                lp.width = sideBtnW;
+                lp.setMarginEnd(gapPx);
+                tabButton.setLayoutParams(lp);
+            }
+            if (forwardButton != null && forwardButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) forwardButton.getLayoutParams();
+                lp.width = fwdBtnW;
+                lp.setMarginEnd(gapPx);
+                final int pad = Math.round((compact ? 10f : 12f) * density);
+                forwardButton.setPadding(pad, pad, pad, pad);
+                forwardButton.setLayoutParams(lp);
+            }
+            if (menuButton != null && menuButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) menuButton.getLayoutParams();
+                lp.width = sideBtnW;
+                lp.setMarginStart(gapPx);
+                final int pad = Math.round((compact ? 10f : 12f) * density);
+                menuButton.setPadding(pad, pad, pad, pad);
+                menuButton.setLayoutParams(lp);
+            }
+            if (extensionActions != null && extensionActions.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) extensionActions.getLayoutParams();
+                lp.setMarginStart(gapPx);
+                extensionActions.setLayoutParams(lp);
+            }
+            if (urlBar != null) {
+                urlBar.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, compact ? 13.5f : 14f);
+            }
+        }
+
+        if (extensionActions != null && extensionActions.getChildCount() > 0) {
+            final View extChild = extensionActions.getChildAt(0);
+            if (extChild != null && extChild.getLayoutParams() != null) {
+                final ViewGroup.LayoutParams clp = extChild.getLayoutParams();
+                if (clp.width != extBtnW || clp.height != extBtnH) {
+                    clp.width = extBtnW;
+                    clp.height = extBtnH;
+                    extChild.setLayoutParams(clp);
+                }
+            }
+        }
+
+        refreshToolbarTouchDelegates();
+    }
+
+    private void syncForwardButtonState(boolean fwd) {
+        if (forwardButton == null) return;
+        final float panelDp = availableToolbarWidthDp();
+        final boolean compact = panelDp < 400f;
+        final boolean wide = panelDp >= 440f;
+
+        boolean showForward;
+        if (wide) {
+            showForward = true;
+        } else if (!fwd) {
+            showForward = false;
+        } else {
+            final float outerPad = compact ? 12f : 20f;
+            final float gapDp = compact ? 4f : 6f;
+            final float sideDp = (compact ? 42f : 48f) + gapDp;
+            final boolean extVis = extensionActions != null && extensionActions.getVisibility() == View.VISIBLE;
+            final float extDp = extVis ? ((compact ? 38f : 40f) + gapDp) : 0f;
+            final float fwdCostDp = (compact ? 40f : 48f) + gapDp;
+            final float projectedUrlDp = panelDp - outerPad - sideDp - sideDp - extDp - fwdCostDp;
+            showForward = projectedUrlDp >= 156f;
+        }
+
+        final int targetVis = showForward ? View.VISIBLE : View.GONE;
+        if (forwardButton.getVisibility() != targetVis) {
+            forwardButton.setVisibility(targetVis);
+            refreshToolbarTouchDelegates();
+        }
+        forwardButton.setAlpha(fwd ? 1f : 0.35f);
+        forwardButton.setEnabled(fwd);
+    }
+
+    private void refreshToolbarTouchDelegates() {
+        if (urlBarPanel == null) return;
+        urlBarPanel.post(() -> {
+            if (destroying || urlBarPanel.getWidth() <= 0 || urlBarPanel.getHeight() <= 0) return;
+            final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
+            final List<TouchDelegate> list = new ArrayList<>();
+            addExpandedTouchDelegate(list, urlBarPanel, tabButton, minSize);
+            addExpandedTouchDelegate(list, urlBarPanel, forwardButton, minSize);
+            if (extensionActions != null && extensionActions.getVisibility() == View.VISIBLE
+                    && extensionActions.getChildCount() > 0) {
+                final View extChild = extensionActions.getChildAt(0);
+                if (extChild != null && extChild.getVisibility() == View.VISIBLE) {
+                    final Rect hit = new Rect();
+                    extChild.getDrawingRect(hit);
+                    if (urlBarPanel instanceof ViewGroup) {
+                        ((ViewGroup) urlBarPanel).offsetDescendantRectToMyCoords(extChild, hit);
+                        expandTouchRect(list, urlBarPanel, extChild, hit, minSize);
+                    }
+                }
+            }
+            addExpandedTouchDelegate(list, urlBarPanel, menuButton, minSize);
+            urlBarPanel.setTouchDelegate(list.isEmpty() ? null
+                    : new TouchDelegateComposite(urlBarPanel, list));
+        });
+    }
+
+    private static void expandTouchRect(
+            List<TouchDelegate> out, View parent, View target, Rect hit, int minSizePx) {
+        if (hit.isEmpty()) return;
+        final int padW = Math.max(0, (minSizePx - hit.width() + 1) / 2);
+        final int padH = Math.max(0, (minSizePx - hit.height() + 1) / 2);
+        hit.left = Math.max(0, hit.left - padW);
+        hit.top = Math.max(0, hit.top - padH);
+        hit.right = Math.min(parent.getWidth(), hit.right + padW);
+        hit.bottom = Math.min(parent.getHeight(), hit.bottom + padH);
+        out.add(new TouchDelegate(hit, target));
+    }
+
     private void refreshUrlContainerTouchDelegates() {
-        final View container = findViewById(R.id.url_input_container);
+        final View container = urlInputContainer != null ? urlInputContainer : findViewById(R.id.url_input_container);
         if (container == null) return;
         container.post(() -> {
             if (destroying || container.getWidth() <= 0 || container.getHeight() <= 0) return;
@@ -3840,6 +4105,40 @@ public class MainActivity extends Activity
 
         screen.setTabGroupBarVisible(true);
         final float density = getResources().getDisplayMetrics().density;
+        final boolean compactGroupBar = isCompactToolbarWidth();
+
+        if (lastCompactGroupBar == null || lastCompactGroupBar != compactGroupBar) {
+            lastCompactGroupBar = compactGroupBar;
+            if (tabGroupBarBadge != null) {
+                final int bPadH = Math.round((compactGroupBar ? 8f : 10f) * density);
+                tabGroupBarBadge.setPadding(bPadH, tabGroupBarBadge.getPaddingTop(),
+                        bPadH, tabGroupBarBadge.getPaddingBottom());
+            }
+            if (tabGroupBarTitle != null) {
+                tabGroupBarTitle.setMaxWidth(Math.round((compactGroupBar ? 84f : 112f) * density));
+                tabGroupBarTitle.setTextSize(compactGroupBar ? 11.5f : 12f);
+            }
+            if (tabGroupBarScroll != null && tabGroupBarScroll.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                final LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams) tabGroupBarScroll.getLayoutParams();
+                slp.setMarginStart(Math.round((compactGroupBar ? 4f : 6f) * density));
+                tabGroupBarScroll.setLayoutParams(slp);
+            }
+            if (tabGroupBarAdd != null && tabGroupBarAdd.getLayoutParams() != null) {
+                final ViewGroup.LayoutParams alp = tabGroupBarAdd.getLayoutParams();
+                alp.width = Math.round((compactGroupBar ? 42f : 48f) * density);
+                tabGroupBarAdd.setLayoutParams(alp);
+                if (tabGroupBar != null) {
+                    tabGroupBar.post(() -> {
+                        if (destroying || tabGroupBar.getWidth() <= 0 || tabGroupBarAdd == null) return;
+                        final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
+                        final List<TouchDelegate> list = new ArrayList<>();
+                        addExpandedTouchDelegate(list, tabGroupBar, tabGroupBarAdd, minSize);
+                        tabGroupBar.setTouchDelegate(list.isEmpty() ? null
+                                : new TouchDelegateComposite(tabGroupBar, list));
+                    });
+                }
+            }
+        }
 
         if (tabGroupBarBadge != null) {
             final GradientDrawable badgeBg = new GradientDrawable();
@@ -3867,9 +4166,10 @@ public class MainActivity extends Activity
 
         final int chipTouchH = Math.round(48f * density);
         final int chipVisualH = Math.round(32f * density);
-        final int chipPadH = Math.round(10f * density);
-        final int chipMarginEnd = Math.round(6f * density);
-        final int maxChipLabelW = Math.round(118f * density);
+        final int chipPadH = Math.round((compactGroupBar ? 8f : 10f) * density);
+        final int chipMarginEnd = Math.round((compactGroupBar ? 4f : 6f) * density);
+        final int maxChipLabelW = Math.round((compactGroupBar ? 90f : 118f) * density);
+        final int activePadEnd = Math.round((compactGroupBar ? 32f : 36f) * density);
         final int iconSize = Math.round(14f * density);
         final int iconGap = Math.round(6f * density);
         View activeChipView = null;
@@ -3887,7 +4187,7 @@ public class MainActivity extends Activity
             final LinearLayout pill = new LinearLayout(this);
             pill.setOrientation(LinearLayout.HORIZONTAL);
             pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setPadding(chipPadH, 0, isActive ? Math.round(36f * density) : chipPadH, 0);
+            pill.setPadding(chipPadH, 0, isActive ? activePadEnd : chipPadH, 0);
             final GradientDrawable pillBg = new GradientDrawable();
             pillBg.setCornerRadius(999f * density);
             if (isActive) {

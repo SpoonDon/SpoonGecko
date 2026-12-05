@@ -43,6 +43,8 @@ public final class ScreenController {
     private boolean bottomToolbar = false;
     private boolean fullScreenMode = false;
     private boolean tabGroupBarDesiredVisible = false;
+    private boolean compactToolbarInsets = false;
+    private int lastHorizontalInsetPx = 0;
 
     public ScreenController(Activity activity) {
         this.activity = activity;
@@ -202,6 +204,18 @@ public final class ScreenController {
         }
     }
 
+    public int getHorizontalInsetPx() {
+        return lastHorizontalInsetPx;
+    }
+
+    public void setCompactToolbarInsets(boolean compact) {
+        if (compactToolbarInsets == compact) return;
+        compactToolbarInsets = compact;
+        if (root != null) {
+            root.requestApplyInsets();
+        }
+    }
+
     public void showHomePanel(boolean show) {
         final int target = show ? View.VISIBLE : View.GONE;
         if (homePanel.getVisibility() == target) return;
@@ -258,14 +272,20 @@ public final class ScreenController {
                 imeBottom = legacy[3];
             }
 
+            final float density = activity.getResources().getDisplayMetrics().density;
             final int horizLeft = fullScreenMode ? 0 : leftInset;
             final int horizRight = fullScreenMode ? 0 : rightInset;
+            lastHorizontalInsetPx = horizLeft + horizRight;
+            final int panelBaseLeft = compactToolbarInsets ? Math.round(6f * density) : originalPaddingLeft;
+            final int panelBaseRight = compactToolbarInsets ? Math.round(6f * density) : originalPaddingRight;
+            final int groupBaseLeft = compactToolbarInsets ? Math.round(6f * density) : groupBarBasePadLeft;
+            final int groupBaseRight = compactToolbarInsets ? Math.round(2f * density) : groupBarBasePadRight;
             final int bottomInset = Math.max(imeBottom, fullScreenMode ? 0 : navBottom);
             if (bottomToolbar) {
                 urlPanel.setPadding(
-                        originalPaddingLeft + horizLeft,
+                        panelBaseLeft + horizLeft,
                         originalPaddingBottom,
-                        originalPaddingRight + horizRight,
+                        panelBaseRight + horizRight,
                         originalPaddingTop + bottomInset);
                 contentContainer.setPadding(
                         horizLeft,
@@ -274,9 +294,9 @@ public final class ScreenController {
                         0);
             } else {
                 urlPanel.setPadding(
-                        originalPaddingLeft + horizLeft,
+                        panelBaseLeft + horizLeft,
                         originalPaddingTop + topInset,
-                        originalPaddingRight + horizRight,
+                        panelBaseRight + horizRight,
                         originalPaddingBottom);
                 contentContainer.setPadding(
                         horizLeft,
@@ -286,9 +306,9 @@ public final class ScreenController {
             }
             if (tabGroupBar != null) {
                 tabGroupBar.setPadding(
-                        groupBarBasePadLeft + horizLeft,
+                        groupBaseLeft + horizLeft,
                         tabGroupBar.getPaddingTop(),
-                        groupBarBasePadRight + horizRight,
+                        groupBaseRight + horizRight,
                         tabGroupBar.getPaddingBottom());
             }
             for (int i = 0; i < root.getChildCount(); i++) {

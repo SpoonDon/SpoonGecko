@@ -43,6 +43,8 @@ public final class PopupsController {
         void onNewWindow();
         /** [WINDOW] [INCOGNITO] Another browser window whose first tab is an incognito tab. */
         void onNewIncognitoWindow();
+        boolean canGoForward();
+        void onForward();
         void onReload();
         void onHome();
         void onShare();
@@ -124,6 +126,11 @@ public final class PopupsController {
         // Quick-action bar along the top for frequent one-tap page actions.
         addQuickActionBar(container);
         addDivider(container);
+
+        if (host.canGoForward()) {
+            addMenuItem(container, R.drawable.ic_forward, activity.getString(R.string.cd_forward),
+                    null, false, false, host::onForward);
+        }
 
         // Tabs & Windows
         addMenuItem(container, R.drawable.ic_new_tab, "New tab", null, false, false, host::onNewTab);
