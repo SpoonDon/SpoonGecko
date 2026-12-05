@@ -83,6 +83,11 @@ public class MainActivity extends Activity
     private static final String KEY_TAB_TITLES = "tabs_titles_v2";
     private static final String KEY_ACTIVE_TAB = "tabs_active_v2";
     private static final String KEY_TAB_DESKTOP = "tabs_desktop_v2";    // [DESKTOP] boolean[] per tab
+    private static final String KEY_TAB_GROUP_IDS = "tabs_group_ids_v3";
+    private static final String KEY_GROUPS_ID = "tab_groups_id_v3";
+    private static final String KEY_GROUPS_TITLE = "tab_groups_title_v3";
+    private static final String KEY_GROUPS_COLOR = "tab_groups_color_v3";
+    private static final String KEY_GROUPS_COLLAPSED = "tab_groups_collapsed_v3";
     /**
      * [TTLE] A saved-instance Bundle is shipped through a Binder transaction
      * when the activity stops ("activityStopped"), and that transaction is
@@ -179,6 +184,14 @@ public class MainActivity extends Activity
     private TextView tabCountText;
     private ImageButton forwardButton;
     private LinearLayout extensionActions;
+    private View tabGroupBar;
+    private View tabGroupBarBadge;
+    private View tabGroupBarDot;
+    private TextView tabGroupBarTitle;
+    private android.widget.HorizontalScrollView tabGroupBarScroll;
+    private LinearLayout tabGroupBarTabs;
+    private ImageButton tabGroupBarAdd;
+    private Dialog activeGroupDialog;
 
     private ScreenController screen;
     private SuggestionsController suggestions;
@@ -372,6 +385,14 @@ public class MainActivity extends Activity
         ListView suggestionsList = findViewById(R.id.suggestions_list);
         extensionActions = findViewById(R.id.extension_actions);
         incognitoLockOverlay = findViewById(R.id.incognito_lock_overlay);
+        tabGroupBar = findViewById(R.id.tab_group_bar);
+        tabGroupBarBadge = findViewById(R.id.tab_group_bar_badge);
+        tabGroupBarDot = findViewById(R.id.tab_group_bar_dot);
+        tabGroupBarTitle = findViewById(R.id.tab_group_bar_title);
+        tabGroupBarScroll = findViewById(R.id.tab_group_bar_scroll);
+        tabGroupBarTabs = findViewById(R.id.tab_group_bar_tabs);
+        tabGroupBarAdd = findViewById(R.id.tab_group_bar_add);
+        setupTabGroupBarControls();
 
         DialogFit.capContentWidth(findViewById(R.id.home_content_column), 560, 24);
         DialogFit.capContentWidth(incognitoLockOverlay, 436, 28);
@@ -454,6 +475,7 @@ public class MainActivity extends Activity
         // [TABS] Chrome-style tab switcher, opened by the tab button.
         tabSwitcher = new TabSwitcher(this, tabManager, geckoView, new TabSwitcher.Host() {
             @Override public void openNewTab() { newTab(); }
+            @Override public void openNewTabInGroup(String groupId) { openNewTabInGroupInternal(groupId); }
             @Override public void tabsEdited() { persistAllTabs(); }
             @Override public boolean isHomePanelShown() { return screen.isHomePanelVisible(); }
             @Override public void closeAllTabsAndExit() { leaveWithNoTabs(); }
@@ -895,6 +917,20 @@ public class MainActivity extends Activity
             ArrayList<String> urls = savedInstanceState.getStringArrayList(KEY_TAB_URLS);
             ArrayList<String> titles = savedInstanceState.getStringArrayList(KEY_TAB_TITLES);
             final boolean[] desktopFlags = savedInstanceState.getBooleanArray(KEY_TAB_DESKTOP);
+            ArrayList<String> tabGroupIds = savedInstanceState.getStringArrayList(KEY_TAB_GROUP_IDS);
+            ArrayList<String> gIds = savedInstanceState.getStringArrayList(KEY_GROUPS_ID);
+            ArrayList<String> gTitles = savedInstanceState.getStringArrayList(KEY_GROUPS_TITLE);
+            int[] gColors = savedInstanceState.getIntArray(KEY_GROUPS_COLOR);
+            boolean[] gCollapsed = savedInstanceState.getBooleanArray(KEY_GROUPS_COLLAPSED);
+            if (gIds != null) {
+                for (int i = 0; i < gIds.size(); i++) {
+                    tabManager.restoreGroup(
+                            gIds.get(i),
+                            gTitles != null && i < gTitles.size() ? gTitles.get(i) : "",
+                            gColors != null && i < gColors.length ? gColors[i] : 0,
+                            gCollapsed != null && i < gCollapsed.length && gCollapsed[i]);
+                }
+            }
             if (states != null && !states.isEmpty()) {
                 final int active = clampIndex(
                         savedInstanceState.getInt(KEY_ACTIVE_TAB, 0), states.size());
@@ -909,10 +945,13 @@ public class MainActivity extends Activity
                             urls != null && i < urls.size() ? urls.get(i) : "",
                             titles != null && i < titles.size() ? titles.get(i) : "",
                             !LAZY_TAB_RESTORE || i == active,
-                            desktopFlags != null && i < desktopFlags.length && desktopFlags[i]);
+                            desktopFlags != null && i < desktopFlags.length && desktopFlags[i],
+                            tabGroupIds != null && i < tabGroupIds.size() ? tabGroupIds.get(i) : "");
                 }
+                tabManager.pruneEmptyGroups();
                 tabManager.switchTo(active);
                 screen.showHomePanel(isActiveTabEmpty());
+                updateTabGroupBar();
                 return;
             }
         }
@@ -922,14 +961,20 @@ public class MainActivity extends Activity
         if (ownsSavedTabs()) {
             TabPersistence.Restored disk = TabPersistence.load(this);
             if (!disk.states.isEmpty()) {
+                for (TabPersistence.SavedGroup sg : disk.groups) {
+                    tabManager.restoreGroup(sg.id, sg.title, sg.colorIndex, sg.collapsed);
+                }
                 final int active = clampIndex(disk.activeIndex, disk.states.size());
                 for (int i = 0; i < disk.states.size(); i++) {
                     addRestoredTab(disk.states.get(i), disk.urls.get(i), disk.titles.get(i),
                             !LAZY_TAB_RESTORE || i == active,
-                            i < disk.desktop.size() && disk.desktop.get(i));
+                            i < disk.desktop.size() && disk.desktop.get(i),
+                            i < disk.groupIds.size() ? disk.groupIds.get(i) : "");
                 }
+                tabManager.pruneEmptyGroups();
                 tabManager.switchTo(active);
                 screen.showHomePanel(isActiveTabEmpty());
+                updateTabGroupBar();
                 return;
             }
         }
@@ -971,10 +1016,13 @@ public class MainActivity extends Activity
      * again unchanged in the meantime.
      */
     private Tab addRestoredTab(GeckoSession.SessionState state, String url, String title,
-                               boolean openNow, boolean desktop) {
+                               boolean openNow, boolean desktop, String groupId) {
         Tab tab = tabManager.createTabWithState(state);
         tab.url = url == null ? "" : url;
         tab.title = title == null ? "" : title;
+        if (groupId != null && !groupId.isEmpty() && tabManager.getGroup(groupId) != null) {
+            tab.groupId = groupId;
+        }
         // [KILL] A tab that has an address but no page state to restore (the state was never
         // reported before the save, or could not be read back) loads its address when it is
         // opened, instead of coming back as a blank page that hides the home panel.
@@ -1267,6 +1315,7 @@ public class MainActivity extends Activity
         MediaPlaybackController.get().prune();   // [MEDIA] drop media of tabs that were closed
         updateTabCount();
         if (tabSwitcher != null) tabSwitcher.refresh();   // [TABS]
+        updateTabGroupBar();
         boolean hasPrivateTab = false;
         for (Tab candidate : tabManager.getTabs()) {
             if (candidate.isPrivate) {
@@ -1329,6 +1378,7 @@ public class MainActivity extends Activity
         updateTabCount();
         applyPrivacyUi(tab);   // [INCOGNITO]
         updateIncognitoLockUi();
+        updateTabGroupBar();
         ExtensionManager.get().setActiveSession(tab.session);   // tabs.onActivated
         updatePriority(tab);
     }
@@ -1603,21 +1653,20 @@ public class MainActivity extends Activity
     @Override public Tab activeSearchTab() {
         return tabManager == null ? null : tabManager.getActiveTab();
     }
-    @Override public void onOpenInNewTab(String url) {
-        if (url == null || url.trim().isEmpty()) return;
-        final Tab opener = tabManager.getActiveTab();
+    private static String validateNewTabUrl(String url, Tab opener) {
+        if (url == null || url.trim().isEmpty()) return null;
         final String trimmed = url.trim();
         final String scheme;
         try {
             final String s = Uri.parse(trimmed).getScheme();
             scheme = s == null ? null : s.toLowerCase(Locale.ROOT);
         } catch (Exception e) {
-            return;
+            return null;
         }
         if (scheme == null || "javascript".equals(scheme) || "vbscript".equals(scheme)
                 || "content".equals(scheme) || "android-app".equals(scheme)
                 || "intent".equals(scheme)) {
-            return;
+            return null;
         }
         if ("file".equals(scheme)) {
             final String openerScheme;
@@ -1625,10 +1674,17 @@ public class MainActivity extends Activity
                 final String os = opener != null && opener.url != null ? Uri.parse(opener.url).getScheme() : null;
                 openerScheme = os == null ? null : os.toLowerCase(Locale.ROOT);
             } catch (Exception e) {
-                return;
+                return null;
             }
-            if (!"file".equals(openerScheme)) return;
+            if (!"file".equals(openerScheme)) return null;
         }
+        return trimmed;
+    }
+
+    @Override public void onOpenInNewTab(String url) {
+        final Tab opener = tabManager.getActiveTab();
+        final String trimmed = validateNewTabUrl(url, opener);
+        if (trimmed == null) return;
         // [INCOGNITO] A link opened from an incognito tab opens in an incognito tab (this is also
         // what the selection menu's "Search" does), so nothing leaks into a normal tab.
         Tab t = addNewTab(null, opener != null && opener.isPrivate);
@@ -1636,6 +1692,33 @@ public class MainActivity extends Activity
         // [BACK] Back on this tab's first page returns to the opener.
         if (opener != null) { t.opener = opener; t.backReturnsToOpener = true; }
         t.session.loadUri(trimmed);
+    }
+
+    @Override public boolean isTabGroupsEnabled() {
+        return BrowserSettings.isTabGroupsEnabled(this);
+    }
+
+    @Override public void onOpenInNewTabInGroup(String url) {
+        final Tab opener = tabManager.getActiveTab();
+        final String trimmed = validateNewTabUrl(url, opener);
+        if (trimmed == null) return;
+        final boolean priv = opener != null && opener.isPrivate;
+        Tab t = addNewTab(null, priv);
+        if (opener != null && opener.desktopMode) setDesktopMode(t, true);
+        if (opener != null) { t.opener = opener; t.backReturnsToOpener = true; }
+        if (BrowserSettings.isTabGroupsEnabled(this) && opener != null) {
+            final TabGroup existing = tabManager.getGroupForTab(opener);
+            if (existing != null) {
+                tabManager.addTabToGroup(t, existing.id);
+            } else {
+                final List<Tab> pair = new ArrayList<>(2);
+                pair.add(opener);
+                pair.add(t);
+                tabManager.createGroup("", tabManager.nextSuggestedColorIndex(), pair);
+            }
+        }
+        t.session.loadUri(trimmed);
+        persistAllTabs();
     }
 
     // ------------------------------------------------------------------
@@ -1734,6 +1817,13 @@ public class MainActivity extends Activity
     // ------------------------------------------------------------------
     @Override public TabManager getTabManager() { return tabManager; }
     @Override public HistoryStore getHistoryStore() { return history; }
+    @Override public void onTabTitleChanged(Tab tab) {
+        if (destroying || tab == null || tabManager == null) return;
+        if (tabSwitcher != null && tabSwitcher.isShowing()) {
+            tabSwitcher.refresh();
+        }
+        updateTabGroupBar();
+    }
 
     /**
      * [PERF] Called by the page delegates (onSessionStateChange / onPageStop),
@@ -1944,7 +2034,13 @@ public class MainActivity extends Activity
         final boolean afterHistoryStep = tab.historyStepPending;
         tab.historyStepPending = false;
         syncTabFaviconOrigin(tab, url, false);
-        if (tab != tabManager.getActiveTab()) return;
+        if (tab != tabManager.getActiveTab()) {
+            final Tab active = tabManager.getActiveTab();
+            if (active != null && active.groupId != null && active.groupId.equals(tab.groupId)) {
+                updateTabGroupBar();
+            }
+            return;
+        }
         // [F14] url arrives sanitized ("" for about:blank), so an empty value
         // CLEARS the bar instead of leaving "about:blank" sitting in it.
         if (!urlBar.hasFocus()) suggestions.setText(url == null ? "" : url);
@@ -1952,6 +2048,7 @@ public class MainActivity extends Activity
         // (it used to leave an empty black page); landing on a page hides it.
         if (afterHistoryStep) screen.showHomePanel(url == null || url.isEmpty());
         updateUrlFavicon();
+        updateTabGroupBar();
     }
 
     private static boolean isBlockedExternalScheme(String scheme) {
@@ -2318,7 +2415,11 @@ public class MainActivity extends Activity
             if (nowOrigin != null && !origin.equals(nowOrigin)) return;
             tab.favicon = bmp;
             tab.faviconOrigin = origin;
-            if (tab == tabManager.getActiveTab()) updateUrlFavicon();
+            final Tab active = tabManager.getActiveTab();
+            if (tab == active) updateUrlFavicon();
+            if (active != null && active.groupId != null && active.groupId.equals(tab.groupId)) {
+                updateTabGroupBar();
+            }
             if (tabSwitcher != null && tabSwitcher.isShowing()) tabSwitcher.refresh();
         });
     }
@@ -2864,6 +2965,10 @@ public class MainActivity extends Activity
             }
         }
         updateIncognitoLockUi();
+        updateTabGroupBar();
+        if (tabSwitcher != null && tabSwitcher.isShowing()) {
+            tabSwitcher.refresh();
+        }
         if (isActiveTabPrivacyLocked()
                 && !autoPromptedForCurrentLock
                 && !IncognitoLockController.isAuthInProgress()) {
@@ -3004,7 +3109,11 @@ public class MainActivity extends Activity
         ArrayList<String> states = new ArrayList<>();
         ArrayList<String> urls = new ArrayList<>();
         ArrayList<String> titles = new ArrayList<>();
-        long parcelBytes = 48;   // the four Bundle entries' own headers and array counts
+        ArrayList<String> tabGroupIds = new ArrayList<>();
+        ArrayList<String> groupIds = new ArrayList<>();
+        ArrayList<String> groupTitles = new ArrayList<>();
+        final java.util.Set<String> referencedGroupIds = new java.util.HashSet<>();
+        long parcelBytes = 64;   // headers and array counts
         // [INCOGNITO] Incognito tabs are never put in the Bundle (it is kept by the system and can
         // be written out when the process is killed). Only normal tabs are listed, and the active
         // index is the position among them; with an incognito tab on screen it is the normal tab
@@ -3032,14 +3141,33 @@ public class MainActivity extends Activity
             if (t.latestState != null) {
                 try { s = t.latestState.toString(); } catch (Exception ignored) {}
             }
+            final TabGroup g = tabManager.getGroupForTab(t);
+            final String gid = (g != null && !g.isPrivate) ? g.id : "";
             // Estimated parcel cost of one entry of each list: a String in a
             // Parcel costs at worst 2 bytes per char (UTF-16) plus its length
             // header, and each ArrayList entry adds its own small header.
-            parcelBytes += entryBytes(s) + entryBytes(t.url) + entryBytes(t.title);
+            parcelBytes += entryBytes(s) + entryBytes(t.url) + entryBytes(t.title) + entryBytes(gid);
             states.add(s == null ? "" : s);
             urls.add(t.url == null ? "" : t.url);
             titles.add(t.title == null ? "" : t.title);
+            tabGroupIds.add(gid);
+            if (!gid.isEmpty()) referencedGroupIds.add(gid);
             if (parcelBytes > MAX_SAVED_STATE_BUNDLE_BYTES) { overBudget = true; break; }
+        }
+        final List<TabGroup> normalGroups = new ArrayList<>();
+        if (!overBudget) {
+            for (TabGroup g : tabManager.getGroups(false)) {
+                if (g != null && referencedGroupIds.contains(g.id)) {
+                    normalGroups.add(g);
+                    parcelBytes += entryBytes(g.id) + entryBytes(g.title) + 16;
+                    if (parcelBytes > MAX_SAVED_STATE_BUNDLE_BYTES) {
+                        overBudget = true;
+                        break;
+                    }
+                    groupIds.add(g.id);
+                    groupTitles.add(g.title);
+                }
+            }
         }
         if (overBudget) {
             // Same tabs, same format, same restore path — just written to disk
@@ -3048,11 +3176,22 @@ public class MainActivity extends Activity
             persistAllTabsNow();
             return;
         }
+        final int[] groupColors = new int[normalGroups.size()];
+        final boolean[] groupCollapsed = new boolean[normalGroups.size()];
+        for (int i = 0; i < normalGroups.size(); i++) {
+            groupColors[i] = normalGroups.get(i).colorIndex;
+            groupCollapsed[i] = normalGroups.get(i).collapsed;
+        }
         out.putStringArrayList(KEY_TAB_STATES, states);
         out.putStringArrayList(KEY_TAB_URLS, urls);
         out.putStringArrayList(KEY_TAB_TITLES, titles);
         out.putInt(KEY_ACTIVE_TAB, savedActive);
         out.putBooleanArray(KEY_TAB_DESKTOP, desktopFlags);
+        out.putStringArrayList(KEY_TAB_GROUP_IDS, tabGroupIds);
+        out.putStringArrayList(KEY_GROUPS_ID, groupIds);
+        out.putStringArrayList(KEY_GROUPS_TITLE, groupTitles);
+        out.putIntArray(KEY_GROUPS_COLOR, groupColors);
+        out.putBooleanArray(KEY_GROUPS_COLLAPSED, groupCollapsed);
     }
 
     /** [TTLE] Worst-case bytes one of our Bundle strings costs inside the parcel. */
@@ -3087,6 +3226,8 @@ public class MainActivity extends Activity
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
         closeDialog(siteInfoDialog);
+        closeDialog(activeGroupDialog);
+        activeGroupDialog = null;
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window
         // that is still open keeps (or, once in front, takes over) its own.
         if (translatorOwner == this) {
@@ -3464,6 +3605,291 @@ public class MainActivity extends Activity
             }
         }
         updateToolbarState();
+        updateTabGroupBar();
+    }
+
+    // ------------------------------------------------------------------
+    // Active Tab Group Bar
+    // ------------------------------------------------------------------
+
+    private void setupTabGroupBarControls() {
+        if (tabGroupBarAdd != null) {
+            tabGroupBarAdd.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                final Tab active = tabManager == null ? null : tabManager.getActiveTab();
+                final TabGroup group = (tabManager == null || active == null)
+                        ? null : tabManager.getGroupForTab(active);
+                if (group != null) {
+                    openNewTabInGroupInternal(group.id);
+                }
+            });
+        }
+    }
+
+    private void openNewTabInGroupInternal(String groupId) {
+        if (destroying || tabManager == null) return;
+        final TabGroup group = tabManager.getGroup(groupId);
+        if (group == null) {
+            newTab();
+            return;
+        }
+        if (group.isPrivate && hasLockedPrivateTabs(this)) {
+            IncognitoLockController.requestUnlock(this, () -> {
+                onIncognitoUnlocked();
+                openNewTabInGroupInternal(groupId);
+            }, null);
+            return;
+        }
+        if (group.isPrivate) {
+            askForIncognitoNotificationPermissionOnce();
+        }
+        final Tab t = addNewTab(null, group.isPrivate);
+        tabManager.addTabToGroup(t, group.id);
+        suggestions.setText("");
+        screen.showHomePanel(true);
+        updateToolbarState();
+        updateTabCount();
+        suggestions.hide();
+        persistAllTabs();
+    }
+
+    private void updateTabGroupBar() {
+        if (screen == null || tabManager == null || tabGroupBar == null) return;
+        final boolean enabled = BrowserSettings.isTabGroupsEnabled(this);
+        final Tab active = tabManager.getActiveTab();
+        final TabGroup group = (enabled && !isActiveTabPrivacyLocked())
+                ? tabManager.getGroupForTab(active) : null;
+        if (group == null) {
+            screen.setTabGroupBarVisible(false);
+            if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
+            return;
+        }
+        final List<Tab> members = tabManager.getGroupTabs(group.id);
+        if (members.isEmpty()) {
+            screen.setTabGroupBarVisible(false);
+            if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
+            return;
+        }
+
+        screen.setTabGroupBarVisible(true);
+        final float density = getResources().getDisplayMetrics().density;
+
+        if (tabGroupBarBadge != null) {
+            final GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setCornerRadius(999f * density);
+            badgeBg.setColor(group.fillColor(0x36));
+            badgeBg.setStroke(Math.max(1, Math.round(density)), group.fillColor(0x99));
+            tabGroupBarBadge.setBackground(badgeBg);
+            tabGroupBarBadge.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                showTabGroupBarMenu(group);
+            });
+        }
+        if (tabGroupBarDot != null) {
+            final GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(group.accentColor());
+            tabGroupBarDot.setBackground(dotBg);
+        }
+        if (tabGroupBarTitle != null) {
+            tabGroupBarTitle.setText(group.displayTitle(getString(R.string.tab_group_default_name)));
+        }
+
+        if (tabGroupBarTabs == null) return;
+        tabGroupBarTabs.removeAllViews();
+
+        final int chipTouchH = Math.round(48f * density);
+        final int chipVisualH = Math.round(32f * density);
+        final int chipPadH = Math.round(10f * density);
+        final int chipMarginEnd = Math.round(6f * density);
+        final int maxChipLabelW = Math.round(118f * density);
+        final int iconSize = Math.round(14f * density);
+        final int iconGap = Math.round(6f * density);
+        View activeChipView = null;
+
+        for (final Tab member : members) {
+            final boolean isActive = member == active;
+            final FrameLayout touchSlot = new FrameLayout(this);
+            touchSlot.setClickable(true);
+            touchSlot.setFocusable(true);
+            final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, chipTouchH);
+            slp.setMarginEnd(chipMarginEnd);
+            touchSlot.setLayoutParams(slp);
+
+            final LinearLayout pill = new LinearLayout(this);
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setPadding(chipPadH, 0, chipPadH, 0);
+            final GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(999f * density);
+            if (isActive) {
+                pillBg.setColor(group.fillColor(0x44));
+                pillBg.setStroke(Math.max(1, Math.round(density)), group.fillColor(0xCC));
+            } else {
+                pillBg.setColor(0x18FFFFFF);
+                pillBg.setStroke(Math.max(1, Math.round(density)), 0x26FFFFFF);
+            }
+            pill.setBackground(pillBg);
+
+            final ImageView fav = new ImageView(this);
+            fav.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            FaviconStore.applyRoundedOutline(fav, 3f);
+            final LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(iconSize, iconSize);
+            flp.setMarginEnd(iconGap);
+            if (member.favicon != null && !member.favicon.isRecycled() && !member.isPrivate) {
+                fav.setImageBitmap(member.favicon);
+                fav.setVisibility(View.VISIBLE);
+            } else if (member.isPrivate) {
+                fav.setImageResource(R.drawable.ic_incognito);
+                fav.setColorFilter(INCOGNITO_ACCENT, PorterDuff.Mode.SRC_IN);
+                fav.setVisibility(View.VISIBLE);
+            } else {
+                fav.setVisibility(View.GONE);
+            }
+            pill.addView(fav, flp);
+
+            final String host = LocalAddress.hostOf(member.url);
+            final String labelText = !TextUtils.isEmpty(member.title) ? member.title.trim()
+                    : (!TextUtils.isEmpty(host) ? host
+                    : (member.isPrivate ? getString(R.string.home_incognito_badge) : getString(R.string.tab_switcher_new_tab)));
+
+            final TextView tv = new TextView(this);
+            tv.setText(labelText);
+            tv.setTextColor(isActive ? 0xFFF5F5F7 : 0xB8FFFFFF);
+            tv.setTextSize(12f);
+            tv.setTypeface(getResources().getFont(R.font.inter),
+                    isActive ? Typeface.BOLD : Typeface.NORMAL);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            tv.setMaxWidth(maxChipLabelW);
+            pill.addView(tv);
+
+            touchSlot.addView(pill, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, chipVisualH, Gravity.CENTER_VERTICAL));
+
+            touchSlot.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                final int idx = tabManager.getTabs().indexOf(member);
+                if (idx >= 0) tabManager.switchTo(idx);
+            });
+            touchSlot.setOnLongClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                showGroupTabQuickActions(member);
+                return true;
+            });
+
+            if (isActive) activeChipView = touchSlot;
+            tabGroupBarTabs.addView(touchSlot);
+        }
+
+        if (activeChipView != null && tabGroupBarScroll != null) {
+            final View targetChip = activeChipView;
+            tabGroupBarScroll.post(() -> {
+                if (destroying || tabGroupBarScroll == null || !targetChip.isAttachedToWindow()) return;
+                final int scrollX = Math.max(0,
+                        targetChip.getLeft() - (tabGroupBarScroll.getWidth() - targetChip.getWidth()) / 2);
+                tabGroupBarScroll.smoothScrollTo(scrollX, 0);
+            });
+        }
+    }
+
+    private void showTabGroupBarMenu(TabGroup group) {
+        if (destroying || isFinishing() || group == null || tabManager == null) return;
+        closeDialog(activeGroupDialog);
+        activeGroupDialog = TabGroupDialogs.showGroupOptionsMenu(
+                this,
+                group,
+                true,
+                new TabGroupDialogs.GroupMenuActions() {
+                    @Override public void onRenameAndColor() {
+                        closeDialog(activeGroupDialog);
+                        activeGroupDialog = TabGroupDialogs.showGroupEditor(
+                                MainActivity.this,
+                                getString(R.string.tab_group_rename_color),
+                                group.title,
+                                group.colorIndex,
+                                getString(R.string.action_ok),
+                                (title, colorIdx) -> {
+                                    tabManager.renameGroup(group.id, title);
+                                    tabManager.setGroupColor(group.id, colorIdx);
+                                    persistAllTabs();
+                                },
+                                () -> activeGroupDialog = null);
+                    }
+
+                    @Override public void onAddTabToGroup() {
+                        openNewTabInGroupInternal(group.id);
+                    }
+
+                    @Override public void onUngroup() {
+                        tabManager.ungroup(group.id);
+                        persistAllTabs();
+                    }
+
+                    @Override public void onCloseGroup() {
+                        final List<Tab> members = tabManager.getGroupTabs(group.id);
+                        if (members.size() >= tabManager.count()) {
+                            leaveWithNoTabs();
+                            return;
+                        }
+                        tabManager.closeGroup(group.id);
+                        persistAllTabs();
+                    }
+
+                    @Override public void onOpenSwitcher() {
+                        if (tabSwitcher != null) tabSwitcher.open();
+                    }
+                },
+                () -> activeGroupDialog = null);
+    }
+
+    private void showGroupTabQuickActions(Tab member) {
+        if (destroying || isFinishing() || member == null || tabManager == null) return;
+        closeDialog(activeGroupDialog);
+        activeGroupDialog = TabGroupDialogs.showTabCardGroupActions(
+                this,
+                member,
+                tabManager,
+                new TabGroupDialogs.TabGroupActionCallbacks() {
+                    @Override public void onCreateNewGroupWithTab() {
+                        final List<Tab> one = new ArrayList<>();
+                        one.add(member);
+                        closeDialog(activeGroupDialog);
+                        activeGroupDialog = TabGroupDialogs.showGroupEditor(
+                                MainActivity.this,
+                                getString(R.string.tab_switcher_new_group),
+                                "",
+                                tabManager.nextSuggestedColorIndex(),
+                                getString(R.string.action_ok),
+                                (title, colorIdx) -> {
+                                    tabManager.createGroup(title, colorIdx, one);
+                                    persistAllTabs();
+                                },
+                                () -> activeGroupDialog = null);
+                    }
+
+                    @Override public void onPickExistingGroup() {
+                        closeDialog(activeGroupDialog);
+                        activeGroupDialog = TabGroupDialogs.showGroupPicker(
+                                MainActivity.this,
+                                tabManager.getGroups(member.isPrivate),
+                                tabManager,
+                                member.groupId,
+                                picked -> {
+                                    tabManager.addTabToGroup(member, picked.id);
+                                    persistAllTabs();
+                                },
+                                this::onCreateNewGroupWithTab,
+                                () -> activeGroupDialog = null);
+                    }
+
+                    @Override public void onRemoveFromGroup() {
+                        tabManager.removeTabFromGroup(member);
+                        persistAllTabs();
+                    }
+                },
+                () -> activeGroupDialog = null);
     }
 
     private void onIncognitoUnlocked() {

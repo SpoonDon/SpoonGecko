@@ -19,6 +19,8 @@ public class Tab {
      * (see TabManager.replaceSession) is private too.
      */
     public boolean isPrivate = false;
+    /** Optional ID of the TabGroup this tab belongs to, or null when ungrouped. */
+    public String groupId;
     public String title = "New tab";
     public String url = "";
     public boolean canGoBack = false;

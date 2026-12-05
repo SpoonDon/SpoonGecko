@@ -6,7 +6,9 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -14,7 +16,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -23,51 +28,34 @@ import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.widget.BaseAdapter;
-import android.widget.GridView;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.mozilla.geckoview.GeckoView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * [TABS] Chrome-style tab switcher.
- *
- * A full-screen grid of tab cards, opened from the tab button. Each card shows the page title, a
- * letter badge for the site, a close button and a preview of the page. Tap a card to switch to
- * that tab, swipe it sideways (or tap its X) to close it. The top bar has "Close all" and
- * "New tab". The tab being viewed is outlined.
- *
- * Closing the LAST tab, by any route, leaves the browser at once and without a question (see
- * {@link Host#closeAllTabsAndExit()}). "Close all" asks first, in the app's own dialog style,
- * because it can close many tabs with one tap.
- *
- * Design rules, so that nothing that already works is touched:
- *  - It only uses the existing {@link TabManager} API (switchTo / closeTab / closeAll). Tabs,
- *    sessions, delegates, extensions, media playback and saving of tabs are all handled by the
- *    code that already exists; this class never creates or opens a GeckoSession.
- *  - It is a separate window (a Dialog), so no view of the main screen is added, moved or
- *    reordered. Closing it leaves the main screen exactly as it was.
- *  - Previews are small screenshots held in memory only (see {@link Tab#thumbnail}). Nothing is
- *    written to disk and nothing is fetched from the network (no favicon downloads).
+ * [TABS] Full-screen tab switcher with optional color-coded, collapsible tab groups.
  */
 public final class TabSwitcher {
 
     private static final String TAG = "SpoonGecko";
-
-    /** Height of a card's preview as a multiple of its width. */
     private static final float THUMB_RATIO = 1.15f;
-    /** Width, in pixels, of a stored preview. Small on purpose: one is kept per tab. */
     private static final int THUMB_WIDTH_PX = 320;
-    /** The switcher opens at once if the page screenshot has not arrived within this time. */
     private static final long CAPTURE_TIMEOUT_MS = 350L;
     private static final Paint THUMB_PAINT = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    /** [INCOGNITO] Colours of an incognito card; the NORMAL_ ones are what item_tab_card.xml uses. */
     private static final int INCOGNITO_DOT = 0xFF6E4BD8;
     private static final int INCOGNITO_PREVIEW_BG = 0xFF1E1535;
     private static final int INCOGNITO_PLACEHOLDER = 0xAAC8B6FF;
@@ -79,19 +67,11 @@ public final class TabSwitcher {
             0xFFD99A00, 0xFFE8590C, 0xFFD6336C, 0xFF7048E8
     };
 
-    /** What the switcher needs from the screen that hosts it. */
     public interface Host {
-        /** Open a new empty tab and show it (the same as the menu's "New tab"). */
         void openNewTab();
-        /** Tabs were closed here: save the tab list. */
+        void openNewTabInGroup(String groupId);
         void tabsEdited();
-        /** True while the home page (search box) covers the page area. */
         boolean isHomePanelShown();
-        /**
-         * Close every tab that is left and leave the browser, with no question asked. Called when
-         * the last tab is closed. The saved tab list is emptied, so the next start opens the home
-         * page rather than bringing back a tab the user closed.
-         */
         void closeAllTabsAndExit();
     }
 
@@ -100,14 +80,32 @@ public final class TabSwitcher {
     private final GeckoView geckoView;
     private final Host host;
     private final int touchSlop;
+    private final int longPressTimeoutMs;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private Dialog dialog;
     private Dialog confirm;
-    private CardAdapter adapter;
+    private Dialog subDialog;
+    private ScrollView scrollView;
+    private LinearLayout contentContainer;
     private TextView titleText;
-    /** A preview is being taken before the switcher opens. */
+    private TextView groupModeBtn;
+    private TextView closeAllBtn;
+    private View newTabFab;
+    private View selectionBar;
+    private TextView selNewGroupBtn;
+    private TextView selAddGroupBtn;
+    private TextView selUngroupBtn;
+    private TextView selCloseBtn;
+
+    private View activeCardView;
+    private int lastLayoutContentWidth = -1;
     private boolean opening;
+    private boolean pendingInitialScroll = false;
+
+    private boolean selectionMode = false;
+    private final Set<Tab> selectedTabs = new LinkedHashSet<>();
+    private final Map<Tab, View> renderedCardViews = new HashMap<>();
 
     public TabSwitcher(Activity activity, TabManager tabManager, GeckoView geckoView, Host host) {
         this.activity = activity;
@@ -115,13 +113,13 @@ public final class TabSwitcher {
         this.geckoView = geckoView;
         this.host = host;
         this.touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        this.longPressTimeoutMs = ViewConfiguration.getLongPressTimeout();
     }
 
     // ------------------------------------------------------------------
     // Opening
     // ------------------------------------------------------------------
 
-    /** Opens the switcher. A fresh preview of the visible page is taken first (briefly). */
     public void open() {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (opening || (dialog != null && dialog.isShowing())) return;
@@ -137,7 +135,6 @@ public final class TabSwitcher {
         else once.run();
     }
 
-    /** Shows the switcher exactly once, whether the preview arrived, failed or timed out. */
     private final class OpenOnce implements Runnable {
         private boolean done;
 
@@ -149,21 +146,14 @@ public final class TabSwitcher {
         }
     }
 
-    /**
-     * Takes a screenshot of the page on screen for the active tab's card.
-     *
-     * @return true if a capture was started (then {@code onDone} is called when it ends);
-     *         false if there is nothing to capture, and the caller carries on at once.
-     */
     private boolean startCapture(final Tab tab, final Runnable onDone) {
         if (tab == null || tab.awaitingOpen) return false;
-        // [INCOGNITO] No screenshot of an incognito page is taken or kept, not even in memory.
         if (tab.isPrivate) {
             tab.thumbnail = null;
             return false;
         }
         if (tab.url == null || tab.url.isEmpty() || host.isHomePanelShown()) {
-            tab.thumbnail = null;      // the card shows its placeholder
+            tab.thumbnail = null;
             return false;
         }
         if (!tab.session.isOpen() || geckoView.getSession() != tab.session) return false;
@@ -177,8 +167,9 @@ public final class TabSwitcher {
                             if (!bitmap.isRecycled()) bitmap.recycle();
                         }
                     }
+                    final boolean alreadyOpen = !opening && dialog != null && dialog.isShowing();
                     onDone.run();
-                    refresh();          // in case the switcher was already open (slow capture)
+                    if (alreadyOpen) refresh();
                 }))
                 .exceptionally(e -> {
                     Log.w(TAG, "tab preview failed", e);
@@ -188,10 +179,6 @@ public final class TabSwitcher {
         return true;
     }
 
-    /**
-     * Scales a full-size screenshot down to a card preview: the top of the page, filling the
-     * card. 16-bit colour and a small width keep each preview to a couple of hundred KB.
-     */
     private static Bitmap makeThumbnail(Bitmap src) {
         try {
             final int sw = src.getWidth();
@@ -219,11 +206,24 @@ public final class TabSwitcher {
     // Window
     // ------------------------------------------------------------------
 
+    @SuppressWarnings("deprecation")
     private void show() {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (dialog != null && dialog.isShowing()) return;
 
-        final Dialog d = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        selectionMode = false;
+        selectedTabs.clear();
+
+        final Dialog d = new Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+            @Override
+            public void onBackPressed() {
+                if (selectionMode) {
+                    exitSelectionMode();
+                } else {
+                    super.onBackPressed();
+                }
+            }
+        };
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         d.setContentView(R.layout.dialog_tab_switcher);
 
@@ -236,13 +236,9 @@ public final class TabSwitcher {
                 setLegacyBarColors(w);
             }
             w.setWindowAnimations(R.style.Animation_SpoonGecko_Switcher);
-            // [INCOGNITO] This window lists the titles of incognito tabs, and it is a window of its
-            // own (the protection of the main window does not cover it): keep it out of screenshots
-            // and the recent-apps preview whenever an incognito tab exists.
             if (privateTabCount() > 0) w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
 
-        // Keep the content clear of the system bars, whether or not this window is edge-to-edge.
         final View root = d.findViewById(R.id.ts_root);
         final Tab currentTab = tabManager.getActiveTab();
         if (currentTab != null && currentTab.isPrivate) {
@@ -255,42 +251,103 @@ public final class TabSwitcher {
         });
 
         titleText = d.findViewById(R.id.ts_title);
-        final GridView grid = d.findViewById(R.id.ts_grid);
-        adapter = new CardAdapter();
-        grid.setAdapter(adapter);
-        // Cards are sized from the column width: redo them when it changes (rotation, split screen).
-        grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (adapter != null && (r - l) != (or - ol)) adapter.notifyDataSetChanged();
-        });
+        groupModeBtn = d.findViewById(R.id.ts_group_mode);
+        closeAllBtn = d.findViewById(R.id.ts_close_all);
+        scrollView = d.findViewById(R.id.ts_scroll);
+        contentContainer = d.findViewById(R.id.ts_content);
+        newTabFab = d.findViewById(R.id.ts_new_tab_fab);
+        selectionBar = d.findViewById(R.id.ts_selection_bar);
+        selNewGroupBtn = d.findViewById(R.id.ts_sel_new_group);
+        selAddGroupBtn = d.findViewById(R.id.ts_sel_add_group);
+        selUngroupBtn = d.findViewById(R.id.ts_sel_ungroup);
+        selCloseBtn = d.findViewById(R.id.ts_sel_close);
 
-        d.findViewById(R.id.ts_back).setOnClickListener(v -> d.dismiss());
-        d.findViewById(R.id.ts_close_all).setOnClickListener(v -> confirmCloseAll());
-        final View newTabFab = d.findViewById(R.id.ts_new_tab_fab);
+        d.findViewById(R.id.ts_back).setOnClickListener(v -> {
+            if (selectionMode) exitSelectionMode();
+            else d.dismiss();
+        });
+        if (closeAllBtn != null) {
+            closeAllBtn.setOnClickListener(v -> confirmCloseAll());
+        }
+        if (groupModeBtn != null) {
+            groupModeBtn.setOnClickListener(v -> {
+                if (selectionMode) exitSelectionMode();
+                else enterSelectionMode(null);
+            });
+        }
         if (newTabFab != null) {
             newTabFab.setOnClickListener(v -> {
                 d.dismiss();
                 host.openNewTab();
             });
         }
+        if (selNewGroupBtn != null) {
+            selNewGroupBtn.setOnClickListener(v -> createGroupFromSelection());
+        }
+        if (selAddGroupBtn != null) {
+            selAddGroupBtn.setOnClickListener(v -> addSelectionToExistingGroup());
+        }
+        if (selUngroupBtn != null) {
+            selUngroupBtn.setOnClickListener(v -> ungroupSelection());
+        }
+        if (selCloseBtn != null) {
+            selCloseBtn.setOnClickListener(v -> closeSelection());
+        }
+
+        scrollView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            final int avail = Math.max(dp(160), (r - l) - v.getPaddingLeft() - v.getPaddingRight());
+            if (avail != lastLayoutContentWidth && (r - l) > 0) {
+                lastLayoutContentWidth = avail;
+                scrollView.post(this::rebuildContent);
+            }
+        });
 
         d.setOnDismissListener(x -> {
             if (dialog == d) {
+                dismissSubDialogs();
                 dialog = null;
-                adapter = null;
+                scrollView = null;
+                contentContainer = null;
                 titleText = null;
+                groupModeBtn = null;
+                closeAllBtn = null;
+                newTabFab = null;
+                selectionBar = null;
+                selNewGroupBtn = null;
+                selAddGroupBtn = null;
+                selUngroupBtn = null;
+                selCloseBtn = null;
+                activeCardView = null;
+                lastLayoutContentWidth = -1;
+                selectionMode = false;
+                selectedTabs.clear();
+                renderedCardViews.clear();
             }
         });
 
         dialog = d;
-        updateTitle();
+        final Rect visible = DialogFit.visibleBounds(activity);
+        final int usableW = visible.width() > 0 ? visible.width() : DialogFit.windowWidth(activity);
+        lastLayoutContentWidth = Math.max(dp(120), usableW - dp(24));
+        pendingInitialScroll = true;
+        updateChromeState();
+        rebuildContent();
         d.show();
-
-        // Start with the tab being viewed in sight.
-        final int activeAt = tabManager.getActiveIndex();
-        if (activeAt > 0) grid.setSelection(activeAt);
     }
 
-    /** Left, top, right, bottom space taken by the system bars and display cut-outs. */
+    private void scrollCardIntoView(View target) {
+        if (scrollView == null || target == null || !target.isAttachedToWindow()) return;
+        final Rect rect = new Rect(0, 0, target.getWidth(), target.getHeight());
+        try {
+            scrollView.offsetDescendantRectToMyCoords(target, rect);
+            final int scrollH = scrollView.getHeight();
+            if (scrollH <= 0) return;
+            final int desiredY = Math.max(0, rect.top - (scrollH - rect.height()) / 2);
+            scrollView.scrollTo(0, desiredY);
+        } catch (IllegalArgumentException ignored) {
+        }
+    }
+
     private static int[] systemInsets(WindowInsets insets) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return systemInsetsR(insets);
         return legacyInsets(insets);
@@ -315,21 +372,27 @@ public final class TabSwitcher {
         return new int[]{i.left, i.top, i.right, i.bottom};
     }
 
-    /** Closes the switcher window (and the "close all" question) without touching any tab. */
     public void dismiss() {
         handler.removeCallbacksAndMessages(null);
         opening = false;
+        dismissSubDialogs();
+        final Dialog d = dialog;
+        dialog = null;
+        if (d != null) {
+            try { d.dismiss(); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void dismissSubDialogs() {
         final Dialog c = confirm;
         confirm = null;
         if (c != null) {
             try { c.dismiss(); } catch (RuntimeException ignored) { }
         }
-        final Dialog d = dialog;
-        dialog = null;
-        adapter = null;
-        titleText = null;
-        if (d != null) {
-            try { d.dismiss(); } catch (RuntimeException ignored) { }
+        final Dialog s = subDialog;
+        subDialog = null;
+        if (s != null) {
+            try { s.dismiss(); } catch (RuntimeException ignored) { }
         }
     }
 
@@ -337,22 +400,106 @@ public final class TabSwitcher {
         return opening || (dialog != null && dialog.isShowing());
     }
 
-    /** The tab list or the active tab changed: redraw the cards. No-op when not showing. */
     public void refresh() {
-        if (dialog == null || adapter == null) return;
-        adapter.reload();
-        updateTitle();
+        if (dialog == null || !dialog.isShowing() || contentContainer == null) return;
+        pruneSelection();
+        updateChromeState();
+        rebuildContent();
     }
 
-    private void updateTitle() {
-        if (titleText == null) return;
-        final int n = tabManager.count();
-        final int incognito = privateTabCount();
-        final String base = n == 1 ? "1 tab" : n + " tabs";
-        titleText.setText(incognito > 0 ? base + " \u00b7 " + incognito + " incognito" : base);
+    private boolean isGroupsEnabled() {
+        return BrowserSettings.isTabGroupsEnabled(activity);
     }
 
-    /** [INCOGNITO] How many of the open tabs are incognito tabs. */
+    private void updateChromeState() {
+        final boolean groupsEnabled = isGroupsEnabled();
+        if (!groupsEnabled && selectionMode) {
+            selectionMode = false;
+            selectedTabs.clear();
+        }
+        if (titleText != null) {
+            if (selectionMode) {
+                titleText.setText(activity.getString(
+                        R.string.tab_switcher_selected_count, selectedTabs.size()));
+            } else {
+                final int n = tabManager.count();
+                final int incognito = privateTabCount();
+                final int groupCount = groupsEnabled ? tabManager.getGroups().size() : 0;
+                final StringBuilder sb = new StringBuilder();
+                sb.append(n == 1 ? "1 tab" : n + " tabs");
+                if (groupCount > 0) {
+                    sb.append(" \u00b7 ").append(groupCount)
+                            .append(groupCount == 1 ? " group" : " groups");
+                }
+                if (incognito > 0) {
+                    sb.append(" \u00b7 ").append(incognito).append(" incognito");
+                }
+                titleText.setText(sb.toString());
+            }
+        }
+        if (groupModeBtn != null) {
+            groupModeBtn.setVisibility(groupsEnabled ? View.VISIBLE : View.GONE);
+            groupModeBtn.setText(selectionMode
+                    ? activity.getString(R.string.action_cancel)
+                    : activity.getString(R.string.tab_switcher_group_action));
+            groupModeBtn.setBackgroundResource(
+                    selectionMode ? R.drawable.bg_chip_selected : R.drawable.bg_glass_button);
+        }
+        if (closeAllBtn != null) {
+            closeAllBtn.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+        }
+        if (newTabFab != null) {
+            newTabFab.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+        }
+        if (selectionBar != null) {
+            selectionBar.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        }
+        if (selectionMode) {
+            updateSelectionActionButtons();
+        }
+    }
+
+    private void updateSelectionActionButtons() {
+        final int count = selectedTabs.size();
+        final boolean hasSel = count > 0;
+        boolean anyGrouped = false;
+        Boolean selPrivate = null;
+        for (Tab t : selectedTabs) {
+            if (tabManager.getGroupForTab(t) != null) anyGrouped = true;
+            if (selPrivate == null) selPrivate = t.isPrivate;
+        }
+        boolean hasCompatibleExistingGroup = false;
+        if (hasSel && selPrivate != null) {
+            for (TabGroup g : tabManager.getGroups(selPrivate)) {
+                boolean allAlreadyInThis = true;
+                for (Tab t : selectedTabs) {
+                    if (!g.id.equals(t.groupId)) {
+                        allAlreadyInThis = false;
+                        break;
+                    }
+                }
+                if (!allAlreadyInThis) {
+                    hasCompatibleExistingGroup = true;
+                    break;
+                }
+            }
+        }
+        if (selNewGroupBtn != null) {
+            selNewGroupBtn.setEnabled(hasSel);
+            selNewGroupBtn.setAlpha(hasSel ? 1f : 0.4f);
+        }
+        if (selAddGroupBtn != null) {
+            selAddGroupBtn.setVisibility(hasCompatibleExistingGroup ? View.VISIBLE : View.GONE);
+        }
+        if (selUngroupBtn != null) {
+            selUngroupBtn.setVisibility(anyGrouped ? View.VISIBLE : View.GONE);
+        }
+        if (selCloseBtn != null) {
+            selCloseBtn.setEnabled(hasSel);
+            selCloseBtn.setAlpha(hasSel ? 1f : 0.4f);
+        }
+    }
+
     private int privateTabCount() {
         int count = 0;
         for (Tab t : tabManager.getTabs()) if (t.isPrivate) count++;
@@ -360,7 +507,608 @@ public final class TabSwitcher {
     }
 
     // ------------------------------------------------------------------
-    // Actions
+    // Selection Mode
+    // ------------------------------------------------------------------
+
+    private void enterSelectionMode(Tab initialSelection) {
+        if (!isGroupsEnabled()) return;
+        selectionMode = true;
+        selectedTabs.clear();
+        if (initialSelection != null) selectedTabs.add(initialSelection);
+        updateChromeState();
+        rebuildContent();
+    }
+
+    private void exitSelectionMode() {
+        selectionMode = false;
+        selectedTabs.clear();
+        updateChromeState();
+        rebuildContent();
+    }
+
+    private void pruneSelection() {
+        final List<Tab> current = tabManager.getTabs();
+        selectedTabs.retainAll(current);
+    }
+
+    private void toggleTabSelection(Tab t) {
+        if (t == null) return;
+        if (selectedTabs.contains(t)) {
+            selectedTabs.remove(t);
+        } else {
+            // Enforce private/normal separation inside selection so groups never mix modes.
+            if (!selectedTabs.isEmpty()) {
+                final Tab first = selectedTabs.iterator().next();
+                if (first.isPrivate != t.isPrivate) {
+                    Toast.makeText(activity, R.string.tab_group_mix_blocked, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            selectedTabs.add(t);
+        }
+        final View cardView = renderedCardViews.get(t);
+        if (cardView != null) {
+            bindCardSelectionVisual(cardView, t);
+        }
+        updateChromeState();
+    }
+
+    private void createGroupFromSelection() {
+        if (selectedTabs.isEmpty()) return;
+        final List<Tab> targets = new ArrayList<>(selectedTabs);
+        showSubDialog(TabGroupDialogs.showGroupEditor(
+                activity,
+                activity.getString(R.string.tab_switcher_new_group),
+                "",
+                tabManager.nextSuggestedColorIndex(),
+                activity.getString(R.string.action_ok),
+                (title, colorIdx) -> {
+                    tabManager.createGroup(title, colorIdx, targets);
+                    host.tabsEdited();
+                    exitSelectionMode();
+                },
+                this::clearSubDialogRef));
+    }
+
+    private void addSelectionToExistingGroup() {
+        if (selectedTabs.isEmpty()) return;
+        final List<Tab> targets = new ArrayList<>(selectedTabs);
+        final boolean priv = targets.get(0).isPrivate;
+        final List<TabGroup> compatible = tabManager.getGroups(priv);
+        if (compatible.isEmpty()) {
+            createGroupFromSelection();
+            return;
+        }
+        showSubDialog(TabGroupDialogs.showGroupPicker(
+                activity,
+                compatible,
+                tabManager,
+                null,
+                picked -> {
+                    for (Tab t : targets) {
+                        tabManager.addTabToGroup(t, picked.id);
+                    }
+                    host.tabsEdited();
+                    exitSelectionMode();
+                },
+                this::createGroupFromSelection,
+                this::clearSubDialogRef));
+    }
+
+    private void ungroupSelection() {
+        if (selectedTabs.isEmpty()) return;
+        for (Tab t : new ArrayList<>(selectedTabs)) {
+            tabManager.removeTabFromGroup(t);
+        }
+        host.tabsEdited();
+        exitSelectionMode();
+    }
+
+    private void closeSelection() {
+        if (selectedTabs.isEmpty()) return;
+        final List<Tab> all = tabManager.getTabs();
+        if (selectedTabs.size() >= all.size()) {
+            closeEverythingAndExit();
+            return;
+        }
+        final List<Tab> targets = new ArrayList<>(selectedTabs);
+        selectedTabs.clear();
+        selectionMode = false;
+
+        final Tab active = tabManager.getActiveTab();
+        if (active != null && targets.contains(active)) {
+            for (Tab candidate : all) {
+                if (!targets.contains(candidate)) {
+                    final int keepIdx = tabManager.getTabs().indexOf(candidate);
+                    if (keepIdx >= 0) tabManager.switchTo(keepIdx);
+                    break;
+                }
+            }
+        }
+        for (Tab t : targets) {
+            final int idx = tabManager.getTabs().indexOf(t);
+            if (idx >= 0) tabManager.closeTab(idx);
+        }
+        host.tabsEdited();
+        refresh();
+    }
+
+    // ------------------------------------------------------------------
+    // Building the Responsive Grouped / Flat Grid
+    // ------------------------------------------------------------------
+
+    private void rebuildContent() {
+        if (contentContainer == null || scrollView == null) return;
+        final int savedScrollY = scrollView.getScrollY();
+
+        renderedCardViews.clear();
+        activeCardView = null;
+        contentContainer.removeAllViews();
+
+        final Rect visible = DialogFit.visibleBounds(activity);
+        final int usableW = visible.width() > 0 ? visible.width() : DialogFit.windowWidth(activity);
+        final int availW = lastLayoutContentWidth > 0
+                ? lastLayoutContentWidth : Math.max(dp(120), usableW - dp(24));
+
+        final List<Tab> allTabs = tabManager.getTabs();
+        final boolean groupsEnabled = isGroupsEnabled();
+
+        if (!groupsEnabled) {
+            renderFlatChunk(contentContainer, allTabs, availW, true);
+            finishScrollAfterRebuild(savedScrollY);
+            return;
+        }
+
+        final Set<String> renderedGroups = new HashSet<>();
+        final List<Tab> pendingUngrouped = new ArrayList<>();
+        boolean firstSection = true;
+
+        for (Tab t : allTabs) {
+            final TabGroup group = tabManager.getGroupForTab(t);
+            if (group == null) {
+                pendingUngrouped.add(t);
+                continue;
+            }
+            if (!pendingUngrouped.isEmpty()) {
+                renderFlatChunk(contentContainer, pendingUngrouped, availW, false);
+                pendingUngrouped.clear();
+                firstSection = false;
+            }
+            if (!renderedGroups.contains(group.id)) {
+                renderedGroups.add(group.id);
+                final View groupBox = buildGroupSection(group, tabManager.getGroupTabs(group.id), availW);
+                final LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (!firstSection) glp.topMargin = dp(12);
+                contentContainer.addView(groupBox, glp);
+                firstSection = false;
+            }
+        }
+
+        // Trailing ungrouped tabs + the "+ New tab" card (only added when not in selection mode).
+        if (!pendingUngrouped.isEmpty() || !selectionMode) {
+            final LinearLayout wrapper = new LinearLayout(activity);
+            wrapper.setOrientation(LinearLayout.VERTICAL);
+            renderFlatChunk(wrapper, pendingUngrouped, availW, !selectionMode);
+            final LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (!firstSection) wlp.topMargin = dp(12);
+            contentContainer.addView(wrapper, wlp);
+        }
+
+        finishScrollAfterRebuild(savedScrollY);
+    }
+
+    private void finishScrollAfterRebuild(int savedScrollY) {
+        if (scrollView == null) return;
+        if (pendingInitialScroll) {
+            final View target = activeCardView;
+            scrollView.post(() -> {
+                pendingInitialScroll = false;
+                if (scrollView != null && target != null) {
+                    scrollCardIntoView(target);
+                }
+            });
+        } else {
+            scrollView.post(() -> {
+                if (scrollView != null) scrollView.scrollTo(0, savedScrollY);
+            });
+        }
+    }
+
+    private void renderFlatChunk(LinearLayout parent, List<Tab> tabs, int availW, boolean appendAddCard) {
+        final int gap = dp(12);
+        final int cols = availW < dp(248) ? 1 : Math.max(2, (availW + gap) / (dp(156) + gap));
+        final int cardW = Math.max(dp(80), (availW - gap * (cols - 1)) / cols);
+        final int previewH = Math.round(cardW * THUMB_RATIO);
+
+        final int totalItems = tabs.size() + (appendAddCard ? 1 : 0);
+        int idx = 0;
+        boolean firstRow = parent.getChildCount() == 0;
+        while (idx < totalItems) {
+            final LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setClipChildren(false);
+            for (int c = 0; c < cols && idx < totalItems; c++, idx++) {
+                final View itemView;
+                if (idx < tabs.size()) {
+                    itemView = createTabCardView(tabs.get(idx), previewH, row);
+                } else {
+                    itemView = createAddCardView(previewH, row);
+                }
+                final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (c > 0) lp.setMarginStart(gap);
+                row.addView(itemView, lp);
+            }
+            final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (!firstRow) rlp.topMargin = gap;
+            parent.addView(row, rlp);
+            firstRow = false;
+        }
+    }
+
+    private View buildGroupSection(TabGroup group, List<Tab> members, int availW) {
+        final LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        final GradientDrawable boxBg = new GradientDrawable();
+        boxBg.setCornerRadius(dp(16));
+        boxBg.setColor(group.fillColor(0x16));
+        boxBg.setStroke(Math.max(1, dp(1)), group.fillColor(0x66));
+        container.setBackground(boxBg);
+        container.setClipToOutline(true);
+
+        final int innerPad = dp(10);
+        container.setPadding(innerPad, dp(6), innerPad, dp(10));
+
+        // Header bar
+        final LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(48));
+
+        final LinearLayout toggleArea = new LinearLayout(activity);
+        toggleArea.setOrientation(LinearLayout.HORIZONTAL);
+        toggleArea.setGravity(Gravity.CENTER_VERTICAL);
+        toggleArea.setMinimumHeight(dp(48));
+        toggleArea.setPadding(dp(4), 0, dp(4), 0);
+        toggleArea.setClickable(true);
+        toggleArea.setFocusable(true);
+        toggleArea.setContentDescription(activity.getString(R.string.cd_tab_group_toggle_collapse));
+        toggleArea.setBackgroundResource(R.drawable.bg_glass_row_selector);
+
+        final View colorDot = new View(activity);
+        final GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(group.accentColor());
+        colorDot.setBackground(dotBg);
+        final LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        dlp.setMarginEnd(dp(8));
+        toggleArea.addView(colorDot, dlp);
+
+        final TextView titleView = new TextView(activity);
+        titleView.setText(group.displayTitle(activity.getString(R.string.tab_group_default_name)));
+        titleView.setTextColor(0xF5FFFFFF);
+        titleView.setTextSize(14f);
+        titleView.setTypeface(null, Typeface.BOLD);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        toggleArea.addView(titleView, tlp);
+
+        final TextView countChip = new TextView(activity);
+        countChip.setText(String.valueOf(members.size()));
+        countChip.setTextColor(0xF5FFFFFF);
+        countChip.setTextSize(11.5f);
+        countChip.setTypeface(null, Typeface.BOLD);
+        countChip.setPadding(dp(8), dp(2), dp(8), dp(2));
+        final GradientDrawable countBg = new GradientDrawable();
+        countBg.setCornerRadius(dp(999));
+        countBg.setColor(group.fillColor(0x38));
+        countBg.setStroke(Math.max(1, dp(1)), group.fillColor(0x80));
+        countChip.setBackground(countBg);
+        final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMarginStart(dp(8));
+        toggleArea.addView(countChip, clp);
+
+        final ImageView chevron = new ImageView(activity);
+        chevron.setImageResource(R.drawable.ic_arrow_down);
+        chevron.setColorFilter(0xCCFFFFFF, PorterDuff.Mode.SRC_IN);
+        chevron.setRotation(group.collapsed ? 0f : 180f);
+        final LinearLayout.LayoutParams chlp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        chlp.setMarginStart(dp(6));
+        chlp.setMarginEnd(dp(4));
+        toggleArea.addView(chevron, chlp);
+
+        toggleArea.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            tabManager.toggleGroupCollapsed(group.id);
+            host.tabsEdited();
+        });
+        header.addView(toggleArea, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!selectionMode) {
+            final android.widget.ImageButton addBtn = new android.widget.ImageButton(activity);
+            addBtn.setImageResource(R.drawable.ic_add);
+            addBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            addBtn.setColorFilter(0xF5FFFFFF, PorterDuff.Mode.SRC_IN);
+            addBtn.setBackgroundResource(R.drawable.bg_glass_row_selector);
+            addBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+            addBtn.setContentDescription(activity.getString(R.string.cd_tab_group_add_tab));
+            addBtn.setOnClickListener(v -> {
+                final Dialog d = dialog;
+                if (d != null) d.dismiss();
+                host.openNewTabInGroup(group.id);
+            });
+            header.addView(addBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+            final android.widget.ImageButton moreBtn = new android.widget.ImageButton(activity);
+            moreBtn.setImageResource(R.drawable.ic_more_vert);
+            moreBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            moreBtn.setColorFilter(0xCCFFFFFF, PorterDuff.Mode.SRC_IN);
+            moreBtn.setBackgroundResource(R.drawable.bg_glass_row_selector);
+            moreBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+            moreBtn.setContentDescription(activity.getString(R.string.cd_tab_group_options));
+            moreBtn.setOnClickListener(v -> openGroupMenu(group));
+            header.addView(moreBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
+
+        container.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (group.collapsed) {
+            container.addView(buildCollapsedPreviewStrip(group, members));
+        } else {
+            final int gap = dp(10);
+            final int innerW = Math.max(dp(100), availW - innerPad * 2);
+            final int cols = innerW < dp(232) ? 1 : Math.max(2, (innerW + gap) / (dp(148) + gap));
+            final int cardW = Math.max(dp(76), (innerW - gap * (cols - 1)) / cols);
+            final int previewH = Math.round(cardW * THUMB_RATIO);
+
+            int idx = 0;
+            while (idx < members.size()) {
+                final LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setClipChildren(false);
+                for (int c = 0; c < cols && idx < members.size(); c++, idx++) {
+                    final View card = createTabCardView(members.get(idx), previewH, row);
+                    final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (c > 0) lp.setMarginStart(gap);
+                    row.addView(card, lp);
+                }
+                final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = dp(8);
+                container.addView(row, rlp);
+            }
+        }
+        return container;
+    }
+
+    private View buildCollapsedPreviewStrip(TabGroup group, List<Tab> members) {
+        final LinearLayout strip = new LinearLayout(activity);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setMinimumHeight(dp(48));
+        strip.setPadding(dp(2), dp(2), dp(2), 0);
+        strip.setClickable(true);
+        strip.setFocusable(true);
+        strip.setContentDescription(activity.getString(R.string.cd_tab_group_toggle_collapse));
+        strip.setOnClickListener(v -> {
+            tabManager.toggleGroupCollapsed(group.id);
+            host.tabsEdited();
+        });
+
+        final int maxChips = 3;
+        final int showCount = Math.min(maxChips, members.size());
+        for (int i = 0; i < showCount; i++) {
+            final Tab t = members.get(i);
+            final LinearLayout chip = new LinearLayout(activity);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setBackgroundResource(R.drawable.bg_chip);
+            chip.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+            final String site = hostOf(t.url);
+            final String label = !isBlank(t.title) ? t.title
+                    : (!site.isEmpty() ? site : (t.isPrivate ? "Incognito" : "New tab"));
+
+            final TextView tv = new TextView(activity);
+            tv.setText(label);
+            tv.setTextColor(0xD9FFFFFF);
+            tv.setTextSize(11.5f);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            chip.addView(tv);
+
+            final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) clp.setMarginStart(dp(6));
+            strip.addView(chip, clp);
+        }
+
+        if (members.size() > maxChips) {
+            final TextView more = new TextView(activity);
+            more.setText("+" + (members.size() - maxChips));
+            more.setTextColor(0xB3FFFFFF);
+            more.setTextSize(11.5f);
+            more.setTypeface(null, Typeface.BOLD);
+            more.setPadding(dp(8), dp(6), dp(8), dp(6));
+            more.setBackgroundResource(R.drawable.bg_chip);
+            final LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mlp.setMarginStart(dp(6));
+            strip.addView(more, mlp);
+        }
+
+        final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(4);
+        strip.setLayoutParams(slp);
+        return strip;
+    }
+
+    private View createAddCardView(int previewHeight, ViewGroup parent) {
+        final View addView = activity.getLayoutInflater().inflate(
+                R.layout.item_tab_add_card, parent, false);
+        final View body = addView.findViewById(R.id.add_card_body);
+        final int totalHeight = dp(49) + previewHeight;
+        if (body != null) {
+            final ViewGroup.LayoutParams alp = body.getLayoutParams();
+            if (alp.height != totalHeight) {
+                alp.height = totalHeight;
+                body.setLayoutParams(alp);
+            }
+        }
+        addView.setOnClickListener(x -> {
+            final Dialog d = dialog;
+            if (d != null) d.dismiss();
+            host.openNewTab();
+        });
+        return addView;
+    }
+
+    private View createTabCardView(final Tab t, int previewHeight, ViewGroup parent) {
+        final View v = activity.getLayoutInflater().inflate(R.layout.item_tab_card, parent, false);
+        final View header = v.findViewById(R.id.card_header);
+        final TextView title = v.findViewById(R.id.card_title);
+        final TextView icon = v.findViewById(R.id.card_icon);
+        final ImageView incognitoIcon = v.findViewById(R.id.card_incognito_icon);
+        final ImageView favicon = v.findViewById(R.id.card_favicon);
+        final View preview = v.findViewById(R.id.card_preview);
+        final ImageView thumb = v.findViewById(R.id.card_thumb);
+        final ImageView placeholderIcon = v.findViewById(R.id.card_placeholder_icon);
+        final TextView placeholder = v.findViewById(R.id.card_placeholder);
+        final TextView domain = v.findViewById(R.id.card_domain);
+        final TextView activeBadge = v.findViewById(R.id.card_active_badge);
+        final View closeBtn = v.findViewById(R.id.card_close);
+        final ImageView selectCheck = v.findViewById(R.id.card_select_check);
+
+        final GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        icon.setBackground(dot);
+        if (favicon != null) FaviconStore.applyRoundedOutline(favicon, 4f);
+
+        final boolean isActive = t == tabManager.getActiveTab();
+        if (isActive) activeCardView = v;
+
+        if (header != null) {
+            header.setBackgroundColor(t.isPrivate
+                    ? 0x247C3AED : (isActive ? 0x220A84FF : 0x14FFFFFF));
+        }
+
+        final String site = hostOf(t.url);
+        final boolean blank = t.url == null || t.url.isEmpty();
+
+        title.setText(blank ? (t.isPrivate ? "Incognito tab" : "New tab")
+                : !isBlank(t.title) ? t.title
+                : !site.isEmpty() ? site : t.url);
+
+        if (t.isPrivate) {
+            dot.setColor(INCOGNITO_DOT);
+            icon.setText("");
+        } else if (blank || site.isEmpty()) {
+            dot.setColor(0xFF3A3A3C);
+            icon.setText("");
+        } else {
+            final char c = site.charAt(0);
+            dot.setColor(AVATAR_COLORS[(site.hashCode() & 0x7fffffff) % AVATAR_COLORS.length]);
+            icon.setText(Character.isLetterOrDigit(c)
+                    ? String.valueOf(c).toUpperCase(Locale.ROOT) : "\u2022");
+        }
+        FaviconStore.get(activity).bindTabCard(favicon, icon, t);
+        if (t.isPrivate) {
+            icon.setVisibility(View.GONE);
+            if (incognitoIcon != null) incognitoIcon.setVisibility(View.VISIBLE);
+        } else if (incognitoIcon != null) {
+            incognitoIcon.setVisibility(View.GONE);
+        }
+
+        final ViewGroup.LayoutParams lp = preview.getLayoutParams();
+        if (lp.height != previewHeight) {
+            lp.height = previewHeight;
+            preview.setLayoutParams(lp);
+        }
+        preview.setBackgroundColor(t.isPrivate ? INCOGNITO_PREVIEW_BG : NORMAL_PREVIEW_BG);
+        placeholder.setTextColor(t.isPrivate ? INCOGNITO_PLACEHOLDER : NORMAL_PLACEHOLDER);
+        if (placeholderIcon != null) {
+            placeholderIcon.setVisibility(t.isPrivate ? View.VISIBLE : View.GONE);
+        }
+        if (t.isPrivate) {
+            thumb.setImageDrawable(null);
+            thumb.setVisibility(View.GONE);
+            placeholder.setText("Incognito");
+            placeholder.setVisibility(View.VISIBLE);
+        } else if (t.thumbnail != null && !blank) {
+            thumb.setImageBitmap(t.thumbnail);
+            thumb.setVisibility(View.VISIBLE);
+            placeholder.setVisibility(View.GONE);
+        } else {
+            thumb.setImageDrawable(null);
+            thumb.setVisibility(View.GONE);
+            placeholder.setText(blank ? "SpoonGecko" : !site.isEmpty() ? site : t.url);
+            placeholder.setVisibility(View.VISIBLE);
+        }
+
+        if (domain != null) {
+            domain.setText(blank
+                    ? (t.isPrivate ? "Private browsing" : "Start page")
+                    : (!site.isEmpty() ? site : "Page"));
+        }
+        if (activeBadge != null) {
+            activeBadge.setVisibility(isActive ? View.VISIBLE : View.GONE);
+        }
+
+        closeBtn.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+        closeBtn.setOnClickListener(x -> closeWithAnimation(v, t));
+
+        if (selectCheck != null) {
+            selectCheck.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        }
+
+        renderedCardViews.put(t, v);
+        bindCardSelectionVisual(v, t);
+
+        v.setOnClickListener(x -> {
+            if (selectionMode) {
+                toggleTabSelection(t);
+            } else {
+                select(t);
+            }
+        });
+        v.setOnTouchListener(new SwipeToClose(touchSlop, t));
+        return v;
+    }
+
+    private void bindCardSelectionVisual(View cardView, Tab t) {
+        final boolean isActive = t == tabManager.getActiveTab();
+        final boolean isSelected = selectionMode && selectedTabs.contains(t);
+        final ImageView selectCheck = cardView.findViewById(R.id.card_select_check);
+        if (selectCheck != null) {
+            selectCheck.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+            selectCheck.setImageResource(isSelected
+                    ? R.drawable.ic_check_circle_on : R.drawable.ic_check_circle_off);
+            if (isSelected) {
+                selectCheck.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
+            } else {
+                selectCheck.clearColorFilter();
+            }
+        }
+        if (isSelected || (!selectionMode && isActive)) {
+            cardView.setForeground(activity.getDrawable(R.drawable.bg_tab_card_border_active));
+        } else {
+            cardView.setForeground(activity.getDrawable(R.drawable.bg_tab_card_border));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Actions & Group Menus
     // ------------------------------------------------------------------
 
     private void select(Tab t) {
@@ -370,35 +1118,149 @@ public final class TabSwitcher {
         if (d != null) d.dismiss();
     }
 
-    /**
-     * Closes one tab. Same rule as the Back button's closeToOpener(): when the tab being viewed
-     * is closed, another tab is switched to FIRST, so the session that gets closed is never the
-     * one still attached to the GeckoView.
-     */
     private void closeTab(Tab t) {
         final List<Tab> all = tabManager.getTabs();
         final int at = all.indexOf(t);
         if (at < 0) {
-            reload();
+            refresh();
             return;
         }
         if (all.size() == 1) {
-            closeEverythingAndExit();      // the last tab: leave the browser, no question asked
+            closeEverythingAndExit();
             return;
         }
         if (all.size() > 1 && t == tabManager.getActiveTab()) {
-            tabManager.switchTo(at + 1 < all.size() ? at + 1 : at - 1);
+            // Prefer staying within same group when possible (handled in closeTab, but also detach first cleanly).
+            int nextIdx = -1;
+            if (t.groupId != null) {
+                for (int i = 0; i < all.size(); i++) {
+                    if (i != at && t.groupId.equals(all.get(i).groupId)) {
+                        nextIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (nextIdx < 0) nextIdx = at + 1 < all.size() ? at + 1 : at - 1;
+            tabManager.switchTo(nextIdx);
         }
         final int now = tabManager.getTabs().indexOf(t);
-        if (now >= 0) tabManager.closeTab(now);   // the last tab is replaced by a new empty one
+        if (now >= 0) tabManager.closeTab(now);
         host.tabsEdited();
-        reload();
+        refresh();
     }
 
-    /**
-     * "Close all": with one tab it is simply closing the last tab (no question); with several it
-     * asks first, in the same style as the exit dialog (layout dialog_confirm).
-     */
+    private void openTabCardActions(Tab t) {
+        if (!isGroupsEnabled() || selectionMode || t == null) return;
+        showSubDialog(TabGroupDialogs.showTabCardGroupActions(
+                activity,
+                t,
+                tabManager,
+                new TabGroupDialogs.TabGroupActionCallbacks() {
+                    @Override public void onCreateNewGroupWithTab() {
+                        final List<Tab> one = new ArrayList<>();
+                        one.add(t);
+                        showSubDialog(TabGroupDialogs.showGroupEditor(
+                                activity,
+                                activity.getString(R.string.tab_switcher_new_group),
+                                "",
+                                tabManager.nextSuggestedColorIndex(),
+                                activity.getString(R.string.action_ok),
+                                (title, colorIdx) -> {
+                                    tabManager.createGroup(title, colorIdx, one);
+                                    host.tabsEdited();
+                                    refresh();
+                                },
+                                TabSwitcher.this::clearSubDialogRef));
+                    }
+
+                    @Override public void onPickExistingGroup() {
+                        showSubDialog(TabGroupDialogs.showGroupPicker(
+                                activity,
+                                tabManager.getGroups(t.isPrivate),
+                                tabManager,
+                                t.groupId,
+                                picked -> {
+                                    tabManager.addTabToGroup(t, picked.id);
+                                    host.tabsEdited();
+                                    refresh();
+                                },
+                                this::onCreateNewGroupWithTab,
+                                TabSwitcher.this::clearSubDialogRef));
+                    }
+
+                    @Override public void onRemoveFromGroup() {
+                        tabManager.removeTabFromGroup(t);
+                        host.tabsEdited();
+                        refresh();
+                    }
+                },
+                this::clearSubDialogRef));
+    }
+
+    private void openGroupMenu(TabGroup group) {
+        if (group == null) return;
+        showSubDialog(TabGroupDialogs.showGroupOptionsMenu(
+                activity,
+                group,
+                false,
+                new TabGroupDialogs.GroupMenuActions() {
+                    @Override public void onRenameAndColor() {
+                        showSubDialog(TabGroupDialogs.showGroupEditor(
+                                activity,
+                                activity.getString(R.string.tab_group_rename_color),
+                                group.title,
+                                group.colorIndex,
+                                activity.getString(R.string.action_ok),
+                                (title, colorIdx) -> {
+                                    tabManager.renameGroup(group.id, title);
+                                    tabManager.setGroupColor(group.id, colorIdx);
+                                    host.tabsEdited();
+                                    refresh();
+                                },
+                                TabSwitcher.this::clearSubDialogRef));
+                    }
+
+                    @Override public void onAddTabToGroup() {
+                        final Dialog d = dialog;
+                        if (d != null) d.dismiss();
+                        host.openNewTabInGroup(group.id);
+                    }
+
+                    @Override public void onUngroup() {
+                        tabManager.ungroup(group.id);
+                        host.tabsEdited();
+                        refresh();
+                    }
+
+                    @Override public void onCloseGroup() {
+                        final List<Tab> members = tabManager.getGroupTabs(group.id);
+                        if (members.size() >= tabManager.count()) {
+                            closeEverythingAndExit();
+                            return;
+                        }
+                        tabManager.closeGroup(group.id);
+                        host.tabsEdited();
+                        refresh();
+                    }
+                },
+                this::clearSubDialogRef));
+    }
+
+    private void showSubDialog(Dialog d) {
+        if (d == null) return;
+        final Dialog old = subDialog;
+        if (old != null && old != d) {
+            try { if (old.isShowing()) old.dismiss(); } catch (RuntimeException ignored) { }
+        }
+        subDialog = d;
+    }
+
+    private void clearSubDialogRef() {
+        if (subDialog != null && !subDialog.isShowing()) {
+            subDialog = null;
+        }
+    }
+
     private void confirmCloseAll() {
         final int n = tabManager.count();
         if (n == 0 || activity.isFinishing() || activity.isDestroyed()) return;
@@ -417,7 +1279,6 @@ public final class TabSwitcher {
             w.setDimAmount(0.7f);
             w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
-        // [RESIZE] 85% of the app window's width, and again whenever the window is resized.
         DialogFit.fitAndFollow(activity, c, 0.85f, 0f, null);
         final TextView title = c.findViewById(R.id.confirm_title);
         final TextView message = c.findViewById(R.id.confirm_message);
@@ -437,250 +1298,50 @@ public final class TabSwitcher {
         c.show();
     }
 
-    /** Hides the switcher, then hands over to the screen, which closes the tabs and exits. */
     private void closeEverythingAndExit() {
         final Dialog d = dialog;
         if (d != null) d.dismiss();
         host.closeAllTabsAndExit();
     }
 
-    private void reload() {
-        if (adapter != null) adapter.reload();
-        updateTitle();
-    }
-
-    // ------------------------------------------------------------------
-    // Cards
-    // ------------------------------------------------------------------
-
-    private static final class CardViewHolder {
-        final View header;
-        final TextView title;
-        final TextView icon;
-        final ImageView incognitoIcon;
-        final ImageView favicon;
-        final View preview;
-        final ImageView thumb;
-        final ImageView placeholderIcon;
-        final TextView placeholder;
-        final TextView domain;
-        final TextView activeBadge;
-        final View close;
-        final GradientDrawable dot;
-        final SwipeToClose swipe;
-        Tab boundTab;
-        Boolean boundActive;
-
-        CardViewHolder(View v, SwipeToClose swipe) {
-            this.header = v.findViewById(R.id.card_header);
-            this.title = v.findViewById(R.id.card_title);
-            this.icon = v.findViewById(R.id.card_icon);
-            this.incognitoIcon = v.findViewById(R.id.card_incognito_icon);
-            this.favicon = v.findViewById(R.id.card_favicon);
-            this.preview = v.findViewById(R.id.card_preview);
-            this.thumb = v.findViewById(R.id.card_thumb);
-            this.placeholderIcon = v.findViewById(R.id.card_placeholder_icon);
-            this.placeholder = v.findViewById(R.id.card_placeholder);
-            this.domain = v.findViewById(R.id.card_domain);
-            this.activeBadge = v.findViewById(R.id.card_active_badge);
-            this.close = v.findViewById(R.id.card_close);
-            this.dot = new GradientDrawable();
-            this.dot.setShape(GradientDrawable.OVAL);
-            this.icon.setBackground(this.dot);
-            if (this.favicon != null) {
-                FaviconStore.applyRoundedOutline(this.favicon, 4f);
-            }
-            this.swipe = swipe;
-        }
-    }
-
-    private final class CardAdapter extends BaseAdapter {
-        private static final int VIEW_TYPE_TAB = 0;
-        private static final int VIEW_TYPE_ADD = 1;
-
-        private final Drawable.ConstantState activeBorderState;
-        private final Drawable.ConstantState inactiveBorderState;
-        private List<Tab> data = new ArrayList<>(tabManager.getTabs());
-
-        CardAdapter() {
-            final Drawable active = activity.getDrawable(R.drawable.bg_tab_card_border_active);
-            final Drawable inactive = activity.getDrawable(R.drawable.bg_tab_card_border);
-            this.activeBorderState = active != null ? active.getConstantState() : null;
-            this.inactiveBorderState = inactive != null ? inactive.getConstantState() : null;
-        }
-
-        void reload() {
-            data = new ArrayList<>(tabManager.getTabs());
-            notifyDataSetChanged();
-        }
-
-        @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int position) {
-            return position < data.size() ? VIEW_TYPE_TAB : VIEW_TYPE_ADD;
-        }
-        @Override public int getCount() { return data.size() + 1; }
-        @Override public Tab getItem(int position) {
-            return position < data.size() ? data.get(position) : null;
-        }
-        @Override public long getItemId(int position) { return position; }
-
-        @Override
-        public View getView(int position, View convertView, ViewGroup parent) {
-            final int colW = parent instanceof GridView ? ((GridView) parent).getColumnWidth() : 0;
-            final int previewHeight = Math.round((colW > 0 ? colW : dp(160)) * THUMB_RATIO);
-
-            if (getItemViewType(position) == VIEW_TYPE_ADD) {
-                final View addView = convertView != null
-                        ? convertView
-                        : activity.getLayoutInflater().inflate(R.layout.item_tab_add_card, parent, false);
-                final View body = addView.findViewById(R.id.add_card_body);
-                final int totalHeight = dp(44) + previewHeight;
-                if (body != null) {
-                    final ViewGroup.LayoutParams alp = body.getLayoutParams();
-                    if (alp.height != totalHeight) {
-                        alp.height = totalHeight;
-                        body.setLayoutParams(alp);
-                    }
-                }
-                addView.setOnClickListener(x -> {
-                    final Dialog d = dialog;
-                    if (d != null) d.dismiss();
-                    host.openNewTab();
-                });
-                return addView;
-            }
-
-            final View v;
-            final CardViewHolder h;
-            if (convertView == null) {
-                v = activity.getLayoutInflater().inflate(R.layout.item_tab_card, parent, false);
-                h = new CardViewHolder(v, new SwipeToClose(touchSlop));
-                v.setTag(h);
-                h.close.setOnClickListener(x -> {
-                    if (h.boundTab != null) closeWithAnimation(v, h.boundTab);
-                });
-                v.setOnClickListener(x -> {
-                    if (h.boundTab != null) select(h.boundTab);
-                });
-                v.setOnTouchListener(h.swipe);
-            } else {
-                v = convertView;
-                h = (CardViewHolder) v.getTag();
-            }
-
-            final Tab t = data.get(position);
-            final boolean isActive = t == tabManager.getActiveTab();
-            h.boundTab = t;
-            h.swipe.tab = t;
-
-            // A recycled card may still be mid-animation from the tab it showed before.
-            v.animate().cancel();
-            v.setTranslationX(0f);
-            v.setAlpha(1f);
-            v.setScaleX(1f);
-            v.setScaleY(1f);
-            if (h.boundActive == null || h.boundActive != isActive) {
-                h.boundActive = isActive;
-                final Drawable.ConstantState state = isActive ? activeBorderState : inactiveBorderState;
-                if (state != null) {
-                    v.setForeground(state.newDrawable(activity.getResources()));
-                } else {
-                    v.setForeground(activity.getDrawable(isActive
-                            ? R.drawable.bg_tab_card_border_active : R.drawable.bg_tab_card_border));
-                }
-            }
-            if (h.header != null) {
-                h.header.setBackgroundColor(t.isPrivate
-                        ? 0x247C3AED : (isActive ? 0x220A84FF : 0x14FFFFFF));
-            }
-
-            final String site = hostOf(t.url);
-            final boolean blank = t.url == null || t.url.isEmpty();
-
-            h.title.setText(blank ? (t.isPrivate ? "Incognito tab" : "New tab")
-                    : !isBlank(t.title) ? t.title
-                    : !site.isEmpty() ? site : t.url);
-
-            if (t.isPrivate) {
-                h.dot.setColor(INCOGNITO_DOT);
-                h.icon.setText("");
-            } else if (blank || site.isEmpty()) {
-                h.dot.setColor(0xFF3A3A3C);
-                h.icon.setText("");
-            } else {
-                final char c = site.charAt(0);
-                h.dot.setColor(AVATAR_COLORS[(site.hashCode() & 0x7fffffff) % AVATAR_COLORS.length]);
-                h.icon.setText(Character.isLetterOrDigit(c)
-                        ? String.valueOf(c).toUpperCase(Locale.ROOT) : "\u2022");
-            }
-            FaviconStore.get(activity).bindTabCard(h.favicon, h.icon, t);
-            if (t.isPrivate) {
-                h.icon.setVisibility(View.GONE);
-                if (h.incognitoIcon != null) h.incognitoIcon.setVisibility(View.VISIBLE);
-            } else {
-                if (h.incognitoIcon != null) h.incognitoIcon.setVisibility(View.GONE);
-            }
-
-            // Preview: sized from the column width so every card has the same proportions.
-            final ViewGroup.LayoutParams lp = h.preview.getLayoutParams();
-            if (lp.height != previewHeight) {
-                lp.height = previewHeight;
-                h.preview.setLayoutParams(lp);
-            }
-            // [INCOGNITO] Tinted preview area and placeholder text for an incognito card, and the
-            // normal colours put back for any other card (a recycled view may have been incognito).
-            h.preview.setBackgroundColor(t.isPrivate ? INCOGNITO_PREVIEW_BG : NORMAL_PREVIEW_BG);
-            h.placeholder.setTextColor(t.isPrivate ? INCOGNITO_PLACEHOLDER : NORMAL_PLACEHOLDER);
-            if (h.placeholderIcon != null) {
-                h.placeholderIcon.setVisibility(t.isPrivate ? View.VISIBLE : View.GONE);
-            }
-            if (t.isPrivate) {
-                h.thumb.setImageDrawable(null);
-                h.thumb.setVisibility(View.GONE);
-                h.placeholder.setText("Incognito");
-                h.placeholder.setVisibility(View.VISIBLE);
-            } else if (t.thumbnail != null && !blank) {
-                h.thumb.setImageBitmap(t.thumbnail);
-                h.thumb.setVisibility(View.VISIBLE);
-                h.placeholder.setVisibility(View.GONE);
-            } else {
-                h.thumb.setImageDrawable(null);
-                h.thumb.setVisibility(View.GONE);
-                h.placeholder.setText(blank ? "SpoonGecko" : !site.isEmpty() ? site : t.url);
-                h.placeholder.setVisibility(View.VISIBLE);
-            }
-
-            if (h.domain != null) {
-                h.domain.setText(blank
-                        ? (t.isPrivate ? "Private browsing" : "Start page")
-                        : (!site.isEmpty() ? site : "Page"));
-            }
-            if (h.activeBadge != null) {
-                h.activeBadge.setVisibility(isActive ? View.VISIBLE : View.GONE);
-            }
-
-            return v;
-        }
-    }
-
     private void closeWithAnimation(final View card, final Tab t) {
+        card.animate().cancel();
+        card.setEnabled(false);
+        card.setOnTouchListener(null);
         card.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(120)
                 .withEndAction(() -> closeTab(t)).start();
     }
 
     /**
-     * Horizontal swipe on a card closes its tab; a tap selects it; a vertical drag is left to the
-     * grid, which scrolls (it takes the touch over and this listener gets ACTION_CANCEL).
+     * Horizontal swipe closes a tab (outside selection mode), tap selects/toggles, and long-press
+     * opens single-tab group actions cleanly without fighting vertical scrolling.
      */
     private final class SwipeToClose implements View.OnTouchListener {
-        Tab tab;
         private final int slop;
+        private final Tab tab;
         private float downX;
         private float downY;
         private boolean dragging;
+        private boolean longPressed;
+        private View activeView;
+        private final Runnable longPressRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (activeView == null || !activeView.isAttachedToWindow()) return;
+                if (dragging || selectionMode || !isGroupsEnabled()) return;
+                longPressed = true;
+                activeView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                openTabCardActions(tab);
+            }
+        };
 
-        SwipeToClose(int slop) {
+        SwipeToClose(int slop, Tab tab) {
             this.slop = slop;
+            this.tab = tab;
+        }
+
+        private void cancelLongPressTimer() {
+            handler.removeCallbacks(longPressRunnable);
         }
 
         @Override
@@ -690,11 +1351,21 @@ public final class TabSwitcher {
                     downX = e.getRawX();
                     downY = e.getRawY();
                     dragging = false;
+                    longPressed = false;
+                    activeView = v;
+                    cancelLongPressTimer();
+                    if (!selectionMode && isGroupsEnabled()) {
+                        handler.postDelayed(longPressRunnable, longPressTimeoutMs);
+                    }
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     final float dx = e.getRawX() - downX;
                     final float dy = e.getRawY() - downY;
-                    if (!dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
+                    if (Math.abs(dx) > slop || Math.abs(dy) > slop) {
+                        cancelLongPressTimer();
+                    }
+                    if (longPressed) return true;
+                    if (!selectionMode && !dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
                         dragging = true;
                         final ViewParent p = v.getParent();
                         if (p != null) p.requestDisallowInterceptTouchEvent(true);
@@ -706,20 +1377,25 @@ public final class TabSwitcher {
                     return true;
                 }
                 case MotionEvent.ACTION_UP: {
+                    cancelLongPressTimer();
                     final float dx = e.getRawX() - downX;
                     final float dy = e.getRawY() - downY;
                     if (dragging) {
                         if (Math.abs(dx) > v.getWidth() * 0.4f) flingAway(v, dx > 0);
                         else settle(v);
-                    } else if (Math.abs(dx) <= slop && Math.abs(dy) <= slop) {
+                    } else if (!longPressed && Math.abs(dx) <= slop && Math.abs(dy) <= slop) {
                         v.performClick();
                     }
                     dragging = false;
+                    activeView = null;
                     return true;
                 }
                 case MotionEvent.ACTION_CANCEL:
+                    cancelLongPressTimer();
                     if (dragging) settle(v);
                     dragging = false;
+                    longPressed = false;
+                    activeView = null;
                     return true;
                 default:
                     return false;
@@ -727,6 +1403,8 @@ public final class TabSwitcher {
         }
 
         private void flingAway(View v, boolean toRight) {
+            v.setEnabled(false);
+            v.setOnTouchListener(null);
             final float off = v.getWidth() * (toRight ? 1.2f : -1.2f);
             v.animate().translationX(off).alpha(0f).setDuration(140)
                     .withEndAction(() -> closeTab(tab)).start();
@@ -737,10 +1415,6 @@ public final class TabSwitcher {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Helpers
-    // ------------------------------------------------------------------
-
     private int dp(int v) {
         return Math.round(v * activity.getResources().getDisplayMetrics().density);
     }
@@ -749,7 +1423,6 @@ public final class TabSwitcher {
         return s == null || s.trim().isEmpty();
     }
 
-    /** "www." is dropped: the badge and the label look better as "example.com". */
     private static String hostOf(String url) {
         if (url == null || url.isEmpty()) return "";
         try {

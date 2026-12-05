@@ -145,6 +145,81 @@
             android:contentDescription="@string/cd_menu" />
     </LinearLayout>
 
+    <!-- Active Tab Group Strip (shown when active tab belongs to a group) -->
+    <LinearLayout
+        android:id="@+id/tab_group_bar"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="10dp"
+        android:paddingEnd="6dp"
+        android:elevation="6dp"
+        android:background="@color/glass_bg_void"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/tab_group_bar_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="@string/cd_tab_group_options">
+
+            <View
+                android:id="@+id/tab_group_bar_dot"
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:layout_marginEnd="6dp" />
+
+            <TextView
+                android:id="@+id/tab_group_bar_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxWidth="112dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:fontFamily="@font/inter"
+                android:textColor="@color/glass_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <HorizontalScrollView
+            android:id="@+id/tab_group_bar_scroll"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:scrollbars="none"
+            android:overScrollMode="ifContentScrolls"
+            android:requiresFadingEdge="horizontal"
+            android:fadingEdgeLength="14dp">
+
+            <LinearLayout
+                android:id="@+id/tab_group_bar_tabs"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:orientation="horizontal"
+                android:gravity="center_vertical" />
+        </HorizontalScrollView>
+
+        <ImageButton
+            android:id="@+id/tab_group_bar_add"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:padding="13dp"
+            android:src="@drawable/ic_add"
+            android:tint="@color/glass_text_primary"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:scaleType="centerInside"
+            android:contentDescription="@string/cd_tab_group_add_tab" />
+    </LinearLayout>
+
     <ProgressBar
         android:id="@+id/progress_bar"
         style="@android:style/Widget.Material.ProgressBar.Horizontal"

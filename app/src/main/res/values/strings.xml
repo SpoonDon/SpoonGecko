@@ -47,6 +47,27 @@
     <string name="cd_open_new_tab">Open new tab</string>
     <string name="cd_close_tab">Close tab</string>
     <string name="tab_card_active">Active</string>
+    <string name="tab_switcher_group_action">Group</string>
+    <string name="tab_switcher_new_group">New group</string>
+    <string name="tab_switcher_add_to_group">Add to group</string>
+    <string name="tab_switcher_ungroup">Ungroup</string>
+    <string name="tab_switcher_close_selected">Close</string>
+    <string name="tab_switcher_selected_count">%1$d selected</string>
+    <string name="tab_group_default_name">Tab group</string>
+    <string name="tab_group_name_hint">Group name (optional)</string>
+    <string name="tab_group_color_label">Group color</string>
+    <string name="tab_group_rename_color">Rename &amp; color</string>
+    <string name="tab_group_new_tab_in_group">New tab in group</string>
+    <string name="tab_group_ungroup_all">Ungroup tabs</string>
+    <string name="tab_group_close_group">Close group</string>
+    <string name="tab_group_remove_tab">Remove from group</string>
+    <string name="tab_group_move_new">Move to new group</string>
+    <string name="tab_group_open_switcher">Manage in tab switcher</string>
+    <string name="tab_group_mix_blocked">Incognito and normal tabs can\'t be in the same group</string>
+    <string name="cd_tab_group_toggle_collapse">Expand or collapse tab group</string>
+    <string name="cd_tab_group_add_tab">Open new tab in group</string>
+    <string name="cd_tab_group_options">Tab group options</string>
+    <string name="context_open_in_new_tab_group">Open in new tab in group</string>
 
     <!-- Crash dialog -->
     <string name="crash_dialog_title">SpoonGecko crashed last time</string>
@@ -141,6 +162,8 @@
     <string name="settings_lock_incognito_title">Lock incognito tabs</string>
     <string name="settings_lock_incognito_summary">Require screen lock or biometrics when returning to incognito tabs</string>
     <string name="settings_lock_incognito_no_credential">Set up a device PIN, pattern, or biometric lock in Android Settings first</string>
+    <string name="settings_tab_groups_title">Tab groups</string>
+    <string name="settings_tab_groups_summary">Organize tabs into collapsible color-coded groups and show the active group bar</string>
 
     <!-- Incognito notification & lock -->
     <string name="incognito_notif_channel_name">Private browsing</string>

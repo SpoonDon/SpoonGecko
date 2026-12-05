@@ -89,6 +89,20 @@ public final class TabPersistence {
     private static IdentityHashMap<GeckoSession.SessionState, String> serialized =
             new IdentityHashMap<>();
 
+    public static final class SavedGroup {
+        public final String id;
+        public final String title;
+        public final int colorIndex;
+        public final boolean collapsed;
+
+        public SavedGroup(String id, String title, int colorIndex, boolean collapsed) {
+            this.id = id == null ? "" : id;
+            this.title = title == null ? "" : title;
+            this.colorIndex = colorIndex;
+            this.collapsed = collapsed;
+        }
+    }
+
     public static final class Restored {
         public final List<GeckoSession.SessionState> states;
         public final List<String> urls;
@@ -96,14 +110,27 @@ public final class TabPersistence {
         public final int activeIndex;
         /** Per tab: was "Desktop site" on. Same length as states. */
         public final List<Boolean> desktop;
+        /** Per tab: optional TabGroup id (empty string when ungrouped). Same length as states. */
+        public final List<String> groupIds;
+        /** Restored non-private group definitions. */
+        public final List<SavedGroup> groups;
 
         public Restored(List<GeckoSession.SessionState> states, List<String> urls,
-                        List<String> titles, int activeIndex, List<Boolean> desktop) {
+                        List<String> titles, int activeIndex, List<Boolean> desktop,
+                        List<String> groupIds, List<SavedGroup> groups) {
             this.states = states;
             this.urls = urls;
             this.titles = titles;
             this.activeIndex = activeIndex;
             this.desktop = desktop;
+            this.groupIds = groupIds;
+            this.groups = groups;
+        }
+
+        public Restored(List<GeckoSession.SessionState> states, List<String> urls,
+                        List<String> titles, int activeIndex, List<Boolean> desktop) {
+            this(states, urls, titles, activeIndex, desktop,
+                    new ArrayList<String>(), new ArrayList<SavedGroup>());
         }
 
         public Restored(List<GeckoSession.SessionState> states, List<String> urls,
@@ -118,14 +145,19 @@ public final class TabPersistence {
         final List<String> urls;
         final List<String> titles;
         final List<Boolean> desktop;
+        final List<String> groupIds;
+        final List<SavedGroup> groups;
         final int active;
 
         Snapshot(List<GeckoSession.SessionState> states, List<String> urls,
-                 List<String> titles, List<Boolean> desktop, int active) {
+                 List<String> titles, List<Boolean> desktop,
+                 List<String> groupIds, List<SavedGroup> groups, int active) {
             this.states = states;
             this.urls = urls;
             this.titles = titles;
             this.desktop = desktop;
+            this.groupIds = groupIds;
+            this.groups = groups;
             this.active = active;
         }
 
@@ -134,7 +166,9 @@ public final class TabPersistence {
          * when a tab's state changes, so reference equality is exact.
          */
         boolean sameAs(Snapshot o) {
-            if (o == null || active != o.active || states.size() != o.states.size()) {
+            if (o == null || active != o.active
+                    || states.size() != o.states.size()
+                    || groups.size() != o.groups.size()) {
                 return false;
             }
             for (int i = 0; i < states.size(); i++) {
@@ -142,6 +176,17 @@ public final class TabPersistence {
                 if (!urls.get(i).equals(o.urls.get(i))) return false;
                 if (!titles.get(i).equals(o.titles.get(i))) return false;
                 if (!desktop.get(i).equals(o.desktop.get(i))) return false;
+                if (!groupIds.get(i).equals(o.groupIds.get(i))) return false;
+            }
+            for (int i = 0; i < groups.size(); i++) {
+                final SavedGroup a = groups.get(i);
+                final SavedGroup b = o.groups.get(i);
+                if (!a.id.equals(b.id)
+                        || !a.title.equals(b.title)
+                        || a.colorIndex != b.colorIndex
+                        || a.collapsed != b.collapsed) {
+                    return false;
+                }
             }
             return true;
         }
@@ -214,6 +259,9 @@ public final class TabPersistence {
         final List<String> urls = new ArrayList<>();
         final List<String> titles = new ArrayList<>();
         final List<Boolean> desktop = new ArrayList<>();
+        final List<String> groupIds = new ArrayList<>();
+        final List<SavedGroup> groups = new ArrayList<>();
+        final java.util.Set<String> referencedGroupIds = new java.util.HashSet<>();
         final List<Tab> tabs = tabManager.getTabs();
         final int active = tabManager.getActiveIndex();
 
@@ -232,10 +280,21 @@ public final class TabPersistence {
             urls.add(t.url == null ? "" : t.url);
             titles.add(t.title == null ? "" : t.title);
             desktop.add(t.desktopMode);
+            final TabGroup g = tabManager.getGroupForTab(t);
+            final String gid = (g != null && !g.isPrivate) ? g.id : "";
+            groupIds.add(gid);
+            if (!gid.isEmpty()) referencedGroupIds.add(gid);
             savedIndex++;
         }
 
-        final Snapshot snap = new Snapshot(states, urls, titles, desktop, savedActive);
+        for (TabGroup g : tabManager.getGroups(false)) {
+            if (g != null && referencedGroupIds.contains(g.id)) {
+                groups.add(new SavedGroup(g.id, g.title, g.colorIndex, g.collapsed));
+            }
+        }
+
+        final Snapshot snap = new Snapshot(
+                states, urls, titles, desktop, groupIds, groups, savedActive);
         if (snap.sameAs(lastSubmitted)) return;           // [PERF] nothing changed
         lastSubmitted = snap;
         IO.execute(() -> write(snap));
@@ -267,12 +326,24 @@ public final class TabPersistence {
                 obj.put("u", snap.urls.get(i));
                 obj.put("t", snap.titles.get(i));
                 if (snap.desktop.get(i)) obj.put("d", true);   // only written when on: keeps the data small
+                final String gid = snap.groupIds.get(i);
+                if (!gid.isEmpty()) obj.put("g", gid);
                 arr.put(obj);
             }
+            JSONArray groupsArr = new JSONArray();
+            for (SavedGroup g : snap.groups) {
+                JSONObject gObj = new JSONObject();
+                gObj.put("id", g.id);
+                gObj.put("t", g.title);
+                gObj.put("c", g.colorIndex);
+                if (g.collapsed) gObj.put("x", true);
+                groupsArr.put(gObj);
+            }
             JSONObject root = new JSONObject();
-            root.put("format", 2);
+            root.put("format", 3);
             root.put("active", snap.active);
             root.put("tabs", arr);
+            if (groupsArr.length() > 0) root.put("groups", groupsArr);
             final boolean committed = appContext
                     .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().putString(PREF_TABS, root.toString()).commit();
@@ -294,12 +365,30 @@ public final class TabPersistence {
         List<String> urls = new ArrayList<>();
         List<String> titles = new ArrayList<>();
         List<Boolean> desktop = new ArrayList<>();
+        List<String> groupIds = new ArrayList<>();
+        List<SavedGroup> groups = new ArrayList<>();
         int activeIndex = 0;
         try {
             String raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(PREF_TABS, null);
-            if (raw == null) return new Restored(out, urls, titles, activeIndex, desktop);
+            if (raw == null) {
+                return new Restored(out, urls, titles, activeIndex, desktop, groupIds, groups);
+            }
             JSONObject root = new JSONObject(raw);
+            JSONArray groupsArr = root.optJSONArray("groups");
+            if (groupsArr != null) {
+                for (int i = 0; i < groupsArr.length(); i++) {
+                    JSONObject gObj = groupsArr.optJSONObject(i);
+                    if (gObj == null) continue;
+                    String gid = gObj.optString("id", "").trim();
+                    if (gid.isEmpty()) continue;
+                    groups.add(new SavedGroup(
+                            gid,
+                            gObj.optString("t", ""),
+                            gObj.optInt("c", 0),
+                            gObj.optBoolean("x", false)));
+                }
+            }
             JSONArray arr = root.getJSONArray("tabs");
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
@@ -317,11 +406,12 @@ public final class TabPersistence {
                 urls.add(o.optString("u", ""));
                 titles.add(o.optString("t", ""));
                 desktop.add(o.optBoolean("d", false));       // absent in data saved by older versions
+                groupIds.add(o.optString("g", ""));
             }
             activeIndex = root.optInt("active", 0);
         } catch (Exception e) {
             Log.w(TAG, "loadTabs failed", e);
         }
-        return new Restored(out, urls, titles, activeIndex, desktop);
+        return new Restored(out, urls, titles, activeIndex, desktop, groupIds, groups);
     }
 }

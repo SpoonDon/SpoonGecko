@@ -53,6 +53,8 @@ public final class PopupsController {
         /** [FIND] Open the find-in-page bar for the current page. */
         void onFindInPage();
         void onOpenInNewTab(String url);
+        boolean isTabGroupsEnabled();
+        void onOpenInNewTabInGroup(String url);
         /** [DESKTOP] Whether the current tab is showing the desktop site. */
         boolean isDesktopMode();
         /** [DESKTOP] Switch the current tab between the mobile and desktop site. */
@@ -339,6 +341,11 @@ public final class PopupsController {
         if (hasLink) {
             addMenuItem(container, R.drawable.ic_new_tab, "Open link in new tab", null, false, false,
                     () -> host.onOpenInNewTab(link));
+            if (host.isTabGroupsEnabled()) {
+                addMenuItem(container, R.drawable.ic_tab_group,
+                        activity.getString(R.string.context_open_in_new_tab_group),
+                        null, false, false, () -> host.onOpenInNewTabInGroup(link));
+            }
             addMenuItem(container, R.drawable.ic_download, "Download link", null, false, false,
                     () -> host.onDownloadUrl(link));
             addMenuItem(container, R.drawable.ic_copy, "Copy link", null, false, false,
@@ -350,6 +357,11 @@ public final class PopupsController {
             if (hasLink) addDivider(container);
             addMenuItem(container, R.drawable.ic_new_tab, "Open in new tab", null, false, false,
                     () -> host.onOpenInNewTab(src));
+            if (host.isTabGroupsEnabled()) {
+                addMenuItem(container, R.drawable.ic_tab_group,
+                        activity.getString(R.string.context_open_in_new_tab_group),
+                        null, false, false, () -> host.onOpenInNewTabInGroup(src));
+            }
             addMenuItem(container, R.drawable.ic_download, "Download", null, false, false,
                     () -> host.onDownloadUrl(src));
             addMenuItem(container, R.drawable.ic_copy, "Copy URL", null, false, false,

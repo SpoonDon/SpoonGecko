@@ -79,6 +79,7 @@ public final class BrowserDelegates {
         void onTabScrollChanged(Tab tab, int scrollX, int scrollY);
         void onFaviconDiscovered(Tab tab, String pageUrl, String iconUrl, String fallbackUrl);
         void onPageFaviconFallback(Tab tab, String pageUrl);
+        void onTabTitleChanged(Tab tab);
     }
 
     private final Activity activity;
@@ -185,6 +186,7 @@ public final class BrowserDelegates {
             @Override
             public void onTitleChange(GeckoSession sess, String title) {
                 tab.title = title == null ? "" : title;
+                activity.runOnUiThread(() -> host.onTabTitleChanged(tab));
             }
 
             @Override

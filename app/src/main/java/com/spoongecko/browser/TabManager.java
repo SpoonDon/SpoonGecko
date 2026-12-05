@@ -8,7 +8,11 @@ import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public class TabManager {
     private static final String TAG = "TabManager";
@@ -19,9 +23,11 @@ public class TabManager {
     }
 
     private final List<Tab> tabs = new ArrayList<>();
+    private final LinkedHashMap<String, TabGroup> groups = new LinkedHashMap<>();
     private final List<GeckoSession> pendingCloseSessions = new ArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private int activeIndex = -1;
+    private int nextAutoColorIndex = 0;
     private Listener listener;
 
     public void setListener(Listener l) { this.listener = l; }
@@ -122,6 +128,11 @@ public class TabManager {
     public void switchTo(int index) {
         if (index < 0 || index >= tabs.size() || index == activeIndex) return;
         activeIndex = index;
+        final Tab target = tabs.get(index);
+        if (target != null && target.groupId != null) {
+            final TabGroup g = groups.get(target.groupId);
+            if (g != null) g.collapsed = false;
+        }
         notifyActive();
     }
 
@@ -140,18 +151,48 @@ public class TabManager {
         if (index < 0 || index >= tabs.size()) return;
         final boolean closingActive = (index == activeIndex);
         final Tab t = tabs.remove(index);
+        final String closedGroupId = t.groupId;
+        t.groupId = null;
         t.thumbnail = null;
         t.favicon = null;
         t.faviconOrigin = null;
 
         if (tabs.isEmpty()) {
             activeIndex = -1;
-        } else if (closingActive && t.opener != null) {
-            final int openerIdx = tabs.indexOf(t.opener);
-            if (openerIdx >= 0) {
-                activeIndex = openerIdx;
-            } else if (activeIndex >= tabs.size()) {
-                activeIndex = tabs.size() - 1;
+        } else if (closingActive) {
+            int nextActive = -1;
+            if (t.opener != null) {
+                final int openerIdx = tabs.indexOf(t.opener);
+                if (openerIdx >= 0 && (closedGroupId == null || closedGroupId.equals(t.opener.groupId))) {
+                    nextActive = openerIdx;
+                }
+            }
+            if (nextActive < 0 && closedGroupId != null) {
+                if (index < tabs.size() && closedGroupId.equals(tabs.get(index).groupId)) {
+                    nextActive = index;
+                } else if (index - 1 >= 0 && closedGroupId.equals(tabs.get(index - 1).groupId)) {
+                    nextActive = index - 1;
+                } else {
+                    for (int i = 0; i < tabs.size(); i++) {
+                        if (closedGroupId.equals(tabs.get(i).groupId)) {
+                            nextActive = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (nextActive < 0 && t.opener != null) {
+                final int openerIdx = tabs.indexOf(t.opener);
+                if (openerIdx >= 0) nextActive = openerIdx;
+            }
+            if (nextActive < 0) {
+                nextActive = Math.min(index, tabs.size() - 1);
+            }
+            activeIndex = nextActive;
+            final Tab nextTab = tabs.get(activeIndex);
+            if (nextTab != null && nextTab.groupId != null) {
+                final TabGroup ng = groups.get(nextTab.groupId);
+                if (ng != null) ng.collapsed = false;
             }
         } else if (activeIndex >= tabs.size()) {
             activeIndex = tabs.size() - 1;
@@ -159,11 +200,298 @@ public class TabManager {
             activeIndex--;
         }
 
+        pruneEmptyGroups();
+
         // Switch GeckoView / UI onto the next tab BEFORE closing t.session.
         notifyChanged();
         notifyActive();
 
-        final GeckoSession session = t.session;
+        closeSessionLater(t.session, sessionCloseDelayMs);
+    }
+
+    public void closeAll() {
+        mainHandler.removeCallbacksAndMessages(null);
+        for (GeckoSession s : new ArrayList<>(pendingCloseSessions)) {
+            closeSessionQuietly(s);
+        }
+        pendingCloseSessions.clear();
+        for (Tab t : tabs) {
+            t.groupId = null;
+            t.thumbnail = null;
+            t.favicon = null;
+            t.faviconOrigin = null;
+            closeSessionQuietly(t.session);
+        }
+        tabs.clear();
+        groups.clear();
+        activeIndex = -1;
+        notifyChanged();
+        notifyActive();
+    }
+
+    // ------------------------------------------------------------------
+    // Tab Groups
+    // ------------------------------------------------------------------
+
+    public int nextSuggestedColorIndex() {
+        final int idx = nextAutoColorIndex % TabGroup.PALETTE.length;
+        nextAutoColorIndex++;
+        return idx;
+    }
+
+    public TabGroup getGroup(String groupId) {
+        if (groupId == null || groupId.isEmpty()) return null;
+        return groups.get(groupId);
+    }
+
+    public TabGroup getGroupForTab(Tab tab) {
+        if (tab == null || tab.groupId == null || tab.groupId.isEmpty()) return null;
+        final TabGroup g = groups.get(tab.groupId);
+        if (g == null || g.isPrivate != tab.isPrivate) return null;
+        return g;
+    }
+
+    public List<TabGroup> getGroups() {
+        return new ArrayList<>(groups.values());
+    }
+
+    public List<TabGroup> getGroups(boolean privateMode) {
+        final List<TabGroup> out = new ArrayList<>();
+        for (TabGroup g : groups.values()) {
+            if (g.isPrivate == privateMode) out.add(g);
+        }
+        return out;
+    }
+
+    public List<Tab> getGroupTabs(String groupId) {
+        final List<Tab> out = new ArrayList<>();
+        if (groupId == null || groupId.isEmpty()) return out;
+        for (Tab t : tabs) {
+            if (groupId.equals(t.groupId)) out.add(t);
+        }
+        return out;
+    }
+
+    public boolean hasAnyGroups() {
+        return !groups.isEmpty();
+    }
+
+    /** Registers a group restored from saved state or disk (non-private). */
+    public TabGroup restoreGroup(String id, String title, int colorIndex, boolean collapsed) {
+        if (id == null || id.trim().isEmpty()) return null;
+        final String cleanId = id.trim();
+        final TabGroup existing = groups.get(cleanId);
+        if (existing != null) return existing;
+        final TabGroup g = new TabGroup(cleanId, title, colorIndex, collapsed, false);
+        groups.put(cleanId, g);
+        return g;
+    }
+
+    /** Creates a new group containing the supplied same-mode tabs placed contiguously. */
+    public TabGroup createGroup(String title, int colorIndex, List<Tab> members) {
+        if (members == null || members.isEmpty()) return null;
+        final List<Tab> valid = new ArrayList<>();
+        Boolean expectedPrivate = null;
+        for (Tab candidate : members) {
+            if (candidate == null || !tabs.contains(candidate) || valid.contains(candidate)) continue;
+            if (expectedPrivate == null) expectedPrivate = candidate.isPrivate;
+            if (candidate.isPrivate != expectedPrivate) continue;
+            valid.add(candidate);
+        }
+        if (valid.isEmpty()) return null;
+
+        final Tab active = getActiveTab();
+        final String id = UUID.randomUUID().toString();
+        final int chosenColor = colorIndex >= 0
+                ? TabGroup.clampColorIndex(colorIndex) : nextSuggestedColorIndex();
+        final TabGroup group = new TabGroup(id, title, chosenColor, false, expectedPrivate);
+        groups.put(id, group);
+
+        // Place all members contiguously at the earliest member's current position.
+        int anchorIdx = Integer.MAX_VALUE;
+        for (Tab m : valid) {
+            final int idx = tabs.indexOf(m);
+            if (idx >= 0 && idx < anchorIdx) anchorIdx = idx;
+            m.groupId = id;
+        }
+        if (anchorIdx < 0 || anchorIdx == Integer.MAX_VALUE) anchorIdx = 0;
+
+        int removedBeforeAnchor = 0;
+        for (Tab m : valid) {
+            final int idx = tabs.indexOf(m);
+            if (idx >= 0 && idx < anchorIdx) removedBeforeAnchor++;
+        }
+        tabs.removeAll(valid);
+        final int insertAt = Math.max(0, Math.min(anchorIdx - removedBeforeAnchor, tabs.size()));
+        tabs.addAll(insertAt, valid);
+
+        if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        pruneEmptyGroups();
+        notifyChanged();
+        return group;
+    }
+
+    public boolean addTabToGroup(Tab tab, String groupId) {
+        if (tab == null || groupId == null || !tabs.contains(tab)) return false;
+        final TabGroup g = groups.get(groupId);
+        if (g == null || g.isPrivate != tab.isPrivate) return false;
+        if (groupId.equals(tab.groupId)) return true;
+
+        final Tab active = getActiveTab();
+        tab.groupId = groupId;
+        g.collapsed = false;
+
+        // Keep group members contiguous by moving this tab right after the group's last member.
+        tabs.remove(tab);
+        int lastMemberIdx = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            if (groupId.equals(tabs.get(i).groupId)) lastMemberIdx = i;
+        }
+        final int insertAt = lastMemberIdx >= 0 ? lastMemberIdx + 1 : tabs.size();
+        tabs.add(insertAt, tab);
+
+        if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        pruneEmptyGroups();
+        notifyChanged();
+        return true;
+    }
+
+    public void removeTabFromGroup(Tab tab) {
+        if (tab == null || tab.groupId == null) return;
+        tab.groupId = null;
+        pruneEmptyGroups();
+        notifyChanged();
+    }
+
+    public void renameGroup(String groupId, String title) {
+        final TabGroup g = groups.get(groupId);
+        if (g == null) return;
+        g.title = TabGroup.sanitizeTitle(title);
+        notifyChanged();
+    }
+
+    public void setGroupColor(String groupId, int colorIndex) {
+        final TabGroup g = groups.get(groupId);
+        if (g == null) return;
+        g.colorIndex = TabGroup.clampColorIndex(colorIndex);
+        notifyChanged();
+    }
+
+    public void toggleGroupCollapsed(String groupId) {
+        final TabGroup g = groups.get(groupId);
+        if (g == null) return;
+        g.collapsed = !g.collapsed;
+        notifyChanged();
+    }
+
+    public void setGroupCollapsed(String groupId, boolean collapsed) {
+        final TabGroup g = groups.get(groupId);
+        if (g == null || g.collapsed == collapsed) return;
+        g.collapsed = collapsed;
+        notifyChanged();
+    }
+
+    public void ungroup(String groupId) {
+        if (groupId == null) return;
+        for (Tab t : tabs) {
+            if (groupId.equals(t.groupId)) t.groupId = null;
+        }
+        groups.remove(groupId);
+        notifyChanged();
+    }
+
+    /**
+     * Closes every tab in {@code groupId}. If other tabs remain outside this group and the active
+     * tab was in this group, switches to a remaining tab BEFORE closing sessions so GeckoView
+     * never observes a closed active session. Caller handles whole-browser exit if every tab in
+     * the window belonged to this group.
+     */
+    public void closeGroup(String groupId) {
+        if (groupId == null) return;
+        final List<Tab> closing = getGroupTabs(groupId);
+        if (closing.isEmpty()) {
+            groups.remove(groupId);
+            notifyChanged();
+            return;
+        }
+        final Tab active = getActiveTab();
+        final boolean closingActive = active != null && groupId.equals(active.groupId);
+        Tab replacement = null;
+        if (closingActive) {
+            for (Tab candidate : tabs) {
+                if (!groupId.equals(candidate.groupId)) {
+                    replacement = candidate;
+                    break;
+                }
+            }
+        }
+
+        final List<GeckoSession> toClose = new ArrayList<>(closing.size());
+        for (Tab t : closing) {
+            tabs.remove(t);
+            t.groupId = null;
+            t.thumbnail = null;
+            t.favicon = null;
+            t.faviconOrigin = null;
+            if (t.session != null) toClose.add(t.session);
+        }
+        groups.remove(groupId);
+
+        if (tabs.isEmpty()) {
+            activeIndex = -1;
+        } else if (replacement != null) {
+            activeIndex = tabs.indexOf(replacement);
+            if (replacement.groupId != null) {
+                final TabGroup rg = groups.get(replacement.groupId);
+                if (rg != null) rg.collapsed = false;
+            }
+        } else if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        if (!tabs.isEmpty() && (activeIndex < 0 || activeIndex >= tabs.size())) {
+            activeIndex = tabs.size() - 1;
+        }
+
+        pruneEmptyGroups();
+        notifyChanged();
+        if (closingActive || activeIndex < 0) {
+            notifyActive();
+        }
+        for (GeckoSession s : toClose) {
+            closeSessionQuietly(s);
+        }
+    }
+
+    /** Ensures no orphaned/empty groups or dangling groupIds remain. */
+    public void pruneEmptyGroups() {
+        for (Tab t : tabs) {
+            if (t.groupId != null) {
+                final TabGroup g = groups.get(t.groupId);
+                if (g == null || g.isPrivate != t.isPrivate) {
+                    t.groupId = null;
+                }
+            }
+        }
+        final Iterator<Map.Entry<String, TabGroup>> it = groups.entrySet().iterator();
+        while (it.hasNext()) {
+            final Map.Entry<String, TabGroup> entry = it.next();
+            final String gid = entry.getKey();
+            boolean hasMember = false;
+            for (Tab t : tabs) {
+                if (gid.equals(t.groupId)) {
+                    hasMember = true;
+                    break;
+                }
+            }
+            if (!hasMember) it.remove();
+        }
+    }
+
+    private void closeSessionLater(GeckoSession session, long sessionCloseDelayMs) {
         if (session == null) return;
         if (sessionCloseDelayMs > 0L) {
             pendingCloseSessions.add(session);
@@ -175,24 +503,6 @@ public class TabManager {
         } else {
             closeSessionQuietly(session);
         }
-    }
-
-    public void closeAll() {
-        mainHandler.removeCallbacksAndMessages(null);
-        for (GeckoSession s : new ArrayList<>(pendingCloseSessions)) {
-            closeSessionQuietly(s);
-        }
-        pendingCloseSessions.clear();
-        for (Tab t : tabs) {
-            t.thumbnail = null;
-            t.favicon = null;
-            t.faviconOrigin = null;
-            closeSessionQuietly(t.session);
-        }
-        tabs.clear();
-        activeIndex = -1;
-        notifyChanged();
-        notifyActive();
     }
 
     private static void closeSessionQuietly(GeckoSession session) {

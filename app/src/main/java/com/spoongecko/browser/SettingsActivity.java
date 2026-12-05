@@ -55,6 +55,7 @@ public class SettingsActivity extends Activity {
     private Switch switchDefaultDesktop;
     private Switch switchBottomToolbar;
     private Switch switchPdfViewer;
+    private Switch switchTabGroups;
     private TextView valTranslateTarget;
     private Switch switchTranslateOffers;
     private TextView valTranslateRules;
@@ -112,6 +113,7 @@ public class SettingsActivity extends Activity {
         switchDefaultDesktop = findViewById(R.id.switch_default_desktop);
         switchBottomToolbar = findViewById(R.id.switch_bottom_toolbar);
         switchPdfViewer = findViewById(R.id.switch_pdf_viewer);
+        switchTabGroups = findViewById(R.id.switch_tab_groups);
         valTranslateTarget = findViewById(R.id.val_translate_target);
         switchTranslateOffers = findViewById(R.id.switch_translate_offers);
         valTranslateRules = findViewById(R.id.val_translate_rules);
@@ -148,6 +150,8 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setBottomToolbar(this, enabled));
         wireSwitchRow(R.id.row_pdf_viewer, switchPdfViewer, enabled ->
                 BrowserSettings.setPdfViewerEnabled(this, enabled));
+        wireSwitchRow(R.id.row_tab_groups, switchTabGroups, enabled ->
+                BrowserSettings.setTabGroupsEnabled(this, enabled));
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
                 translateDialogs.showTargetLanguagePicker(this::refreshValues));
@@ -281,6 +285,9 @@ public class SettingsActivity extends Activity {
         setSwitchSilently(switchPdfViewer,
                 BrowserSettings.isPdfViewerEnabled(this),
                 enabled -> BrowserSettings.setPdfViewerEnabled(this, enabled));
+        setSwitchSilently(switchTabGroups,
+                BrowserSettings.isTabGroupsEnabled(this),
+                enabled -> BrowserSettings.setTabGroupsEnabled(this, enabled));
 
         final String targetCode = PageTranslator.get().targetLanguage();
         valTranslateTarget.setText(targetCode == null ? "System default"

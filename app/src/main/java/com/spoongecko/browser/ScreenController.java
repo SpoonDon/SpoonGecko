@@ -31,19 +31,24 @@ public final class ScreenController {
     private final View suggestionsList;
     private final LinearLayout root;
     private final View urlPanel;
+    private final View tabGroupBar;
 
     private final int originalPaddingLeft;
     private final int originalPaddingTop;
     private final int originalPaddingRight;
     private final int originalPaddingBottom;
+    private final int groupBarBasePadLeft;
+    private final int groupBarBasePadRight;
     private View flashGuard;
     private boolean bottomToolbar = false;
     private boolean fullScreenMode = false;
+    private boolean tabGroupBarDesiredVisible = false;
 
     public ScreenController(Activity activity) {
         this.activity = activity;
         this.root = activity.findViewById(R.id.root);
         this.urlPanel = activity.findViewById(R.id.url_bar_panel);
+        this.tabGroupBar = activity.findViewById(R.id.tab_group_bar);
         this.contentContainer = activity.findViewById(R.id.content_container);
         this.homePanel = activity.findViewById(R.id.home_panel);
         this.progressBar = activity.findViewById(R.id.progress_bar);
@@ -54,6 +59,8 @@ public final class ScreenController {
         this.originalPaddingTop = urlPanel.getPaddingTop();
         this.originalPaddingRight = urlPanel.getPaddingRight();
         this.originalPaddingBottom = urlPanel.getPaddingBottom();
+        this.groupBarBasePadLeft = tabGroupBar != null ? tabGroupBar.getPaddingLeft() : 0;
+        this.groupBarBasePadRight = tabGroupBar != null ? tabGroupBar.getPaddingRight() : 0;
     }
 
     public static void applyImmersiveWindow(Window w) {
@@ -121,16 +128,19 @@ public final class ScreenController {
 
         if (currentlyBottom != bottom) {
             root.removeView(urlPanel);
+            if (tabGroupBar != null) root.removeView(tabGroupBar);
             if (progressBar != null) root.removeView(progressBar);
             if (findBar != null) root.removeView(findBar);
 
             if (bottom) {
                 if (findBar != null) root.addView(findBar);
                 if (progressBar != null) root.addView(progressBar);
+                if (tabGroupBar != null) root.addView(tabGroupBar);
                 root.addView(urlPanel);
             } else {
                 int insertAt = 0;
                 root.addView(urlPanel, insertAt++);
+                if (tabGroupBar != null) root.addView(tabGroupBar, insertAt++);
                 if (progressBar != null) root.addView(progressBar, insertAt++);
                 if (findBar != null) root.addView(findBar, insertAt);
             }
@@ -181,6 +191,15 @@ public final class ScreenController {
             }
             flashGuard = null;
         });
+    }
+
+    public void setTabGroupBarVisible(boolean show) {
+        tabGroupBarDesiredVisible = show;
+        if (tabGroupBar == null) return;
+        final int target = (show && !fullScreenMode) ? View.VISIBLE : View.GONE;
+        if (tabGroupBar.getVisibility() != target) {
+            tabGroupBar.setVisibility(target);
+        }
     }
 
     public void showHomePanel(boolean show) {
@@ -265,6 +284,13 @@ public final class ScreenController {
                         horizRight,
                         bottomInset);
             }
+            if (tabGroupBar != null) {
+                tabGroupBar.setPadding(
+                        groupBarBasePadLeft + horizLeft,
+                        tabGroupBar.getPaddingTop(),
+                        groupBarBasePadRight + horizRight,
+                        tabGroupBar.getPaddingBottom());
+            }
             for (int i = 0; i < root.getChildCount(); i++) {
                 final View child = root.getChildAt(i);
                 if ("find_in_page_bar".equals(child.getTag())) {
@@ -288,12 +314,21 @@ public final class ScreenController {
         final Window window = activity.getWindow();
         if (fullScreen) {
             if (urlPanel.getVisibility() != View.GONE) urlPanel.setVisibility(View.GONE);
+            if (tabGroupBar != null && tabGroupBar.getVisibility() != View.GONE) {
+                tabGroupBar.setVisibility(View.GONE);
+            }
             if (progressBar != null && progressBar.getVisibility() != View.GONE) {
                 progressBar.setVisibility(View.GONE);
             }
             hideSystemBars(window);
         } else {
             if (urlPanel.getVisibility() != View.VISIBLE) urlPanel.setVisibility(View.VISIBLE);
+            if (tabGroupBar != null) {
+                final int target = tabGroupBarDesiredVisible ? View.VISIBLE : View.GONE;
+                if (tabGroupBar.getVisibility() != target) {
+                    tabGroupBar.setVisibility(target);
+                }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 final android.view.WindowInsetsController ctrl = window.getInsetsController();
                 if (ctrl != null) {
