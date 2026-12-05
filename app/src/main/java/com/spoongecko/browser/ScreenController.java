@@ -45,6 +45,11 @@ public final class ScreenController {
     private boolean tabGroupBarDesiredVisible = false;
     private boolean compactToolbarInsets = false;
     private int lastHorizontalInsetPx = 0;
+    private boolean lastInsetsBottomToolbar = false;
+    private int lastInsetsHorizLeft = -1;
+    private int lastInsetsHorizRight = -1;
+    private int lastInsetsContentTop = -1;
+    private int lastInsetsContentBottom = -1;
 
     public ScreenController(Activity activity) {
         this.activity = activity;
@@ -322,7 +327,22 @@ public final class ScreenController {
                     break;
                 }
             }
-            if (suggestionsList != null && suggestionsList.getVisibility() == View.VISIBLE) {
+            final int contentTop = bottomToolbar ? (fullScreenMode ? 0 : topInset) : 0;
+            final int contentBottom = bottomToolbar ? 0 : bottomInset;
+            final boolean contentBoundsChanged =
+                    bottomToolbar != lastInsetsBottomToolbar
+                            || horizLeft != lastInsetsHorizLeft
+                            || horizRight != lastInsetsHorizRight
+                            || contentTop != lastInsetsContentTop
+                            || contentBottom != lastInsetsContentBottom;
+            lastInsetsBottomToolbar = bottomToolbar;
+            lastInsetsHorizLeft = horizLeft;
+            lastInsetsHorizRight = horizRight;
+            lastInsetsContentTop = contentTop;
+            lastInsetsContentBottom = contentBottom;
+            if (contentBoundsChanged
+                    && suggestionsList != null
+                    && suggestionsList.getVisibility() == View.VISIBLE) {
                 suggestionsList.requestLayout();
             }
             return insets;

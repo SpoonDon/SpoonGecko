@@ -77,7 +77,7 @@ public class SwipeableUrlContainer extends LinearLayout {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             final int w = r - l;
             final int h = b - t;
-            if (w > 0 && h > 0) {
+            if (w > 0 && h > 0 && (changed || exclusionRect.width() != w || exclusionRect.height() != h)) {
                 exclusionRect.set(0, 0, w, h);
                 setSystemGestureExclusionRects(exclusionList);
             }

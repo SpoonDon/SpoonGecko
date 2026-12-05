@@ -1360,11 +1360,22 @@ public final class ExtensionManager {
             for (LinearLayout container : new ArrayList<>(toolbarContainers)) {
                 try {
                     final Context c = container.getContext();
-                    container.removeAllViews();
                     if (!hasActions) {
-                        container.setVisibility(View.GONE);
+                        if (container.getChildCount() > 0) {
+                            container.removeAllViews();
+                        }
+                        if (container.getVisibility() != View.GONE) {
+                            container.setVisibility(View.GONE);
+                        }
                         continue;
                     }
+                    if (container.getChildCount() == 1 && container.getChildAt(0) instanceof ImageButton) {
+                        if (container.getVisibility() != View.VISIBLE) {
+                            container.setVisibility(View.VISIBLE);
+                        }
+                        continue;
+                    }
+                    container.removeAllViews();
                     final ImageButton button = new ImageButton(c);
                     button.setBackgroundResource(R.drawable.bg_glass_button);
                     button.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -1372,8 +1383,18 @@ public final class ExtensionManager {
                     button.setContentDescription("Extensions");
                     button.setImageResource(R.drawable.ic_extension);
                     button.setOnClickListener(v -> toggleExtensionMenu(v));
-                    container.addView(button, new LinearLayout.LayoutParams(dp(c, 40), dp(c, 40)));
-                    container.setVisibility(View.VISIBLE);
+                    final View rootPanel = container.getParent() instanceof View ? (View) container.getParent() : null;
+                    final float density = c.getResources().getDisplayMetrics().density;
+                    final int panelW = rootPanel != null && rootPanel.getWidth() > 0
+                            ? rootPanel.getWidth()
+                            : c.getResources().getDisplayMetrics().widthPixels;
+                    final boolean compact = density > 0f && (panelW / density) < 400f;
+                    container.addView(button, new LinearLayout.LayoutParams(
+                            dp(c, compact ? 38 : 40),
+                            dp(c, compact ? 42 : 40)));
+                    if (container.getVisibility() != View.VISIBLE) {
+                        container.setVisibility(View.VISIBLE);
+                    }
                 } catch (Exception e) {
                     Log.w(TAG, "rebuildToolbar failed", e);
                 }

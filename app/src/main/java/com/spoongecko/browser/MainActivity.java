@@ -228,12 +228,18 @@ public class MainActivity extends Activity
     private boolean autoPromptedForCurrentLock = false;
     private int lastSecIconVis = -1;
     private int lastActionBtnVis = -1;
+    private int lastUrlActionIconRes = 0;
+    private int lastSecBadgeState = -1;
     private Boolean lastCompactToolbar = null;
     private Boolean lastCrampedUrlBar = null;
     private Boolean lastCompactGroupBar = null;
     private int lastToolbarPanelWidthPx = -1;
     private int lastUrlContainerWidthPx = -1;
     private boolean lastExtensionBarVisible = false;
+    private int lastExtensionSyncWidthPx = -1;
+    private int lastExtensionExpectedWidthPx = -1;
+    private Runnable pendingToolbarTouchDelegateRunnable;
+    private Runnable pendingUrlTouchDelegateRunnable;
     private boolean skipNextUrlRevertOnBlur = false;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
@@ -440,12 +446,20 @@ public class MainActivity extends Activity
                 final boolean vis = v.getVisibility() == View.VISIBLE && w > 0;
                 final float density = getResources().getDisplayMetrics().density;
                 final int expectedExtW = Math.round((isCompactToolbarWidth() ? 38f : 40f) * density);
-                if (vis != lastExtensionBarVisible || (vis && w != expectedExtW)) {
+                final boolean visChanged = vis != lastExtensionBarVisible;
+                final boolean sizeMismatchNeedsSync = vis
+                        && w != expectedExtW
+                        && (w != lastExtensionSyncWidthPx || expectedExtW != lastExtensionExpectedWidthPx);
+                if (visChanged || sizeMismatchNeedsSync) {
                     lastExtensionBarVisible = vis;
+                    lastExtensionSyncWidthPx = w;
+                    lastExtensionExpectedWidthPx = expectedExtW;
                     v.post(() -> {
                         if (destroying || isFinishing()) return;
                         applyResponsiveToolbarLayout();
-                        updateToolbarState();
+                        if (visChanged) {
+                            updateToolbarState();
+                        }
                     });
                 }
             });
@@ -2792,7 +2806,9 @@ public class MainActivity extends Activity
                     urlFavicon.setVisibility(View.VISIBLE);
                 }
             } else {
-                urlFavicon.setImageDrawable(null);
+                if (urlFavicon.getDrawable() != null) {
+                    urlFavicon.setImageDrawable(null);
+                }
                 if (urlFavicon.getVisibility() != View.GONE) {
                     urlFavicon.setVisibility(View.GONE);
                 }
@@ -2804,19 +2820,31 @@ public class MainActivity extends Activity
             final int targetVis = showSiteBadge ? View.VISIBLE : View.GONE;
             if (showSiteBadge) {
                 final String lower = tabUrl.toLowerCase(Locale.ROOT);
+                final int badgeState;
                 if (lower.startsWith("https://")) {
-                    urlSecurityIcon.setImageResource(R.drawable.ic_lock);
-                    urlSecurityIcon.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
-                    urlSecurityIcon.setContentDescription(getString(R.string.cd_secure_connection));
+                    badgeState = 1;
                 } else if (lower.startsWith("http://")) {
-                    urlSecurityIcon.setImageResource(R.drawable.ic_info);
                     final boolean localHost = LocalAddress.isOverrideEligible(LocalAddress.hostOf(tabUrl));
-                    urlSecurityIcon.setColorFilter(localHost ? 0x99FFFFFF : 0xFFF59E0B, PorterDuff.Mode.SRC_IN);
-                    urlSecurityIcon.setContentDescription(getString(R.string.cd_insecure_connection));
+                    badgeState = localHost ? 2 : 3;
                 } else {
-                    urlSecurityIcon.setImageResource(R.drawable.ic_info);
-                    urlSecurityIcon.setColorFilter(0x99FFFFFF, PorterDuff.Mode.SRC_IN);
-                    urlSecurityIcon.setContentDescription(getString(R.string.cd_site_info));
+                    badgeState = 4;
+                }
+                if (lastSecBadgeState != badgeState) {
+                    lastSecBadgeState = badgeState;
+                    if (badgeState == 1) {
+                        urlSecurityIcon.setImageResource(R.drawable.ic_lock);
+                        urlSecurityIcon.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
+                        urlSecurityIcon.setContentDescription(getString(R.string.cd_secure_connection));
+                    } else if (badgeState == 2 || badgeState == 3) {
+                        urlSecurityIcon.setImageResource(R.drawable.ic_info);
+                        urlSecurityIcon.setColorFilter(
+                                badgeState == 2 ? 0x99FFFFFF : 0xFFF59E0B, PorterDuff.Mode.SRC_IN);
+                        urlSecurityIcon.setContentDescription(getString(R.string.cd_insecure_connection));
+                    } else {
+                        urlSecurityIcon.setImageResource(R.drawable.ic_info);
+                        urlSecurityIcon.setColorFilter(0x99FFFFFF, PorterDuff.Mode.SRC_IN);
+                        urlSecurityIcon.setContentDescription(getString(R.string.cd_site_info));
+                    }
                 }
             }
             if (urlSecurityIcon.getVisibility() != targetVis) {
@@ -2835,8 +2863,11 @@ public class MainActivity extends Activity
                 }
             } else if (focused) {
                 if (urlBar.getText().length() > 0) {
-                    urlActionButton.setImageResource(R.drawable.ic_close);
-                    urlActionButton.setContentDescription(getString(R.string.cd_clear_address));
+                    if (lastUrlActionIconRes != R.drawable.ic_close) {
+                        lastUrlActionIconRes = R.drawable.ic_close;
+                        urlActionButton.setImageResource(R.drawable.ic_close);
+                        urlActionButton.setContentDescription(getString(R.string.cd_clear_address));
+                    }
                     if (urlActionButton.getVisibility() != View.VISIBLE) {
                         urlActionButton.setVisibility(View.VISIBLE);
                     }
@@ -2844,8 +2875,11 @@ public class MainActivity extends Activity
                     urlActionButton.setVisibility(View.GONE);
                 }
             } else if (!onHome && hasUrl) {
-                urlActionButton.setImageResource(R.drawable.ic_retry);
-                urlActionButton.setContentDescription(getString(R.string.cd_reload_page));
+                if (lastUrlActionIconRes != R.drawable.ic_retry) {
+                    lastUrlActionIconRes = R.drawable.ic_retry;
+                    urlActionButton.setImageResource(R.drawable.ic_retry);
+                    urlActionButton.setContentDescription(getString(R.string.cd_reload_page));
+                }
                 if (urlActionButton.getVisibility() != View.VISIBLE) {
                     urlActionButton.setVisibility(View.VISIBLE);
                 }
@@ -3616,6 +3650,8 @@ public class MainActivity extends Activity
         if (destroying || isFinishing() || isDestroyed()) return;
         lastToolbarPanelWidthPx = -1;
         lastUrlContainerWidthPx = -1;
+        lastExtensionSyncWidthPx = -1;
+        lastExtensionExpectedWidthPx = -1;
         lastCompactToolbar = null;
         lastCrampedUrlBar = null;
         lastCompactGroupBar = null;
@@ -3917,6 +3953,7 @@ public class MainActivity extends Activity
             }
         }
 
+        boolean extChildChanged = false;
         if (extensionActions != null && extensionActions.getChildCount() > 0) {
             final View extChild = extensionActions.getChildAt(0);
             if (extChild != null && extChild.getLayoutParams() != null) {
@@ -3925,11 +3962,14 @@ public class MainActivity extends Activity
                     clp.width = extBtnW;
                     clp.height = extBtnH;
                     extChild.setLayoutParams(clp);
+                    extChildChanged = true;
                 }
             }
         }
 
-        refreshToolbarTouchDelegates();
+        if (modeChanged || extChildChanged) {
+            refreshToolbarTouchDelegates();
+        }
     }
 
     private void syncForwardButtonState(boolean fwd) {
@@ -3965,7 +4005,10 @@ public class MainActivity extends Activity
 
     private void refreshToolbarTouchDelegates() {
         if (urlBarPanel == null) return;
-        urlBarPanel.post(() -> {
+        if (pendingToolbarTouchDelegateRunnable != null) {
+            urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
+        }
+        pendingToolbarTouchDelegateRunnable = () -> {
             if (destroying || urlBarPanel.getWidth() <= 0 || urlBarPanel.getHeight() <= 0) return;
             final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
             final List<TouchDelegate> list = new ArrayList<>();
@@ -3986,7 +4029,8 @@ public class MainActivity extends Activity
             addExpandedTouchDelegate(list, urlBarPanel, menuButton, minSize);
             urlBarPanel.setTouchDelegate(list.isEmpty() ? null
                     : new TouchDelegateComposite(urlBarPanel, list));
-        });
+        };
+        urlBarPanel.post(pendingToolbarTouchDelegateRunnable);
     }
 
     private static void expandTouchRect(
@@ -4004,7 +4048,10 @@ public class MainActivity extends Activity
     private void refreshUrlContainerTouchDelegates() {
         final View container = urlInputContainer != null ? urlInputContainer : findViewById(R.id.url_input_container);
         if (container == null) return;
-        container.post(() -> {
+        if (pendingUrlTouchDelegateRunnable != null) {
+            container.removeCallbacks(pendingUrlTouchDelegateRunnable);
+        }
+        pendingUrlTouchDelegateRunnable = () -> {
             if (destroying || container.getWidth() <= 0 || container.getHeight() <= 0) return;
             final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
             final List<TouchDelegate> list = new ArrayList<>();
@@ -4012,7 +4059,8 @@ public class MainActivity extends Activity
             addExpandedTouchDelegate(list, container, urlActionButton, minSize);
             container.setTouchDelegate(list.isEmpty() ? null
                     : new TouchDelegateComposite(container, list));
-        });
+        };
+        container.post(pendingUrlTouchDelegateRunnable);
     }
 
     private static void addExpandedTouchDelegate(

@@ -48,6 +48,14 @@ public final class SuggestionsController {
             this.subtitle = subtitle;
             this.targetUrl = targetUrl;
         }
+
+        boolean sameContent(SuggestionItem other) {
+            if (other == null) return false;
+            return isSearch == other.isSearch
+                    && title.equals(other.title)
+                    && subtitle.equals(other.subtitle)
+                    && targetUrl.equals(other.targetUrl);
+        }
     }
 
     private final Activity activity;
@@ -59,11 +67,13 @@ public final class SuggestionsController {
     private final Handler debounce = new Handler(Looper.getMainLooper());
     private final int maxListHeightPx;
     private final View.OnLayoutChangeListener parentLayoutListener;
+    private final Runnable fitHeightRunnable;
 
     private Runnable pending;
     private boolean suppress = false;
     private Listener listener;
     private int lastParentAvailHeight = -1;
+    private int lastParentAvailWidth = -1;
 
     /**
      * Bumped by every new query AND by hide()/dispose(), so an answer still in flight when
@@ -113,13 +123,18 @@ public final class SuggestionsController {
             if (listener != null) listener.onUrlFocusChanged(hasFocus);
         });
 
+        this.fitHeightRunnable = () -> {
+            if (isVisible()) fitListHeight();
+        };
         this.parentLayoutListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (!isVisible()) return;
-            final int avail = v.getHeight() - v.getPaddingTop() - v.getPaddingBottom();
-            if (avail > 0 && avail != lastParentAvailHeight) {
-                v.post(() -> {
-                    if (isVisible()) fitListHeight();
-                });
+            final int[] availSize = computeParentAvailSize(v);
+            final int availW = availSize[0];
+            final int availH = availSize[1];
+            if ((availH > 0 && availH != lastParentAvailHeight)
+                    || (availW > 0 && availW != lastParentAvailWidth)) {
+                v.removeCallbacks(fitHeightRunnable);
+                v.post(fitHeightRunnable);
             }
         };
         if (list.getParent() instanceof View) {
@@ -150,10 +165,21 @@ public final class SuggestionsController {
                 if (done[0] && done[1]) hide();
                 return;
             }
-            adapter.setData(merged);
+            final boolean wasVisible = list.getVisibility() == View.VISIBLE;
+            final boolean sameData = adapter.hasSameItems(merged);
+            if (sameData && wasVisible) {
+                return;
+            }
+            if (!sameData) {
+                adapter.setData(merged);
+            }
             fitListHeight();
-            list.setVisibility(View.VISIBLE);
-            list.setSelection(0);
+            if (!wasVisible) {
+                list.setVisibility(View.VISIBLE);
+            }
+            if (!wasVisible || list.getFirstVisiblePosition() != 0) {
+                list.setSelection(0);
+            }
         };
 
         history.suggestAsync(q, MAX_TOTAL_SUGGESTIONS, results -> {
@@ -210,6 +236,21 @@ public final class SuggestionsController {
         return out;
     }
 
+    private int[] computeParentAvailSize(View parent) {
+        int marginH = 0;
+        int marginV = 0;
+        if (list.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            final ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) list.getLayoutParams();
+            marginH = mlp.leftMargin + mlp.rightMargin;
+            marginV = mlp.topMargin + mlp.bottomMargin;
+        }
+        final int availW = Math.max(0,
+                parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight() - marginH);
+        final int availH = Math.max(0,
+                parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom() - marginV);
+        return new int[]{availW, availH};
+    }
+
     private void fitListHeight() {
         final int count = adapter.getCount();
         if (count <= 0) return;
@@ -218,13 +259,16 @@ public final class SuggestionsController {
         int maxAllowed = maxListHeightPx;
         int parentInnerWidth = 0;
         if (parent != null) {
-            final int avail = parent.getHeight() - parent.getPaddingTop() - parent.getPaddingBottom();
-            if (avail > 0) {
-                lastParentAvailHeight = avail;
-                maxAllowed = Math.min(maxListHeightPx, avail);
+            final int[] availSize = computeParentAvailSize(parent);
+            parentInnerWidth = availSize[0];
+            if (parentInnerWidth > 0) {
+                lastParentAvailWidth = parentInnerWidth;
             }
-            parentInnerWidth = Math.max(0,
-                    parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight());
+            final int availH = availSize[1];
+            if (availH > 0) {
+                lastParentAvailHeight = availH;
+                maxAllowed = Math.min(maxListHeightPx, availH);
+            }
         }
 
         final int measureWidth = list.getWidth() > 0 ? list.getWidth() : parentInnerWidth;
@@ -236,7 +280,7 @@ public final class SuggestionsController {
                 + Math.max(0, count - 1) * Math.max(0, list.getDividerHeight());
         View rowView = null;
         for (int i = 0; i < count && total < maxAllowed; i++) {
-            rowView = adapter.getView(i, rowView, list);
+            rowView = adapter.getMeasureView(i, rowView, list);
             rowView.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
             total += rowView.getMeasuredHeight();
         }
@@ -273,7 +317,9 @@ public final class SuggestionsController {
             pending = null;
         }
         if (list.getParent() instanceof View) {
-            ((View) list.getParent()).removeOnLayoutChangeListener(parentLayoutListener);
+            final View p = (View) list.getParent();
+            p.removeCallbacks(fitHeightRunnable);
+            p.removeOnLayoutChangeListener(parentLayoutListener);
         }
         searchClient.shutdown();
     }
@@ -299,6 +345,15 @@ public final class SuggestionsController {
 
         Adapter(Activity activity) { this.activity = activity; }
 
+        boolean hasSameItems(List<SuggestionItem> candidate) {
+            if (candidate == null) return data.isEmpty();
+            if (candidate.size() != data.size()) return false;
+            for (int i = 0; i < data.size(); i++) {
+                if (!data.get(i).sameContent(candidate.get(i))) return false;
+            }
+            return true;
+        }
+
         void setData(List<SuggestionItem> d) {
             data = d != null ? d : Collections.emptyList();
             notifyDataSetChanged();
@@ -308,8 +363,16 @@ public final class SuggestionsController {
         @Override public SuggestionItem getItem(int p) { return data.get(p); }
         @Override public long getItemId(int p) { return p; }
 
+        View getMeasureView(int pos, View cv, ViewGroup parent) {
+            return bindView(pos, cv, parent, false);
+        }
+
         @Override
         public View getView(int pos, View cv, ViewGroup parent) {
+            return bindView(pos, cv, parent, true);
+        }
+
+        private View bindView(int pos, View cv, ViewGroup parent, boolean bindFavicon) {
             final View v;
             final ViewHolder h;
             if (cv == null) {
@@ -325,8 +388,12 @@ public final class SuggestionsController {
                 h.icon.setTag(R.id.tag_favicon_key, null);
                 h.icon.setImageResource(R.drawable.ic_search);
                 h.icon.setVisibility(View.VISIBLE);
-            } else {
+            } else if (bindFavicon) {
                 FaviconStore.get(activity).bindInto(h.icon, item.targetUrl, R.drawable.ic_history, false);
+            } else {
+                h.icon.setTag(R.id.tag_favicon_key, null);
+                h.icon.setImageResource(R.drawable.ic_history);
+                h.icon.setVisibility(View.VISIBLE);
             }
             h.title.setText(item.title);
             h.sub.setText(item.subtitle);
