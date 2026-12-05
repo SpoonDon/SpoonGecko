@@ -27,6 +27,7 @@ public class SwipeableUrlContainer extends LinearLayout {
     }
 
     private final int touchSlop;
+    private final float density;
     private final float maxVisualShift;
     private final float switchThreshold;
     private final Rect exclusionRect = new Rect();
@@ -38,6 +39,7 @@ public class SwipeableUrlContainer extends LinearLayout {
     private float downY;
     private int activePointerId = MotionEvent.INVALID_POINTER_ID;
     private boolean dragging = false;
+    private boolean rejectedVertical = false;
 
     public SwipeableUrlContainer(Context context) {
         this(context, null);
@@ -49,7 +51,7 @@ public class SwipeableUrlContainer extends LinearLayout {
 
     public SwipeableUrlContainer(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
-        final float density = context.getResources().getDisplayMetrics().density;
+        this.density = context.getResources().getDisplayMetrics().density;
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         maxVisualShift = 44f * density;
         switchThreshold = 48f * density;
@@ -58,6 +60,15 @@ public class SwipeableUrlContainer extends LinearLayout {
     public void setSwipeDelegate(SwipeDelegate delegate, View visualTarget) {
         this.swipeDelegate = delegate;
         this.visualTarget = visualTarget;
+    }
+
+    @Override
+    public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {
+        if (disallowIntercept && canSwipe()) {
+            // Unfocused EditText horizontal scrolling must not block URL-bar tab swipes.
+            return;
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept);
     }
 
     @Override
@@ -83,8 +94,17 @@ public class SwipeableUrlContainer extends LinearLayout {
         return swipeDelegate != null && swipeDelegate.canSwipeTabs();
     }
 
+    private float effectiveSwitchThreshold() {
+        final int w = getWidth();
+        if (w <= 0) return switchThreshold;
+        return Math.min(switchThreshold, Math.max(24f * density, w * 0.24f));
+    }
+
     private View targetView() {
-        return visualTarget != null ? visualTarget : this;
+        if (visualTarget != null && visualTarget.getWidth() >= Math.round(36f * density)) {
+            return visualTarget;
+        }
+        return this;
     }
 
     private void resetVisual() {
@@ -97,6 +117,7 @@ public class SwipeableUrlContainer extends LinearLayout {
             resetVisual();
             dragging = false;
         }
+        rejectedVertical = false;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
     }
 
@@ -113,6 +134,7 @@ public class SwipeableUrlContainer extends LinearLayout {
                 downX = ev.getRawX();
                 downY = ev.getRawY();
                 dragging = false;
+                rejectedVertical = false;
                 return false;
 
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -125,9 +147,14 @@ public class SwipeableUrlContainer extends LinearLayout {
                     return false;
                 }
                 if (dragging) return true;
+                if (rejectedVertical) return false;
                 final float dx = ev.getRawX() - downX;
                 final float dy = ev.getRawY() - downY;
-                if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.05f) {
+                if (Math.abs(dy) > touchSlop * 1.5f && Math.abs(dy) > Math.abs(dx) * 1.35f) {
+                    rejectedVertical = true;
+                    return false;
+                }
+                if (Math.abs(dx) > touchSlop && Math.abs(dx) >= Math.abs(dy) * 0.9f) {
                     dragging = true;
                     final ViewParent parent = getParent();
                     if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
@@ -160,6 +187,7 @@ public class SwipeableUrlContainer extends LinearLayout {
                 downX = ev.getRawX();
                 downY = ev.getRawY();
                 dragging = false;
+                rejectedVertical = false;
                 return super.onTouchEvent(ev) || true;
 
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -173,8 +201,10 @@ public class SwipeableUrlContainer extends LinearLayout {
                 }
                 final float dx = ev.getRawX() - downX;
                 final float dy = ev.getRawY() - downY;
-                if (!dragging) {
-                    if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.05f) {
+                if (!dragging && !rejectedVertical) {
+                    if (Math.abs(dy) > touchSlop * 1.5f && Math.abs(dy) > Math.abs(dx) * 1.35f) {
+                        rejectedVertical = true;
+                    } else if (Math.abs(dx) > touchSlop && Math.abs(dx) >= Math.abs(dy) * 0.9f) {
                         dragging = true;
                         final ViewParent parent = getParent();
                         if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
@@ -196,15 +226,17 @@ public class SwipeableUrlContainer extends LinearLayout {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
                 if (!dragging) {
+                    rejectedVertical = false;
                     activePointerId = MotionEvent.INVALID_POINTER_ID;
                     return super.onTouchEvent(ev);
                 }
                 final float dx = ev.getRawX() - downX;
                 final boolean completed = action == MotionEvent.ACTION_UP;
                 dragging = false;
+                rejectedVertical = false;
                 activePointerId = MotionEvent.INVALID_POINTER_ID;
                 resetVisual();
-                if (completed && Math.abs(dx) >= switchThreshold && swipeDelegate != null) {
+                if (completed && Math.abs(dx) >= effectiveSwitchThreshold() && swipeDelegate != null) {
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     swipeDelegate.onSwipeSwitchTab(dx < 0 ? 1 : -1);
                 }

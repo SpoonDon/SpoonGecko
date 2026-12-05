@@ -783,7 +783,7 @@ public class ExtensionsActivity extends Activity {
         b.setClickable(true);
         b.setFocusable(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         lp.topMargin = dp(6);
         b.setLayoutParams(lp);
         return b;

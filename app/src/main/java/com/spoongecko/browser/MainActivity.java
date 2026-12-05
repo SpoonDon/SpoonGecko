@@ -234,6 +234,7 @@ public class MainActivity extends Activity
     private int lastToolbarPanelWidthPx = -1;
     private int lastUrlContainerWidthPx = -1;
     private boolean lastExtensionBarVisible = false;
+    private boolean skipNextUrlRevertOnBlur = false;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
     private String pendingLocalNetworkUrl;
@@ -484,6 +485,17 @@ public class MainActivity extends Activity
             });
         }
 
+        if (geckoView instanceof BrowserGeckoView) {
+            ((BrowserGeckoView) geckoView).setOnTouchStartListener(this::clearBarFocusIfFocused);
+        }
+        if (homePanelView != null) {
+            homePanelView.setOnTouchListener((v, ev) -> {
+                if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    clearBarFocusIfFocused();
+                }
+                return false;
+            });
+        }
         geckoView.setBackgroundColor(android.graphics.Color.BLACK);
         history = new HistoryStore(this);
         bookmarks = BookmarkRepository.get(this);
@@ -752,8 +764,12 @@ public class MainActivity extends Activity
                     || actionId == EditorInfo.IME_ACTION_DONE
                     || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
                 String input = urlBar.getText().toString().trim();
-                if (!TextUtils.isEmpty(input)) navigateFromInput(input);
+                if (!TextUtils.isEmpty(input)) {
+                    skipNextUrlRevertOnBlur = true;
+                    navigateFromInput(input);
+                }
                 urlBar.clearFocus();
+                skipNextUrlRevertOnBlur = false;
                 screen.hideKeyboard();
                 suggestions.hide();
                 return true;
@@ -761,6 +777,11 @@ public class MainActivity extends Activity
             return false;
         });
 
+        searchBar.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && suggestions != null && suggestions.isVisible()) {
+                suggestions.hide();
+            }
+        });
         searchBar.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH
                     || actionId == EditorInfo.IME_ACTION_GO
@@ -862,6 +883,10 @@ public class MainActivity extends Activity
         // dropdown, it must not survive the first back press.
         if (findInPage != null && findInPage.isVisible()) {
             findInPage.close();
+            return;
+        }
+        if ((urlBar != null && urlBar.hasFocus()) || (searchBar != null && searchBar.hasFocus())) {
+            clearBarFocusIfFocused();
             return;
         }
         Tab t = tabManager.getActiveTab();
@@ -1229,7 +1254,9 @@ public class MainActivity extends Activity
     /** The menu's "Home": a normal navigation to the blank home page (Back returns to the page). */
     private void goHome() {
         Tab t = tabManager.getActiveTab();
-        if (t == null) return;
+        if (t == null || isActiveTabPrivacyLocked()) return;
+        if (findInPage != null && findInPage.isVisible()) findInPage.close();
+        clearBarFocusIfFocused();
         t.url = "";
         t.favicon = null;
         t.faviconOrigin = null;
@@ -1253,6 +1280,8 @@ public class MainActivity extends Activity
     private void goHomeInPlace() {
         Tab t = tabManager.getActiveTab();
         if (t == null) return;
+        if (findInPage != null && findInPage.isVisible()) findInPage.close();
+        clearBarFocusIfFocused();
         t.url = "";
         t.favicon = null;
         t.faviconOrigin = null;
@@ -1261,6 +1290,22 @@ public class MainActivity extends Activity
         suggestions.setText("");
         screen.showHomePanel(true);
         updateUrlFavicon();
+    }
+
+    private void clearBarFocusIfFocused() {
+        boolean cleared = false;
+        if (urlBar != null && urlBar.hasFocus()) {
+            urlBar.clearFocus();
+            cleared = true;
+        }
+        if (searchBar != null && searchBar.hasFocus()) {
+            searchBar.clearFocus();
+            cleared = true;
+        }
+        if (cleared) {
+            if (suggestions != null && suggestions.isVisible()) suggestions.hide();
+            if (screen != null) screen.hideKeyboard();
+        }
     }
 
     /**
@@ -1734,13 +1779,33 @@ public class MainActivity extends Activity
         }
     }
     @Override public void onReload() {
-        Tab t = tabManager.getActiveTab();
-        if (t != null) t.session.reload();
+        if (isActiveTabPrivacyLocked() || screen == null || screen.isHomePanelVisible()) return;
+        Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        if (t != null && !t.awaitingOpen && t.session.isOpen() && !TextUtils.isEmpty(t.url)) {
+            t.session.reload();
+        }
     }
-    @Override public void onHome() { goHome(); }
+    @Override public boolean canGoHome() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return !isActiveTabPrivacyLocked()
+                && t != null
+                && ((screen != null && !screen.isHomePanelVisible()) || !TextUtils.isEmpty(t.url));
+    }
+    @Override public void onHome() {
+        if (canGoHome()) goHome();
+    }
+    @Override public boolean canShare() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return !isActiveTabPrivacyLocked()
+                && screen != null
+                && !screen.isHomePanelVisible()
+                && t != null
+                && !TextUtils.isEmpty(t.url);
+    }
     @Override public void onShare() {
+        if (!canShare()) return;
         Tab t = tabManager.getActiveTab();
-        if (t == null || t.url.isEmpty()) return;
+        if (t == null || TextUtils.isEmpty(t.url)) return;
         PopupsController.shareText(this, t.url);
     }
     @Override public void onShowHistory() {
@@ -1764,7 +1829,7 @@ public class MainActivity extends Activity
     }
     @Override public String bookmarkMenuLabel() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        if (t == null || screen.isHomePanelVisible()
+        if (isActiveTabPrivacyLocked() || t == null || screen.isHomePanelVisible()
                 || !BookmarkRepository.isBookmarkable(t.url, t.title)) {
             return null;
         }
@@ -1772,7 +1837,10 @@ public class MainActivity extends Activity
     }
     @Override public void onToggleBookmark() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        if (t == null || !BookmarkRepository.isBookmarkable(t.url, t.title)) return;
+        if (isActiveTabPrivacyLocked() || screen.isHomePanelVisible()
+                || t == null || !BookmarkRepository.isBookmarkable(t.url, t.title)) {
+            return;
+        }
         if (geckoView != null) geckoView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         bookmarks.toggleBookmark(t.url, t.title, state -> {
             if (destroying || isFinishing() || state == null) return;
@@ -1784,7 +1852,8 @@ public class MainActivity extends Activity
     }
     @Override public void onShowBookmarks() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        final String currentUrl = (t != null && !screen.isHomePanelVisible()) ? t.url : null;
+        final String currentUrl = (!isActiveTabPrivacyLocked() && t != null && !screen.isHomePanelVisible())
+                ? t.url : null;
         final String currentTitle = t != null ? t.title : null;
         bookmarksDialog.show(currentUrl, currentTitle, this::navigateToUrl);
     }
@@ -1797,8 +1866,17 @@ public class MainActivity extends Activity
     }
     @Override public void onShowExit() { showExitConfirmation(); }
     // [FIND] PopupsController.Host + FindInPageController.Host
+    @Override public boolean canFindInPage() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return !isActiveTabPrivacyLocked()
+                && screen != null
+                && !screen.isHomePanelVisible()
+                && t != null
+                && !TextUtils.isEmpty(t.url)
+                && t.session.isOpen();
+    }
     @Override public void onFindInPage() {
-        if (findInPage != null) findInPage.show();
+        if (canFindInPage() && findInPage != null) findInPage.show();
     }
     @Override public Tab activeSearchTab() {
         return tabManager == null ? null : tabManager.getActiveTab();
@@ -1899,6 +1977,7 @@ public class MainActivity extends Activity
     }
 
     @Override public void onToggleDesktopMode() {
+        if (isActiveTabPrivacyLocked()) return;
         final Tab t = tabManager.getActiveTab();
         if (t == null) return;
         final boolean on = !t.desktopMode;
@@ -1963,14 +2042,28 @@ public class MainActivity extends Activity
     // ------------------------------------------------------------------
     @Override
     public void onSuggestionPicked(String url) {
+        skipNextUrlRevertOnBlur = true;
         navigateToUrl(url);
         urlBar.clearFocus();
+        skipNextUrlRevertOnBlur = false;
         screen.hideKeyboard();
         suggestions.hide();
     }
 
     @Override
     public void onUrlFocusChanged(boolean hasFocus) {
+        if (!hasFocus) {
+            if (skipNextUrlRevertOnBlur) {
+                skipNextUrlRevertOnBlur = false;
+            } else if (tabManager != null && urlBar != null && suggestions != null) {
+                final Tab t = tabManager.getActiveTab();
+                final String restore = (isActiveTabPrivacyLocked() || t == null || t.url == null)
+                        ? "" : t.url;
+                if (!TextUtils.equals(urlBar.getText(), restore)) {
+                    suggestions.setText(restore);
+                }
+            }
+        }
         updateUrlFavicon();
     }
 
@@ -2448,7 +2541,9 @@ public class MainActivity extends Activity
     /** The menu entry for the page on screen, or null when there is nothing to offer. */
     @Override public String pdfMenuLabel() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        if (t == null || t.url == null || screen.isHomePanelVisible()) return null;
+        if (isActiveTabPrivacyLocked() || t == null || t.url == null || screen.isHomePanelVisible()) {
+            return null;
+        }
         final String lower = t.url.toLowerCase(java.util.Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null;
         if (ErrorPages.isErrorTitle(t.title)) return null;
@@ -2456,6 +2551,7 @@ public class MainActivity extends Activity
     }
 
     @Override public void onPdfMenuAction() {
+        if (isActiveTabPrivacyLocked() || screen.isHomePanelVisible()) return;
         final Tab t = tabManager.getActiveTab();
         if (t == null || t.url == null || t.url.isEmpty()) return;
         if (PdfSupport.looksLikePdfUrl(t.url)) {
@@ -2466,8 +2562,12 @@ public class MainActivity extends Activity
     }
 
     // [TRANSLATE] "Translate..." in the menu
-    @Override public String translateMenuLabel() { return PageTranslator.get().menuLabel(); }
+    @Override public String translateMenuLabel() {
+        if (isActiveTabPrivacyLocked() || screen.isHomePanelVisible()) return null;
+        return PageTranslator.get().menuLabel();
+    }
     @Override public void onTranslateMenuAction() {
+        if (isActiveTabPrivacyLocked() || screen.isHomePanelVisible()) return;
         ensureActiveForPopup();
         PageTranslator.get().onMenuAction();
     }
@@ -2648,7 +2748,6 @@ public class MainActivity extends Activity
         final float density = getResources().getDisplayMetrics().density;
         final float urlWidthDp = estimatedUrlContainerWidthDp();
         final boolean crampedUrlBar = urlWidthDp > 0f && urlWidthDp < 220f;
-        final boolean ultraCrampedUrlBar = urlWidthDp > 0f && urlWidthDp < 145f;
         boolean touchDelegateDirty = false;
 
         if (lastCrampedUrlBar == null || lastCrampedUrlBar != crampedUrlBar) {
@@ -2744,7 +2843,7 @@ public class MainActivity extends Activity
                 } else if (urlActionButton.getVisibility() != View.GONE) {
                     urlActionButton.setVisibility(View.GONE);
                 }
-            } else if (!onHome && hasUrl && !ultraCrampedUrlBar) {
+            } else if (!onHome && hasUrl) {
                 urlActionButton.setImageResource(R.drawable.ic_retry);
                 urlActionButton.setContentDescription(getString(R.string.cd_reload_page));
                 if (urlActionButton.getVisibility() != View.VISIBLE) {
@@ -2862,6 +2961,7 @@ public class MainActivity extends Activity
 
             tile.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                clearBarFocusIfFocused();
                 navigateToUrl(item.url);
             });
 
@@ -3278,14 +3378,6 @@ public class MainActivity extends Activity
     @Override protected void onStop() {
         started = false;
         resumed = false;
-        boolean anyForegroundWindow = false;
-        for (MainActivity w : WINDOWS) {
-            if (w != null && w.started && !w.destroying && !w.isFinishing()) {
-                anyForegroundWindow = true;
-                break;
-            }
-        }
-        IncognitoLockController.lockIfBackgrounded(this, anyForegroundWindow);
         if (IncognitoLockController.isLocked(this)) {
             autoPromptedForCurrentLock = false;
         }
@@ -4009,8 +4101,11 @@ public class MainActivity extends Activity
             if (geckoView.getVisibility() != View.INVISIBLE) {
                 geckoView.setVisibility(View.INVISIBLE);
             }
+            if (findInPage != null && findInPage.isVisible()) findInPage.close();
+            if (popups != null) popups.dismissAll();
             if (suggestions != null && suggestions.isVisible()) suggestions.hide();
             if (urlBar != null && urlBar.hasFocus()) urlBar.clearFocus();
+            if (searchBar != null && searchBar.hasFocus()) searchBar.clearFocus();
             if (screen != null) screen.hideKeyboard();
             if (active != null && active.session.isOpen()) {
                 active.session.setActive(false);
@@ -4341,6 +4436,39 @@ public class MainActivity extends Activity
         pendingMainGroupUndo = undo;
         final String label = undo.group.displayTitle(getString(R.string.tab_group_default_name));
         tabGroupUndoText.setText(getString(R.string.tab_group_closed_undo, label, undo.tabs.size()));
+        final View tbBanner = findViewById(R.id.tb_root);
+        if (tabGroupUndoBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            final FrameLayout.LayoutParams ulp =
+                    (FrameLayout.LayoutParams) tabGroupUndoBar.getLayoutParams();
+            final float density = getResources().getDisplayMetrics().density;
+            final int baseBottom = Math.round(16f * density);
+            if (tbBanner != null && tbBanner.getVisibility() == View.VISIBLE) {
+                final Runnable applyOffset = () -> {
+                    if (destroying || tabGroupUndoBar == null
+                            || !(tabGroupUndoBar.getLayoutParams() instanceof FrameLayout.LayoutParams)) {
+                        return;
+                    }
+                    final FrameLayout.LayoutParams lp =
+                            (FrameLayout.LayoutParams) tabGroupUndoBar.getLayoutParams();
+                    final int h = tbBanner.getVisibility() == View.VISIBLE ? tbBanner.getHeight() : 0;
+                    final int wantedBottom = h > 0 ? h + Math.round(20f * density) : baseBottom;
+                    if (lp.bottomMargin != wantedBottom) {
+                        lp.bottomMargin = wantedBottom;
+                        tabGroupUndoBar.setLayoutParams(lp);
+                    }
+                };
+                if (tbBanner.getHeight() > 0) {
+                    applyOffset.run();
+                } else {
+                    ulp.bottomMargin = baseBottom;
+                    tabGroupUndoBar.setLayoutParams(ulp);
+                    tbBanner.post(applyOffset);
+                }
+            } else if (ulp.bottomMargin != baseBottom) {
+                ulp.bottomMargin = baseBottom;
+                tabGroupUndoBar.setLayoutParams(ulp);
+            }
+        }
         tabGroupUndoBar.setVisibility(View.VISIBLE);
         uiHandler.postDelayed(mainGroupUndoTimeout, 5500L);
     }

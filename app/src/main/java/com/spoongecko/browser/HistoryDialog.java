@@ -58,7 +58,7 @@ final class HistoryDialog {
      * with some room for a larger font. Subtracted from the window height to find how tall the
      * list may be.
      */
-    private static final int CHROME_DP = 180;
+    private static final int CHROME_DP = 204;
     /** The dialog is this fraction of the app window's width, and of its height at most. */
     private static final float WIDTH_FRACTION = 0.9f;
     private static final float HEIGHT_FRACTION = 0.92f;

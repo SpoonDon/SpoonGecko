@@ -2,11 +2,14 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Rect;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -16,6 +19,9 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoSession;
@@ -131,8 +137,14 @@ public final class FindInPageController {
                 v -> find(GeckoSession.FINDER_FIND_BACKWARDS));
         downButton = iconButton(R.drawable.ic_arrow_down, "Find next match",
                 v -> find(GeckoSession.FINDER_FIND_FORWARD));
-        iconButton(R.drawable.ic_close, "Close find in page", v -> close());
+        final ImageButton closeButton = iconButton(R.drawable.ic_close, "Close find in page", v -> close());
         setNavEnabled(false);
+
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                installButtonTouchDelegates(upButton, downButton, closeButton);
+            }
+        });
 
         // [FIT] Inserted directly adjacent to the content container.
         ViewGroup root = activity.findViewById(R.id.root);
@@ -156,6 +168,10 @@ public final class FindInPageController {
     public void show() {
         final Tab t = host.activeSearchTab();
         if (t == null || !t.session.isOpen()) return;
+        final int baseIme = EditorInfo.IME_ACTION_SEARCH;
+        input.setImeOptions(t.isPrivate
+                ? (baseIme | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
+                : baseIme);
         try {
             // Highlight every match, not just the selected one.
             t.session.getFinder().setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL);
@@ -200,13 +216,20 @@ public final class FindInPageController {
         }
         final Tab t = host.activeSearchTab();
         if (t == null || !t.session.isOpen()) return;
-        searchedSession = t.session;
+        final GeckoSession targetSession = t.session;
+        searchedSession = targetSession;
         try {
             GeckoResult<GeckoSession.FinderResult> result =
-                    t.session.getFinder().find(query, flags);
+                    targetSession.getFinder().find(query, flags);
             if (result == null) return;
             result.accept(r -> {
-                if (r != null) updateCounter(r);
+                final Tab active = host.activeSearchTab();
+                if (r == null || !isVisible() || searchedSession != targetSession
+                        || active == null || active.session != targetSession
+                        || input.getText().length() == 0) {
+                    return;
+                }
+                updateCounter(r);
             });
         } catch (RuntimeException e) {
             // The session closed between the check and the call: nothing to search.
@@ -255,14 +278,69 @@ public final class FindInPageController {
         ImageButton b = new ImageButton(activity);
         b.setImageResource(iconRes);
         b.setBackgroundResource(R.drawable.bg_glass_button);
-        b.setPadding(dp(9), dp(10), dp(9), dp(10));
+        b.setPadding(dp(9), dp(12), dp(9), dp(12));
         b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         b.setContentDescription(description);
         b.setOnClickListener(onClick);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(44));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(48));
         lp.setMarginStart(dp(4));
         bar.addView(b, lp);
         return b;
+    }
+
+    private void installButtonTouchDelegates(View... buttons) {
+        bar.post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed() || bar.getWidth() <= 0) return;
+            final int minSize = dp(48);
+            final List<TouchDelegate> delegates = new ArrayList<>();
+            for (View btn : buttons) {
+                if (btn == null || btn.getVisibility() != View.VISIBLE) continue;
+                final Rect hit = new Rect();
+                btn.getHitRect(hit);
+                if (hit.isEmpty()) continue;
+                final int padW = Math.max(0, (minSize - hit.width() + 1) / 2);
+                final int padH = Math.max(0, (minSize - hit.height() + 1) / 2);
+                hit.left = Math.max(0, hit.left - padW);
+                hit.top = Math.max(0, hit.top - padH);
+                hit.right = Math.min(bar.getWidth(), hit.right + padW);
+                hit.bottom = Math.min(bar.getHeight(), hit.bottom + padH);
+                delegates.add(new TouchDelegate(hit, btn));
+            }
+            if (delegates.isEmpty()) {
+                bar.setTouchDelegate(null);
+            } else {
+                bar.setTouchDelegate(new TouchDelegate(new Rect(), bar) {
+                    private TouchDelegate active;
+                    @Override
+                    public boolean onTouchEvent(MotionEvent event) {
+                        final int action = event.getActionMasked();
+                        if (action == MotionEvent.ACTION_DOWN) {
+                            active = null;
+                            for (TouchDelegate d : delegates) {
+                                final MotionEvent copy = MotionEvent.obtain(event);
+                                final boolean handled = d.onTouchEvent(copy);
+                                copy.recycle();
+                                if (handled) {
+                                    active = d;
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }
+                        if (active != null) {
+                            final MotionEvent copy = MotionEvent.obtain(event);
+                            final boolean handled = active.onTouchEvent(copy);
+                            copy.recycle();
+                            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                                active = null;
+                            }
+                            return handled;
+                        }
+                        return false;
+                    }
+                });
+            }
+        });
     }
 
     private void showKeyboard() {

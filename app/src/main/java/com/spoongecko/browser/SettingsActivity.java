@@ -921,19 +921,19 @@ public class SettingsActivity extends Activity {
         blp.topMargin = dp(12);
 
         final TextView resetBtn = button("Reset", false);
-        final LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        final LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         rblp.setMarginEnd(dp(4));
         bottomRow.addView(resetBtn, rblp);
 
         final TextView cancelBtn = button("Cancel", false);
-        final LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        final LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         cblp.setMarginStart(dp(4));
         cblp.setMarginEnd(dp(4));
         bottomRow.addView(cancelBtn, cblp);
 
         final TextView saveBtn = button("Save", false);
         saveBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        final LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        final LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         sblp.setMarginStart(dp(4));
         bottomRow.addView(saveBtn, sblp);
 
@@ -1308,7 +1308,7 @@ public class SettingsActivity extends Activity {
             if (onPick != null) onPick.run();
         });
         final LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         btnLp.setMarginStart(dp(8));
         row.addView(chooseBtn, btnLp);
         if (onButtonReady != null) onButtonReady.accept(chooseBtn);
@@ -1378,7 +1378,7 @@ public class SettingsActivity extends Activity {
         allBtn.setBackgroundResource(R.drawable.bg_chip);
         allBtn.setClickable(true);
         allBtn.setFocusable(true);
-        final LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        final LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         abLp.setMarginEnd(dp(4));
         quickBar.addView(allBtn, abLp);
 
@@ -1388,7 +1388,7 @@ public class SettingsActivity extends Activity {
         noneBtn.setBackgroundResource(R.drawable.bg_chip);
         noneBtn.setClickable(true);
         noneBtn.setFocusable(true);
-        final LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        final LinearLayout.LayoutParams nbLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         nbLp.setMarginStart(dp(4));
         quickBar.addView(noneBtn, nbLp);
         content.addView(quickBar, qbLp);
@@ -1542,11 +1542,11 @@ public class SettingsActivity extends Activity {
         resetRangeBtn.setBackgroundResource(R.drawable.bg_glass_button);
         resetRangeBtn.setClickable(true);
         resetRangeBtn.setFocusable(true);
-        final LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        final LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         rbLp.setMarginEnd(dp(4));
         bottomRow.addView(resetRangeBtn, rbLp);
 
-        final LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        final LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         apLp.setMarginStart(dp(4));
         bottomRow.addView(applyBtn, apLp);
         content.addView(bottomRow, brLp);
@@ -1681,7 +1681,7 @@ public class SettingsActivity extends Activity {
         b.setClickable(true);
         b.setFocusable(true);
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         lp.topMargin = dp(6);
         b.setLayoutParams(lp);
         return b;

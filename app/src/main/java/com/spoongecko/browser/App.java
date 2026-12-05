@@ -46,6 +46,7 @@ public class App extends Application {
                 system.uncaughtException(thread, throwable);
             }
         });
+        IncognitoLockController.register(this);
         AppUpdateManager.ensureScheduled(this);
     }
 

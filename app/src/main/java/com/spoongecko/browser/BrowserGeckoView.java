@@ -23,7 +23,12 @@ public class BrowserGeckoView extends GeckoView {
         void onInputResultUnavailable(long downTime, int actionMasked, long eventTime);
     }
 
+    public interface OnTouchStartListener {
+        void onTouchStart();
+    }
+
     private InputResultListener inputResultListener;
+    private OnTouchStartListener touchStartListener;
 
     public BrowserGeckoView(Context context) {
         super(context);
@@ -37,9 +42,16 @@ public class BrowserGeckoView extends GeckoView {
         this.inputResultListener = listener;
     }
 
+    public void setOnTouchStartListener(OnTouchStartListener listener) {
+        this.touchStartListener = listener;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         final int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && touchStartListener != null) {
+            touchStartListener.onTouchStart();
+        }
         final long downTime = event.getDownTime();
         final long eventTime = event.getEventTime();
         final InputResultListener listener = inputResultListener;

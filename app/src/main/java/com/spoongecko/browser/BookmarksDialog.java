@@ -36,7 +36,7 @@ final class BookmarksDialog {
 
     private static final int LIST_MAX_DP = 360;
     private static final int LIST_MIN_DP = 96;
-    private static final int CHROME_DP = 270;
+    private static final int CHROME_DP = 288;
     private static final float WIDTH_FRACTION = 0.9f;
     private static final float HEIGHT_FRACTION = 0.92f;
 

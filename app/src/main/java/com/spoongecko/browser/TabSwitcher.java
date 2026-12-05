@@ -649,6 +649,7 @@ public final class TabSwitcher {
 
     private void enterSelectionMode(Tab initialSelection) {
         if (!isGroupsEnabled()) return;
+        hideUndoBanner();
         selectionMode = true;
         selectedTabs.clear();
         if (initialSelection != null) selectedTabs.add(initialSelection);
@@ -1059,7 +1060,7 @@ public final class TabSwitcher {
             final LinearLayout chip = new LinearLayout(activity);
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
-            chip.setMinimumHeight(dp(40));
+            chip.setMinimumHeight(dp(48));
             chip.setBackgroundResource(R.drawable.bg_chip);
             chip.setPadding(dp(10), dp(6), dp(10), dp(6));
             chip.setClickable(true);
@@ -1096,7 +1097,7 @@ public final class TabSwitcher {
             more.setTextColor(0xB3FFFFFF);
             more.setTextSize(11.5f);
             more.setTypeface(null, Typeface.BOLD);
-            more.setMinHeight(dp(40));
+            more.setMinHeight(dp(48));
             more.setGravity(Gravity.CENTER);
             more.setPadding(dp(10), dp(6), dp(10), dp(6));
             more.setBackgroundResource(R.drawable.bg_chip);
@@ -1747,6 +1748,7 @@ public final class TabSwitcher {
     }
 
     private void beginDragUi(View cardView, Tab tab) {
+        hideUndoBanner();
         draggingTab = tab;
         dragMovedOutsideOrigin = false;
         pendingDragRefresh = false;

@@ -1,12 +1,14 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,8 +23,37 @@ final class IncognitoLockController {
 
     private static boolean unlockedThisSession = false;
     private static boolean authInProgress = false;
+    private static boolean callbacksRegistered = false;
+    private static int startedActivities = 0;
 
     private IncognitoLockController() {}
+
+    static void register(Application app) {
+        if (app == null || callbacksRegistered) return;
+        callbacksRegistered = true;
+        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {}
+
+            @Override
+            public void onActivityStarted(Activity activity) {
+                startedActivities++;
+            }
+
+            @Override public void onActivityResumed(Activity activity) {}
+            @Override public void onActivityPaused(Activity activity) {}
+
+            @Override
+            public void onActivityStopped(Activity activity) {
+                startedActivities = Math.max(0, startedActivities - 1);
+                if (startedActivities == 0 && !activity.isChangingConfigurations()) {
+                    lockIfBackgrounded(activity.getApplicationContext(), false);
+                }
+            }
+
+            @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+            @Override public void onActivityDestroyed(Activity activity) {}
+        });
+    }
 
     static boolean isDeviceSecure(Context ctx) {
         final KeyguardManager km = ctx.getSystemService(KeyguardManager.class);
@@ -50,7 +81,7 @@ final class IncognitoLockController {
     }
 
     static void lockIfBackgrounded(Context ctx, boolean anyForegroundWindow) {
-        if (authInProgress || anyForegroundWindow) return;
+        if (authInProgress || anyForegroundWindow || startedActivities > 0) return;
         if (BrowserSettings.isLockIncognitoEnabled(ctx)) {
             unlockedThisSession = false;
         }

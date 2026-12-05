@@ -5,6 +5,8 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@color/glass_bg_void"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
     android:fitsSystemWindows="false">
 
     <LinearLayout
@@ -493,7 +495,9 @@
                 android:id="@+id/tab_group_undo_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:maxWidth="210dp"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:maxWidth="200dp"
                 android:singleLine="true"
                 android:ellipsize="end"
                 android:textColor="@color/glass_text_primary"

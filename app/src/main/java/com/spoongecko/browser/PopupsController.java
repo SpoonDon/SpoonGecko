@@ -46,13 +46,16 @@ public final class PopupsController {
         boolean canGoForward();
         void onForward();
         void onReload();
+        default boolean canGoHome() { return true; }
         void onHome();
+        default boolean canShare() { return true; }
         void onShare();
         void onShowHistory();
         void onShowSettings();
         int activeDownloadCount();
         void onShowExit();
         /** [FIND] Open the find-in-page bar for the current page. */
+        default boolean canFindInPage() { return true; }
         void onFindInPage();
         void onOpenInNewTab(String url);
         boolean isTabGroupsEnabled();
@@ -127,11 +130,6 @@ public final class PopupsController {
         addQuickActionBar(container);
         addDivider(container);
 
-        if (host.canGoForward()) {
-            addMenuItem(container, R.drawable.ic_forward, activity.getString(R.string.cd_forward),
-                    null, false, false, host::onForward);
-        }
-
         // Tabs & Windows
         addMenuItem(container, R.drawable.ic_new_tab, "New tab", null, false, false, host::onNewTab);
         addMenuItem(container, R.drawable.ic_incognito, "New incognito tab", null, false, false, host::onNewIncognitoTab);
@@ -175,7 +173,7 @@ public final class PopupsController {
         // [FIT] Measure items against the padded inner width and track visible window bounds
         // (excluding IME + system bars) so bottom-toolbar / keyboard transitions keep the menu
         // strictly framed inside bg_glass_dialog without items bleeding past the border.
-        final int baseMenuWidth = dp(242);
+        final int baseMenuWidth = dp(272);
         final int[] lastContentW = {-1};
         final int[] wanted = {0};
         final int[] lastPlacement = {-1, -1, -1, -1}; // x, y, w, h
@@ -276,14 +274,23 @@ public final class PopupsController {
         final boolean canBookmark = bookmarkLabel != null;
         final boolean isBookmarked = "Remove bookmark".equals(bookmarkLabel);
 
-        strip.addView(quickIconButton(R.drawable.ic_retry, "Reload", true, false, host::onReload));
+        final boolean canForward = host.canGoForward();
+        strip.addView(quickIconButton(
+                R.drawable.ic_forward,
+                activity.getString(R.string.cd_forward),
+                canForward,
+                false,
+                host::onForward));
         strip.addView(quickIconButton(
                 isBookmarked ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark,
                 canBookmark ? bookmarkLabel : "Bookmark page",
                 canBookmark, isBookmarked, host::onToggleBookmark));
-        strip.addView(quickIconButton(R.drawable.ic_share, "Share", true, false, host::onShare));
-        strip.addView(quickIconButton(R.drawable.ic_search, "Find in page", true, false, host::onFindInPage));
-        strip.addView(quickIconButton(R.drawable.ic_home, "Home", true, false, host::onHome));
+        final boolean canShare = host.canShare();
+        final boolean canFind = host.canFindInPage();
+        final boolean canHome = host.canGoHome();
+        strip.addView(quickIconButton(R.drawable.ic_share, "Share", canShare, false, host::onShare));
+        strip.addView(quickIconButton(R.drawable.ic_search, "Find in page", canFind, false, host::onFindInPage));
+        strip.addView(quickIconButton(R.drawable.ic_home, "Home", canHome, false, host::onHome));
 
         parent.addView(strip, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -294,7 +301,7 @@ public final class PopupsController {
         final ImageButton btn = new ImageButton(activity);
         btn.setImageResource(iconRes);
         btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        btn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        btn.setPadding(dp(12), dp(12), dp(12), dp(12));
         btn.setBackgroundResource(R.drawable.bg_glass_button);
         btn.setContentDescription(description);
         btn.setEnabled(enabled);
@@ -306,7 +313,7 @@ public final class PopupsController {
             dismissAll();
             action.run();
         });
-        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         lp.leftMargin = dp(2);
         lp.rightMargin = dp(2);
         btn.setLayoutParams(lp);
