@@ -1,24 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Subtle frosted bottom rim facing web content -->
-    <item>
-        <shape android:shape="rectangle">
-            <corners
-                android:bottomLeftRadius="18dp"
-                android:bottomRightRadius="18dp" />
-            <solid android:color="@color/glass_border_subtle" />
-        </shape>
-    </item>
-    <!-- Translucent obsidian glass body -->
-    <item android:bottom="1dp">
-        <shape android:shape="rectangle">
-            <corners
-                android:bottomLeftRadius="18dp"
-                android:bottomRightRadius="18dp" />
-            <gradient
-                android:angle="270"
-                android:startColor="@color/glass_bg_surface_solid"
-                android:endColor="@color/glass_bg_surface" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners
+        android:bottomLeftRadius="18dp"
+        android:bottomRightRadius="18dp" />
+    <gradient
+        android:angle="270"
+        android:startColor="@color/glass_bg_surface_solid"
+        android:endColor="@color/glass_bg_surface" />
+</shape>
