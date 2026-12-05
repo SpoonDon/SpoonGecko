@@ -461,6 +461,52 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Floating Undo Banner for Closing Tab Groups -->
+        <LinearLayout
+            android:id="@+id/tab_group_undo_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="16dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="14dp"
+            android:paddingEnd="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:elevation="11dp"
+            android:background="@drawable/bg_glass_dialog"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tab_group_undo_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxWidth="210dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textColor="@color/glass_text_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tab_group_undo_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="10dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:gravity="center"
+                android:text="@string/action_undo"
+                android:textColor="@color/glass_accent_blue_text"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_chip_selected"
+                android:clickable="true"
+                android:focusable="true" />
+        </LinearLayout>
+
         <!-- Frosted Glass Suggestions Overlay -->
         <ListView
             android:id="@+id/suggestions_list"

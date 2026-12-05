@@ -63,11 +63,29 @@
     <string name="tab_group_remove_tab">Remove from group</string>
     <string name="tab_group_move_new">Move to new group</string>
     <string name="tab_group_open_switcher">Manage in tab switcher</string>
+    <string name="tab_group_bookmark_all">Bookmark group</string>
+    <string name="tab_group_bookmarked_toast">Bookmarked %1$d tabs from %2$s</string>
+    <string name="tab_group_nothing_to_bookmark">No bookmarkable web pages in this group</string>
     <string name="tab_group_mix_blocked">Incognito and normal tabs can\'t be in the same group</string>
+    <string name="tab_group_closed_undo">Closed %1$s (%2$d tabs)</string>
+    <string name="tab_group_close_exit_title">Close group &amp; exit?</string>
+    <string name="tab_group_close_exit_message">Every open tab belongs to %1$s. Closing this group will close the browser.</string>
+    <string name="action_undo">Undo</string>
     <string name="cd_tab_group_toggle_collapse">Expand or collapse tab group</string>
     <string name="cd_tab_group_add_tab">Open new tab in group</string>
     <string name="cd_tab_group_options">Tab group options</string>
+    <string name="cd_tab_switcher_more">More tab group options</string>
     <string name="context_open_in_new_tab_group">Open in new tab in group</string>
+    <string name="tab_switcher_filter_all">All</string>
+    <string name="tab_switcher_filter_normal">Tabs (%1$d)</string>
+    <string name="tab_switcher_filter_incognito">Incognito (%1$d)</string>
+    <string name="tab_switcher_group_by_site">Group tabs by site</string>
+    <string name="tab_switcher_grouped_by_site_toast">Created %1$d site groups</string>
+    <string name="tab_switcher_grouped_by_site_none">No ungrouped tabs share a site</string>
+    <string name="tab_switcher_collapse_all">Collapse all groups</string>
+    <string name="tab_switcher_expand_all">Expand all groups</string>
+    <string name="tab_switcher_drag_hint_group">Drop on a tab or group to organize</string>
+    <string name="tab_switcher_drag_hint_ungroup">Drop here to remove from group</string>
 
     <!-- Crash dialog -->
     <string name="crash_dialog_title">SpoonGecko crashed last time</string>
@@ -164,6 +182,8 @@
     <string name="settings_lock_incognito_no_credential">Set up a device PIN, pattern, or biometric lock in Android Settings first</string>
     <string name="settings_tab_groups_title">Tab groups</string>
     <string name="settings_tab_groups_summary">Organize tabs into collapsible color-coded groups and show the active group bar</string>
+    <string name="settings_auto_group_links_title">Auto-group opened links</string>
+    <string name="settings_auto_group_links_summary">Keep new tabs opened from a grouped page inside the same group</string>
 
     <!-- Incognito notification & lock -->
     <string name="incognito_notif_channel_name">Private browsing</string>

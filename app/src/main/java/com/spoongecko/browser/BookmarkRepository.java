@@ -137,6 +137,55 @@ public final class BookmarkRepository {
         });
     }
 
+    public static final class BookmarkCandidate {
+        public final String url;
+        public final String title;
+
+        public BookmarkCandidate(String url, String title) {
+            this.url = url;
+            this.title = title;
+        }
+    }
+
+    public void saveBookmarks(final List<BookmarkCandidate> candidates,
+                              final Consumer<Integer> callback) {
+        if (candidates == null || candidates.isEmpty()) {
+            if (callback != null) mainHandler.post(() -> callback.accept(0));
+            return;
+        }
+        final List<BookmarkCandidate> snapshot = new ArrayList<>(candidates);
+        io.execute(() -> {
+            int savedCount = 0;
+            try {
+                final long baseNow = System.currentTimeMillis();
+                final List<BookmarkEntity> valid = new ArrayList<>();
+                final Set<String> seen = new HashSet<>();
+                for (BookmarkCandidate c : snapshot) {
+                    if (c == null || !isBookmarkable(c.url, c.title)) continue;
+                    final String url = c.url.trim();
+                    if (!seen.add(url)) continue;
+                    final String title = normalizeTitle(c.title, url);
+                    valid.add(new BookmarkEntity(url, title, baseNow));
+                }
+                if (!valid.isEmpty()) {
+                    database.runInTransaction(() -> {
+                        for (BookmarkEntity entity : valid) {
+                            dao.insertOrReplace(entity);
+                            cachedUrls.add(entity.url);
+                        }
+                    });
+                    savedCount = valid.size();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "saveBookmarks batch failed", e);
+            }
+            final int totalSaved = savedCount;
+            if (callback != null) {
+                mainHandler.post(() -> callback.accept(totalSaved));
+            }
+        });
+    }
+
     /**
      * Toggles the bookmark state for {@code rawUrl}. Delivers {@code true} if saved,
      * {@code false} if removed, or {@code null} if the URL cannot be bookmarked or failed.

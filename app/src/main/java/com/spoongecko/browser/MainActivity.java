@@ -191,7 +191,15 @@ public class MainActivity extends Activity
     private android.widget.HorizontalScrollView tabGroupBarScroll;
     private LinearLayout tabGroupBarTabs;
     private ImageButton tabGroupBarAdd;
+    private View tabGroupUndoBar;
+    private TextView tabGroupUndoText;
+    private TextView tabGroupUndoBtn;
     private Dialog activeGroupDialog;
+    private TabManager.ClosedGroupUndo pendingMainGroupUndo;
+    private final Runnable mainGroupUndoTimeout = this::hideMainGroupUndoBanner;
+    private boolean lastTabButtonGroupApplied = false;
+    private int lastTabButtonGroupColor = 0;
+    private boolean lastTabButtonPrivate = false;
 
     private ScreenController screen;
     private SuggestionsController suggestions;
@@ -392,6 +400,9 @@ public class MainActivity extends Activity
         tabGroupBarScroll = findViewById(R.id.tab_group_bar_scroll);
         tabGroupBarTabs = findViewById(R.id.tab_group_bar_tabs);
         tabGroupBarAdd = findViewById(R.id.tab_group_bar_add);
+        tabGroupUndoBar = findViewById(R.id.tab_group_undo_bar);
+        tabGroupUndoText = findViewById(R.id.tab_group_undo_text);
+        tabGroupUndoBtn = findViewById(R.id.tab_group_undo_btn);
         setupTabGroupBarControls();
 
         DialogFit.capContentWidth(findViewById(R.id.home_content_column), 560, 24);
@@ -475,10 +486,13 @@ public class MainActivity extends Activity
         // [TABS] Chrome-style tab switcher, opened by the tab button.
         tabSwitcher = new TabSwitcher(this, tabManager, geckoView, new TabSwitcher.Host() {
             @Override public void openNewTab() { newTab(); }
+            @Override public void openNewIncognitoTab() { newIncognitoTab(); }
             @Override public void openNewTabInGroup(String groupId) { openNewTabInGroupInternal(groupId); }
             @Override public void tabsEdited() { persistAllTabs(); }
             @Override public boolean isHomePanelShown() { return screen.isHomePanelVisible(); }
             @Override public void closeAllTabsAndExit() { leaveWithNoTabs(); }
+            @Override public void bookmarkTabGroup(TabGroup group) { bookmarkTabGroupInternal(group); }
+            @Override public void restoreClosedGroup(TabManager.ClosedGroupUndo undo) { restoreClosedGroupInternal(undo); }
         });
 
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
@@ -743,6 +757,22 @@ public class MainActivity extends Activity
             }
             tabSwitcher.open();
         });   // [TABS]
+        tabButton.setOnLongClickListener(v -> {
+            if (!BrowserSettings.isTabGroupsEnabled(this)
+                    || tabManager == null || isActiveTabPrivacyLocked()) {
+                return false;
+            }
+            final Tab active = tabManager.getActiveTab();
+            if (active == null) return false;
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            final TabGroup group = tabManager.getGroupForTab(active);
+            if (group != null) {
+                showTabGroupBarMenu(group);
+            } else {
+                showGroupTabQuickActions(active);
+            }
+            return true;
+        });
         forwardButton.setOnClickListener(v -> {
             Tab t = tabManager.getActiveTab();
             if (t != null && t.canGoForward) stepHistory(t, true);   // [BACK]
@@ -1316,6 +1346,7 @@ public class MainActivity extends Activity
         updateTabCount();
         if (tabSwitcher != null) tabSwitcher.refresh();   // [TABS]
         updateTabGroupBar();
+        updateTabButtonAppearance();
         boolean hasPrivateTab = false;
         for (Tab candidate : tabManager.getTabs()) {
             if (candidate.isPrivate) {
@@ -1379,6 +1410,7 @@ public class MainActivity extends Activity
         applyPrivacyUi(tab);   // [INCOGNITO]
         updateIncognitoLockUi();
         updateTabGroupBar();
+        updateTabButtonAppearance();
         ExtensionManager.get().setActiveSession(tab.session);   // tabs.onActivated
         updatePriority(tab);
     }
@@ -1426,6 +1458,7 @@ public class MainActivity extends Activity
     private void applyPrivacyUi(Tab tab) {
         final boolean priv = tab != null && tab.isPrivate;
         if (priv == privateUiShown) {
+            updateTabButtonAppearance();
             renderHomeBookmarks();
             return;
         }
@@ -1433,10 +1466,7 @@ public class MainActivity extends Activity
         if (priv) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         applyToolbarChrome();
-        tabButton.setBackgroundResource(priv
-                ? R.drawable.bg_glass_tab_button_incognito
-                : R.drawable.bg_glass_button);
-        tabCountText.setTextColor(priv ? INCOGNITO_ACCENT : 0xF5FFFFFF);
+        updateTabButtonAppearance();
         if (homePanelView != null) {
             homePanelView.setBackgroundResource(priv
                     ? R.drawable.bg_glass_start_backdrop_incognito
@@ -1451,6 +1481,41 @@ public class MainActivity extends Activity
             homeModeBadge.setVisibility(priv ? View.VISIBLE : View.GONE);
         }
         renderHomeBookmarks();
+    }
+
+    private void updateTabButtonAppearance() {
+        if (tabButton == null || tabCountText == null || tabManager == null) return;
+        final Tab active = tabManager.getActiveTab();
+        final boolean priv = active != null && active.isPrivate;
+        final boolean groupsEnabled = BrowserSettings.isTabGroupsEnabled(this);
+        final TabGroup group = (groupsEnabled && !isActiveTabPrivacyLocked())
+                ? tabManager.getGroupForTab(active) : null;
+        final boolean useGroupTint = group != null;
+        final int accent = useGroupTint ? group.accentColor() : 0;
+
+        if (useGroupTint == lastTabButtonGroupApplied
+                && accent == lastTabButtonGroupColor
+                && priv == lastTabButtonPrivate) {
+            return;
+        }
+        lastTabButtonGroupApplied = useGroupTint;
+        lastTabButtonGroupColor = accent;
+        lastTabButtonPrivate = priv;
+
+        if (useGroupTint) {
+            final float density = getResources().getDisplayMetrics().density;
+            final GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(getResources().getDimension(R.dimen.glass_radius_button));
+            bg.setColor(group.fillColor(0x36));
+            bg.setStroke(Math.max(1, Math.round(1.5f * density)), group.fillColor(0xCC));
+            tabButton.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(group.fillColor(0x48)), bg, null));
+        } else {
+            tabButton.setBackgroundResource(priv
+                    ? R.drawable.bg_glass_tab_button_incognito
+                    : R.drawable.bg_glass_button);
+        }
+        tabCountText.setTextColor(priv ? INCOGNITO_ACCENT : 0xF5FFFFFF);
     }
 
     /**
@@ -1691,7 +1756,16 @@ public class MainActivity extends Activity
         if (opener != null && opener.desktopMode) setDesktopMode(t, true);   // [DESKTOP] keep the site type
         // [BACK] Back on this tab's first page returns to the opener.
         if (opener != null) { t.opener = opener; t.backReturnsToOpener = true; }
+        if (BrowserSettings.isTabGroupsEnabled(this)
+                && BrowserSettings.isAutoGroupLinksEnabled(this)
+                && opener != null) {
+            final TabGroup existing = tabManager.getGroupForTab(opener);
+            if (existing != null) {
+                tabManager.addTabToGroup(t, existing.id);
+            }
+        }
         t.session.loadUri(trimmed);
+        persistAllTabs();
     }
 
     @Override public boolean isTabGroupsEnabled() {
@@ -1714,7 +1788,10 @@ public class MainActivity extends Activity
                 final List<Tab> pair = new ArrayList<>(2);
                 pair.add(opener);
                 pair.add(t);
-                tabManager.createGroup("", tabManager.nextSuggestedColorIndex(), pair);
+                tabManager.createGroup(
+                        TabGroup.suggestTitleForPair(opener, t),
+                        tabManager.nextSuggestedColorIndex(),
+                        pair);
             }
         }
         t.session.loadUri(trimmed);
@@ -1929,6 +2006,14 @@ public class MainActivity extends Activity
         final Tab t = createUnopenedTab(current != null && current.isPrivate);
         t.openedByPage = true;
         t.backReturnsToOpener = t.opener != null;   // [BACK] Back on its first page returns to the opener
+        if (BrowserSettings.isTabGroupsEnabled(this)
+                && BrowserSettings.isAutoGroupLinksEnabled(this)
+                && current != null) {
+            final TabGroup existing = tabManager.getGroupForTab(current);
+            if (existing != null && existing.isPrivate == t.isPrivate) {
+                tabManager.addTabToGroup(t, existing.id);
+            }
+        }
         return t;
     }
 
@@ -2966,6 +3051,7 @@ public class MainActivity extends Activity
         }
         updateIncognitoLockUi();
         updateTabGroupBar();
+        updateTabButtonAppearance();
         if (tabSwitcher != null && tabSwitcher.isShowing()) {
             tabSwitcher.refresh();
         }
@@ -3226,6 +3312,7 @@ public class MainActivity extends Activity
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
         closeDialog(siteInfoDialog);
+        uiHandler.removeCallbacks(mainGroupUndoTimeout);
         closeDialog(activeGroupDialog);
         activeGroupDialog = null;
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window
@@ -3624,6 +3711,15 @@ public class MainActivity extends Activity
                 }
             });
         }
+        if (tabGroupUndoBtn != null) {
+            tabGroupUndoBtn.setOnClickListener(v -> {
+                final TabManager.ClosedGroupUndo undo = pendingMainGroupUndo;
+                hideMainGroupUndoBanner();
+                if (undo != null) {
+                    restoreClosedGroupInternal(undo);
+                }
+            });
+        }
     }
 
     private void openNewTabInGroupInternal(String groupId) {
@@ -3720,7 +3816,7 @@ public class MainActivity extends Activity
             final LinearLayout pill = new LinearLayout(this);
             pill.setOrientation(LinearLayout.HORIZONTAL);
             pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setPadding(chipPadH, 0, chipPadH, 0);
+            pill.setPadding(chipPadH, 0, isActive ? Math.round(36f * density) : chipPadH, 0);
             final GradientDrawable pillBg = new GradientDrawable();
             pillBg.setCornerRadius(999f * density);
             if (isActive) {
@@ -3768,6 +3864,26 @@ public class MainActivity extends Activity
             touchSlot.addView(pill, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, chipVisualH, Gravity.CENTER_VERTICAL));
 
+            if (isActive) {
+                final ImageButton closeChipBtn = new ImageButton(this);
+                closeChipBtn.setImageResource(R.drawable.ic_close);
+                closeChipBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                closeChipBtn.setColorFilter(0xD9FFFFFF, PorterDuff.Mode.SRC_IN);
+                closeChipBtn.setBackgroundResource(android.R.color.transparent);
+                closeChipBtn.setPadding(
+                        Math.round(20f * density),
+                        Math.round(18f * density),
+                        Math.round(16f * density),
+                        Math.round(18f * density));
+                closeChipBtn.setContentDescription(getString(R.string.cd_close_tab));
+                closeChipBtn.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    closeTabFromGroupBar(member);
+                });
+                touchSlot.addView(closeChipBtn, new FrameLayout.LayoutParams(
+                        chipTouchH, chipTouchH, Gravity.END | Gravity.CENTER_VERTICAL));
+            }
+
             touchSlot.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 final int idx = tabManager.getTabs().indexOf(member);
@@ -3792,6 +3908,76 @@ public class MainActivity extends Activity
                 tabGroupBarScroll.smoothScrollTo(scrollX, 0);
             });
         }
+    }
+
+    private void closeTabFromGroupBar(Tab member) {
+        if (destroying || tabManager == null || member == null) return;
+        final int count = tabManager.count();
+        if (count <= 1) {
+            showExitConfirmation();
+            return;
+        }
+        final int idx = tabManager.getTabs().indexOf(member);
+        if (idx >= 0) {
+            tabManager.closeTab(idx);
+            persistAllTabs();
+        }
+    }
+
+    private void bookmarkTabGroupInternal(TabGroup group) {
+        if (destroying || bookmarks == null || tabManager == null || group == null) return;
+        final List<Tab> members = tabManager.getGroupTabs(group.id);
+        final List<BookmarkRepository.BookmarkCandidate> candidates = new ArrayList<>();
+        for (Tab t : members) {
+            if (t != null && BookmarkRepository.isBookmarkable(t.url, t.title)) {
+                candidates.add(new BookmarkRepository.BookmarkCandidate(t.url, t.title));
+            }
+        }
+        if (candidates.isEmpty()) {
+            android.widget.Toast.makeText(this,
+                    R.string.tab_group_nothing_to_bookmark,
+                    android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String label = group.displayTitle(getString(R.string.tab_group_default_name));
+        bookmarks.saveBookmarks(candidates, savedCount -> {
+            if (destroying || isFinishing()) return;
+            refreshHomeBookmarks();
+            android.widget.Toast.makeText(this,
+                    getString(R.string.tab_group_bookmarked_toast, savedCount, label),
+                    android.widget.Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void restoreClosedGroupInternal(TabManager.ClosedGroupUndo undo) {
+        if (destroying || tabManager == null || undo == null) return;
+        final int count = tabManager.restoreClosedGroup(undo, tab -> {
+            if (tab.desktopMode) DesktopMode.apply(tab.session, true);
+            attachDelegates(tab);
+        });
+        if (count > 0) {
+            updateToolbarState();
+            updateTabCount();
+            updateTabGroupBar();
+            updateTabButtonAppearance();
+            persistAllTabs();
+        }
+    }
+
+    private void showMainGroupUndoBanner(TabManager.ClosedGroupUndo undo) {
+        if (undo == null || tabGroupUndoBar == null || tabGroupUndoText == null) return;
+        uiHandler.removeCallbacks(mainGroupUndoTimeout);
+        pendingMainGroupUndo = undo;
+        final String label = undo.group.displayTitle(getString(R.string.tab_group_default_name));
+        tabGroupUndoText.setText(getString(R.string.tab_group_closed_undo, label, undo.tabs.size()));
+        tabGroupUndoBar.setVisibility(View.VISIBLE);
+        uiHandler.postDelayed(mainGroupUndoTimeout, 5500L);
+    }
+
+    private void hideMainGroupUndoBanner() {
+        uiHandler.removeCallbacks(mainGroupUndoTimeout);
+        pendingMainGroupUndo = null;
+        if (tabGroupUndoBar != null) tabGroupUndoBar.setVisibility(View.GONE);
     }
 
     private void showTabGroupBarMenu(TabGroup group) {
@@ -3822,6 +4008,10 @@ public class MainActivity extends Activity
                         openNewTabInGroupInternal(group.id);
                     }
 
+                    @Override public void onBookmarkGroup() {
+                        bookmarkTabGroupInternal(group);
+                    }
+
                     @Override public void onUngroup() {
                         tabManager.ungroup(group.id);
                         persistAllTabs();
@@ -3830,11 +4020,24 @@ public class MainActivity extends Activity
                     @Override public void onCloseGroup() {
                         final List<Tab> members = tabManager.getGroupTabs(group.id);
                         if (members.size() >= tabManager.count()) {
-                            leaveWithNoTabs();
+                            closeDialog(activeGroupDialog);
+                            final String label = group.displayTitle(getString(R.string.tab_group_default_name));
+                            activeGroupDialog = BrowserDialogs.showGlassMessageDialog(
+                                    MainActivity.this,
+                                    getString(R.string.tab_group_close_exit_title),
+                                    getString(R.string.tab_group_close_exit_message, label),
+                                    getString(R.string.tab_group_close_group),
+                                    BrowserDialogs.BTN_DANGER,
+                                    MainActivity.this::leaveWithNoTabs,
+                                    getString(R.string.action_cancel),
+                                    null,
+                                    () -> activeGroupDialog = null);
                             return;
                         }
+                        final TabManager.ClosedGroupUndo undo = tabManager.snapshotGroupForUndo(group.id);
                         tabManager.closeGroup(group.id);
                         persistAllTabs();
+                        showMainGroupUndoBanner(undo);
                     }
 
                     @Override public void onOpenSwitcher() {
@@ -3859,7 +4062,7 @@ public class MainActivity extends Activity
                         activeGroupDialog = TabGroupDialogs.showGroupEditor(
                                 MainActivity.this,
                                 getString(R.string.tab_switcher_new_group),
-                                "",
+                                TabGroup.suggestTitleForUrl(member.url),
                                 tabManager.nextSuggestedColorIndex(),
                                 getString(R.string.action_ok),
                                 (title, colorIdx) -> {

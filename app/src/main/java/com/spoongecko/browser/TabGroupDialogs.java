@@ -31,6 +31,7 @@ final class TabGroupDialogs {
     interface GroupMenuActions {
         void onRenameAndColor();
         void onAddTabToGroup();
+        void onBookmarkGroup();
         void onUngroup();
         void onCloseGroup();
         default void onOpenSwitcher() {}
@@ -312,6 +313,11 @@ final class TabGroupDialogs {
                 activity.getString(R.string.tab_group_rename_color), false, () -> {
                     d.dismiss();
                     if (actions != null) actions.onRenameAndColor();
+                });
+        addActionRow(activity, content, R.drawable.ic_bookmark,
+                activity.getString(R.string.tab_group_bookmark_all), false, () -> {
+                    d.dismiss();
+                    if (actions != null) actions.onBookmarkGroup();
                 });
         if (includeOpenSwitcher) {
             addActionRow(activity, content, R.drawable.ic_new_tab,

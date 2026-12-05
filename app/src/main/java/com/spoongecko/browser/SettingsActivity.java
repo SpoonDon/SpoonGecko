@@ -56,6 +56,8 @@ public class SettingsActivity extends Activity {
     private Switch switchBottomToolbar;
     private Switch switchPdfViewer;
     private Switch switchTabGroups;
+    private View rowAutoGroupLinks;
+    private Switch switchAutoGroupLinks;
     private TextView valTranslateTarget;
     private Switch switchTranslateOffers;
     private TextView valTranslateRules;
@@ -114,6 +116,8 @@ public class SettingsActivity extends Activity {
         switchBottomToolbar = findViewById(R.id.switch_bottom_toolbar);
         switchPdfViewer = findViewById(R.id.switch_pdf_viewer);
         switchTabGroups = findViewById(R.id.switch_tab_groups);
+        rowAutoGroupLinks = findViewById(R.id.row_auto_group_links);
+        switchAutoGroupLinks = findViewById(R.id.switch_auto_group_links);
         valTranslateTarget = findViewById(R.id.val_translate_target);
         switchTranslateOffers = findViewById(R.id.switch_translate_offers);
         valTranslateRules = findViewById(R.id.val_translate_rules);
@@ -152,6 +156,8 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setPdfViewerEnabled(this, enabled));
         wireSwitchRow(R.id.row_tab_groups, switchTabGroups, enabled ->
                 BrowserSettings.setTabGroupsEnabled(this, enabled));
+        wireSwitchRow(R.id.row_auto_group_links, switchAutoGroupLinks, enabled ->
+                BrowserSettings.setAutoGroupLinksEnabled(this, enabled));
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
                 translateDialogs.showTargetLanguagePicker(this::refreshValues));
@@ -285,9 +291,20 @@ public class SettingsActivity extends Activity {
         setSwitchSilently(switchPdfViewer,
                 BrowserSettings.isPdfViewerEnabled(this),
                 enabled -> BrowserSettings.setPdfViewerEnabled(this, enabled));
+        final boolean tabGroupsOn = BrowserSettings.isTabGroupsEnabled(this);
         setSwitchSilently(switchTabGroups,
-                BrowserSettings.isTabGroupsEnabled(this),
+                tabGroupsOn,
                 enabled -> BrowserSettings.setTabGroupsEnabled(this, enabled));
+        setSwitchSilently(switchAutoGroupLinks,
+                BrowserSettings.isAutoGroupLinksEnabled(this),
+                enabled -> BrowserSettings.setAutoGroupLinksEnabled(this, enabled));
+        if (rowAutoGroupLinks != null) {
+            rowAutoGroupLinks.setEnabled(tabGroupsOn);
+            rowAutoGroupLinks.setAlpha(tabGroupsOn ? 1f : 0.45f);
+        }
+        if (switchAutoGroupLinks != null) {
+            switchAutoGroupLinks.setEnabled(tabGroupsOn);
+        }
 
         final String targetCode = PageTranslator.get().targetLanguage();
         valTranslateTarget.setText(targetCode == null ? "System default"

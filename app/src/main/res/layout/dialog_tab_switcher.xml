@@ -59,6 +59,18 @@
             android:focusable="true"
             android:visibility="gone" />
 
+        <ImageButton
+            android:id="@+id/ts_more"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="6dp"
+            android:padding="12dp"
+            android:src="@drawable/ic_more_vert"
+            android:background="@drawable/bg_glass_button"
+            android:scaleType="centerInside"
+            android:contentDescription="@string/cd_tab_switcher_more"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/ts_close_all"
             android:layout_width="wrap_content"
@@ -74,6 +86,71 @@
             android:clickable="true"
             android:focusable="true" />
     </LinearLayout>
+
+    <HorizontalScrollView
+        android:id="@+id/ts_mode_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="2dp"
+        android:scrollbars="none"
+        android:overScrollMode="ifContentScrolls"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/ts_filter_all"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:gravity="center"
+                android:text="@string/tab_switcher_filter_all"
+                android:textColor="@color/glass_accent_blue_text"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_chip_selected"
+                android:clickable="true"
+                android:focusable="true" />
+
+            <TextView
+                android:id="@+id/ts_filter_normal"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:gravity="center"
+                android:textColor="@color/glass_text_secondary"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_chip"
+                android:clickable="true"
+                android:focusable="true" />
+
+            <TextView
+                android:id="@+id/ts_filter_incognito"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:gravity="center"
+                android:textColor="@color/glass_incognito_accent_text"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_chip"
+                android:clickable="true"
+                android:focusable="true" />
+        </LinearLayout>
+    </HorizontalScrollView>
 
     <FrameLayout
         android:layout_width="match_parent"
@@ -98,6 +175,77 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
         </ScrollView>
+
+        <LinearLayout
+            android:id="@+id/ts_undo_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="78dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="14dp"
+            android:paddingEnd="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:elevation="12dp"
+            android:background="@drawable/bg_glass_dialog"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/ts_undo_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxWidth="210dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textColor="@color/glass_text_primary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/ts_undo_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="10dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:gravity="center"
+                android:text="@string/action_undo"
+                android:textColor="@color/glass_accent_blue_text"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_chip_selected"
+                android:clickable="true"
+                android:focusable="true" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/ts_drag_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="20dp"
+            android:orientation="horizontal"
+            android:gravity="center"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:elevation="12dp"
+            android:background="@drawable/bg_glass_dialog"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/ts_drag_hint"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/tab_switcher_drag_hint_group"
+                android:textColor="@color/glass_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/ts_new_tab_fab"

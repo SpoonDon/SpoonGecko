@@ -11,8 +11,10 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 public class TabManager {
     private static final String TAG = "TabManager";
@@ -464,6 +466,169 @@ public class TabManager {
         for (GeckoSession s : toClose) {
             closeSessionQuietly(s);
         }
+    }
+
+    public static final class ClosedTabSnapshot {
+        public final String url;
+        public final String title;
+        public final boolean desktopMode;
+        public final boolean isPrivate;
+        public final GeckoSession.SessionState state;
+        public final boolean wasActive;
+
+        ClosedTabSnapshot(String url, String title, boolean desktopMode,
+                          boolean isPrivate, GeckoSession.SessionState state, boolean wasActive) {
+            this.url = url == null ? "" : url;
+            this.title = title == null ? "" : title;
+            this.desktopMode = desktopMode;
+            this.isPrivate = isPrivate;
+            this.state = state;
+            this.wasActive = wasActive;
+        }
+    }
+
+    public static final class ClosedGroupUndo {
+        public final TabGroup group;
+        public final List<ClosedTabSnapshot> tabs;
+
+        ClosedGroupUndo(TabGroup group, List<ClosedTabSnapshot> tabs) {
+            this.group = group;
+            this.tabs = tabs;
+        }
+    }
+
+    /** Snapshots a group and its member tabs immediately before {@link #closeGroup(String)}. */
+    public ClosedGroupUndo snapshotGroupForUndo(String groupId) {
+        if (groupId == null) return null;
+        final TabGroup group = groups.get(groupId);
+        if (group == null) return null;
+        final List<Tab> members = getGroupTabs(groupId);
+        if (members.isEmpty()) return null;
+        final Tab active = getActiveTab();
+        final List<ClosedTabSnapshot> snapshots = new ArrayList<>(members.size());
+        for (Tab t : members) {
+            snapshots.add(new ClosedTabSnapshot(
+                    t.url, t.title, t.desktopMode, t.isPrivate, t.latestState, t == active));
+        }
+        return new ClosedGroupUndo(group.copy(), snapshots);
+    }
+
+    /** Restores a previously closed group with fresh unopened GeckoSessions. */
+    public int restoreClosedGroup(ClosedGroupUndo undo, Consumer<Tab> onTabCreated) {
+        if (undo == null || undo.group == null || undo.tabs == null || undo.tabs.isEmpty()) return 0;
+        final TabGroup restoredGroup = new TabGroup(
+                undo.group.id, undo.group.title, undo.group.colorIndex, false, undo.group.isPrivate);
+        groups.put(restoredGroup.id, restoredGroup);
+
+        Tab focusTab = null;
+        int restoredCount = 0;
+        for (ClosedTabSnapshot snap : undo.tabs) {
+            if (snap == null) continue;
+            final GeckoSession session = newSession(snap.isPrivate);
+            GeckoSession.SessionState applied = null;
+            if (snap.state != null) {
+                try {
+                    session.restoreState(snap.state);
+                    applied = snap.state;
+                } catch (Exception e) {
+                    Log.w(TAG, "restoreClosedGroup state failed", e);
+                }
+            }
+            final Tab tab = new Tab(session);
+            tab.isPrivate = snap.isPrivate;
+            tab.latestState = applied;
+            tab.url = snap.url;
+            tab.title = snap.title.isEmpty()
+                    ? (snap.isPrivate ? "Incognito tab" : "New tab") : snap.title;
+            tab.desktopMode = snap.desktopMode;
+            if (applied == null && !tab.url.isEmpty()) {
+                tab.reloadOnOpen = tab.url;
+            }
+            tab.groupId = restoredGroup.id;
+            tabs.add(tab);
+            if (onTabCreated != null) {
+                onTabCreated.accept(tab);
+            }
+            if (snap.wasActive || focusTab == null) {
+                focusTab = tab;
+            }
+            restoredCount++;
+        }
+
+        if (focusTab != null) {
+            activeIndex = tabs.indexOf(focusTab);
+        }
+        pruneEmptyGroups();
+        notifyChanged();
+        if (focusTab != null) notifyActive();
+        return restoredCount;
+    }
+
+    /** Moves {@code dragged} to {@code target}'s slot when both belong to the same group. */
+    public boolean reorderTabInGroup(Tab dragged, Tab target) {
+        if (dragged == null || target == null || dragged == target) return false;
+        if (dragged.groupId == null || !dragged.groupId.equals(target.groupId)) return false;
+        final int fromIdx = tabs.indexOf(dragged);
+        final int toIdx = tabs.indexOf(target);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return false;
+        final Tab active = getActiveTab();
+        tabs.remove(fromIdx);
+        int insertAt = tabs.indexOf(target);
+        if (fromIdx < toIdx) insertAt++;
+        insertAt = Math.max(0, Math.min(insertAt, tabs.size()));
+        tabs.add(insertAt, dragged);
+        if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        notifyChanged();
+        return true;
+    }
+
+    /** Groups ungrouped tabs sharing the same host (2+ tabs per host, matching mode). */
+    public int groupTabsBySite(Boolean privateFilter) {
+        final LinkedHashMap<String, List<Tab>> buckets = new LinkedHashMap<>();
+        for (Tab t : tabs) {
+            if (t == null || getGroupForTab(t) != null) continue;
+            if (privateFilter != null && t.isPrivate != privateFilter) continue;
+            final String host = TabGroup.suggestTitleForUrl(t.url);
+            if (host.isEmpty()) continue;
+            final String key = (t.isPrivate ? "p:" : "n:") + host.toLowerCase(Locale.ROOT);
+            List<Tab> list = buckets.get(key);
+            if (list == null) {
+                list = new ArrayList<>();
+                buckets.put(key, list);
+            }
+            list.add(t);
+        }
+        int created = 0;
+        for (List<Tab> members : buckets.values()) {
+            if (members.size() < 2) continue;
+            final String title = TabGroup.suggestTitleForUrl(members.get(0).url);
+            if (createGroup(title, nextSuggestedColorIndex(), members) != null) {
+                created++;
+            }
+        }
+        return created;
+    }
+
+    public boolean areAnyGroupsExpanded(Boolean privateFilter) {
+        for (TabGroup g : groups.values()) {
+            if (privateFilter != null && g.isPrivate != privateFilter) continue;
+            if (!g.collapsed) return true;
+        }
+        return false;
+    }
+
+    public void setAllGroupsCollapsed(boolean collapsed, Boolean privateFilter) {
+        boolean changed = false;
+        for (TabGroup g : groups.values()) {
+            if (privateFilter != null && g.isPrivate != privateFilter) continue;
+            if (g.collapsed != collapsed) {
+                g.collapsed = collapsed;
+                changed = true;
+            }
+        }
+        if (changed) notifyChanged();
     }
 
     /** Ensures no orphaned/empty groups or dangling groupIds remain. */

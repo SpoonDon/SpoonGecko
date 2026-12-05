@@ -64,4 +64,38 @@ public final class TabGroup {
     public TabGroup copy() {
         return new TabGroup(id, title, colorIndex, collapsed, isPrivate);
     }
+
+    public static String suggestTitleForUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return "";
+        String host = LocalAddress.hostOf(url);
+        if (host.isEmpty()) return "";
+        if (host.startsWith("www.") && host.length() > 4) {
+            host = host.substring(4);
+        } else if (host.startsWith("m.") && host.length() > 2 && host.indexOf('.', 2) > 0) {
+            host = host.substring(2);
+        }
+        return sanitizeTitle(host);
+    }
+
+    public static String suggestTitleForPair(Tab first, Tab second) {
+        final String a = first != null ? suggestTitleForUrl(first.url) : "";
+        if (!a.isEmpty()) return a;
+        return second != null ? suggestTitleForUrl(second.url) : "";
+    }
+
+    public static String suggestTitleForTabs(java.util.List<Tab> tabs) {
+        if (tabs == null || tabs.isEmpty()) return "";
+        String common = null;
+        for (Tab t : tabs) {
+            if (t == null) continue;
+            final String h = suggestTitleForUrl(t.url);
+            if (h.isEmpty()) continue;
+            if (common == null) {
+                common = h;
+            } else if (!common.equalsIgnoreCase(h)) {
+                return "";
+            }
+        }
+        return common != null ? common : "";
+    }
 }
