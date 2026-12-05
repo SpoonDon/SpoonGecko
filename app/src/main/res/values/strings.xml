@@ -184,6 +184,11 @@
     <string name="settings_tab_groups_summary">Organize tabs into collapsible color-coded groups and show the active group bar</string>
     <string name="settings_auto_group_links_title">Auto-group opened links</string>
     <string name="settings_auto_group_links_summary">Keep new tabs opened from a grouped page inside the same group</string>
+    <string name="settings_ram_persistence_title">Keep tabs in RAM</string>
+    <string name="settings_oem_ram_title">OEM background &amp; battery limits</string>
+    <string name="settings_oem_ram_dialog_title">OEM RAM persistence</string>
+    <string name="settings_oem_battery_settings_btn">Battery settings</string>
+    <string name="settings_oem_app_info_btn">App info</string>
 
     <!-- Incognito notification & lock -->
     <string name="incognito_notif_channel_name">Private browsing</string>

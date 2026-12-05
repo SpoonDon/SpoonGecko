@@ -2,6 +2,7 @@ package com.spoongecko.browser;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.mozilla.geckoview.GeckoSession;
@@ -59,6 +60,7 @@ public class TabManager {
         GeckoSession session = newSession(privateMode);
         Tab tab = new Tab(session);
         tab.isPrivate = privateMode;
+        tab.lastUsedAt = SystemClock.elapsedRealtime();
         tabs.add(tab);
         if (activate || activeIndex < 0) {
             activeIndex = tabs.size() - 1;
@@ -94,6 +96,7 @@ public class TabManager {
         }
         Tab tab = new Tab(session);
         tab.latestState = applied;
+        tab.lastUsedAt = SystemClock.elapsedRealtime();
         tabs.add(tab);
         activeIndex = tabs.size() - 1;
         return tab;
@@ -131,9 +134,12 @@ public class TabManager {
         if (index < 0 || index >= tabs.size() || index == activeIndex) return;
         activeIndex = index;
         final Tab target = tabs.get(index);
-        if (target != null && target.groupId != null) {
-            final TabGroup g = groups.get(target.groupId);
-            if (g != null) g.collapsed = false;
+        if (target != null) {
+            target.lastUsedAt = SystemClock.elapsedRealtime();
+            if (target.groupId != null) {
+                final TabGroup g = groups.get(target.groupId);
+                if (g != null) g.collapsed = false;
+            }
         }
         notifyActive();
     }
@@ -541,6 +547,7 @@ public class TabManager {
             tab.title = snap.title.isEmpty()
                     ? (snap.isPrivate ? "Incognito tab" : "New tab") : snap.title;
             tab.desktopMode = snap.desktopMode;
+            tab.lastUsedAt = SystemClock.elapsedRealtime();
             if (applied == null && !tab.url.isEmpty()) {
                 tab.reloadOnOpen = tab.url;
             }

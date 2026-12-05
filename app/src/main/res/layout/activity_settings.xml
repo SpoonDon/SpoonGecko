@@ -394,6 +394,50 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content" />
                 </LinearLayout>
+
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/glass_divider" />
+
+                <LinearLayout
+                    android:id="@+id/row_ram_persistence"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:padding="12dp"
+                    android:background="@drawable/bg_glass_row_selector"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_ram_persistence_title"
+                            android:textColor="@color/glass_text_primary"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/val_ram_persistence"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Smart (Balanced)"
+                            android:textColor="@color/glass_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/ic_chevron_right"
+                        android:contentDescription="@null" />
+                </LinearLayout>
             </LinearLayout>
 
             <!-- TRANSLATION -->
@@ -1223,6 +1267,50 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
                             android:text="Notifications, local network access, camera, and default browser"
+                            android:textColor="@color/glass_text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:src="@drawable/ic_chevron_right"
+                        android:contentDescription="@null" />
+                </LinearLayout>
+
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/glass_divider" />
+
+                <LinearLayout
+                    android:id="@+id/row_oem_ram_persistence"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:padding="12dp"
+                    android:background="@drawable/bg_glass_row_selector"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_oem_ram_title"
+                            android:textColor="@color/glass_text_primary"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/val_oem_ram_persistence"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Battery optimized · Tap for OEM RAM tips"
                             android:textColor="@color/glass_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>

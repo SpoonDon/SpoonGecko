@@ -49,6 +49,20 @@ public class App extends Application {
         AppUpdateManager.ensureScheduled(this);
     }
 
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            FaviconStore.get(this).trimMemory();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        FaviconStore.get(this).trimMemory();
+    }
+
     private static void writeCrash(Context c, Thread thread, Throwable throwable) {
         StringWriter sw = new StringWriter();
         throwable.printStackTrace(new PrintWriter(sw));

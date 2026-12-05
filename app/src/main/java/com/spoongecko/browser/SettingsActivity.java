@@ -7,6 +7,7 @@ import android.content.pm.PackageInfo;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.Editable;
@@ -74,6 +75,8 @@ public class SettingsActivity extends Activity {
     private TextView valAppUpdateInterval;
     private TextView valAbout;
     private TextView valGeckoView;
+    private TextView valRamPersistence;
+    private TextView valOemRamPersistence;
     private boolean checkingAppUpdate = false;
 
     private HistoryStore historyStore;
@@ -118,6 +121,7 @@ public class SettingsActivity extends Activity {
         switchTabGroups = findViewById(R.id.switch_tab_groups);
         rowAutoGroupLinks = findViewById(R.id.row_auto_group_links);
         switchAutoGroupLinks = findViewById(R.id.switch_auto_group_links);
+        valRamPersistence = findViewById(R.id.val_ram_persistence);
         valTranslateTarget = findViewById(R.id.val_translate_target);
         switchTranslateOffers = findViewById(R.id.switch_translate_offers);
         valTranslateRules = findViewById(R.id.val_translate_rules);
@@ -158,6 +162,7 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setTabGroupsEnabled(this, enabled));
         wireSwitchRow(R.id.row_auto_group_links, switchAutoGroupLinks, enabled ->
                 BrowserSettings.setAutoGroupLinksEnabled(this, enabled));
+        findViewById(R.id.row_ram_persistence).setOnClickListener(v -> pickRamPersistenceMode());
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
                 translateDialogs.showTargetLanguagePicker(this::refreshValues));
@@ -209,7 +214,9 @@ public class SettingsActivity extends Activity {
                 }));
         findViewById(R.id.row_clear_data).setOnClickListener(v -> showClearDataDialog());
 
+        valOemRamPersistence = findViewById(R.id.val_oem_ram_persistence);
         findViewById(R.id.row_app_permissions).setOnClickListener(v -> openAppPermissions());
+        findViewById(R.id.row_oem_ram_persistence).setOnClickListener(v -> showOemRamPersistenceDialog());
         findViewById(R.id.row_app_update_check).setOnClickListener(v -> checkForAppUpdate());
         findViewById(R.id.row_app_update_interval).setOnClickListener(v -> pickAppUpdateInterval());
     }
@@ -305,6 +312,9 @@ public class SettingsActivity extends Activity {
         if (switchAutoGroupLinks != null) {
             switchAutoGroupLinks.setEnabled(tabGroupsOn);
         }
+        if (valRamPersistence != null) {
+            valRamPersistence.setText(BrowserSettings.getRamPersistenceMode(this).displayName);
+        }
 
         final String targetCode = PageTranslator.get().targetLanguage();
         valTranslateTarget.setText(targetCode == null ? "System default"
@@ -378,6 +388,16 @@ public class SettingsActivity extends Activity {
             }
         }
 
+        if (valOemRamPersistence != null) {
+            valOemRamPersistence.setText(BrowserSettings.oemBatteryStatusSummary(this));
+            if (BrowserSettings.isBackgroundRestricted(this)) {
+                valOemRamPersistence.setTextColor(0xFFFF8A80);
+            } else if (BrowserSettings.isIgnoringBatteryOptimizations(this)) {
+                valOemRamPersistence.setTextColor(0xFF81C784);
+            } else {
+                valOemRamPersistence.setTextColor(0x99FFFFFF);
+            }
+        }
         valAbout.setText(versionLabel());
         if (valGeckoView != null) {
             valGeckoView.setText(geckoViewVersionLabel());
@@ -553,6 +573,148 @@ public class SettingsActivity extends Activity {
             }
             refreshValues();
         });
+    }
+
+    private void pickRamPersistenceMode() {
+        final BrowserSettings.RamPersistenceMode[] modes =
+                BrowserSettings.RamPersistenceMode.values();
+        final BrowserSettings.RamPersistenceMode current =
+                BrowserSettings.getRamPersistenceMode(this);
+        final LinearLayout content = dialogContent(20);
+        content.addView(text(getString(R.string.settings_ram_persistence_title), 0xFFFFFFFF, 17, true));
+        final TextView subtitle = text(
+                "Controls how aggressively SpoonGecko holds background tab processes across app switches and low memory.",
+                0x99FFFFFF, 12, false);
+        subtitle.setPadding(0, dp(4), 0, dp(8));
+        content.addView(subtitle);
+
+        final Dialog[] dialogRef = new Dialog[1];
+        for (BrowserSettings.RamPersistenceMode mode : modes) {
+            final boolean isSelected = mode == current;
+            final LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackgroundResource(isSelected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.addView(text(mode.displayName, 0xFFFFFFFF, 14, isSelected));
+            final TextView desc = text(mode.description, 0xA6FFFFFF, 11.5f, false);
+            desc.setPadding(0, dp(2), 0, 0);
+            row.addView(desc);
+
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(8);
+            row.setOnClickListener(v -> {
+                BrowserSettings.setRamPersistenceMode(this, mode);
+                refreshValues();
+                dialogRef[0].dismiss();
+            });
+            content.addView(row, lp);
+        }
+
+        final TextView cancel = button("Cancel", false);
+        cancel.setOnClickListener(v -> dialogRef[0].dismiss());
+        content.addView(cancel);
+        dialogRef[0] = glassDialog(content);
+    }
+
+    private void showOemRamPersistenceDialog() {
+        final LinearLayout content = dialogContent(20);
+        content.addView(text(getString(R.string.settings_oem_ram_dialog_title), 0xFFFFFFFF, 17, true));
+
+        final boolean restricted = BrowserSettings.isBackgroundRestricted(this);
+        final boolean ignoringOpt = BrowserSettings.isIgnoringBatteryOptimizations(this);
+        final String statusLine = restricted
+                ? "Status: Restricted by system (background tabs will be killed)"
+                : (ignoringOpt
+                    ? "Status: Unrestricted (battery optimization disabled)"
+                    : "Status: Battery optimized (OEM may suspend background tabs)");
+        final TextView statusTv = text(
+                statusLine + "\nDevice memory: " + BrowserSettings.detectedRamLabel(this)
+                        + "\nRAM policy: " + BrowserSettings.getRamPersistenceMode(this).displayName,
+                restricted ? 0xFFFF8A80 : (ignoringOpt ? 0xFF81C784 : 0xCCFFFFFF),
+                12.5f, false);
+        statusTv.setPadding(0, dp(8), 0, dp(10));
+        content.addView(statusTv);
+
+        final TextView tipsTv = text(oemPersistenceTips(), 0xB3FFFFFF, 12.5f, false);
+        tipsTv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        tipsTv.setBackgroundResource(R.drawable.bg_glass_input);
+        content.addView(tipsTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout actionsRow = new LinearLayout(this);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        final LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = dp(12);
+
+        final TextView batteryBtn = button(getString(R.string.settings_oem_battery_settings_btn), false);
+        final LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        bbLp.setMarginEnd(dp(4));
+        actionsRow.addView(batteryBtn, bbLp);
+
+        final TextView appInfoBtn = button(getString(R.string.settings_oem_app_info_btn), false);
+        final LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        aiLp.setMarginStart(dp(4));
+        actionsRow.addView(appInfoBtn, aiLp);
+        content.addView(actionsRow, arLp);
+
+        final TextView closeBtn = button("Close", false);
+        content.addView(closeBtn);
+
+        final Dialog dialog = glassDialog(content);
+        batteryBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            openBatteryOptimizationSettings();
+        });
+        appInfoBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            openAppPermissions();
+        });
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+    }
+
+    private String oemPersistenceTips() {
+        final String mfr = Build.MANUFACTURER == null
+                ? "" : Build.MANUFACTURER.trim().toLowerCase(Locale.ROOT);
+        if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
+            return "MIUI / HyperOS tips:\n"
+                    + "\u2022 Open Battery settings \u2192 set SpoonGecko to No restrictions.\n"
+                    + "\u2022 In Recents, long-press SpoonGecko and tap Lock.";
+        }
+        if (mfr.contains("oppo") || mfr.contains("realme") || mfr.contains("oneplus")) {
+            return "ColorOS / OxygenOS / Realme UI tips:\n"
+                    + "\u2022 App info \u2192 Battery usage \u2192 Allow background activity.\n"
+                    + "\u2022 In Recents, tap \u22ee on SpoonGecko and tap Lock.";
+        }
+        if (mfr.contains("vivo") || mfr.contains("iqoo")) {
+            return "FuntouchOS / OriginOS tips:\n"
+                    + "\u2022 App info \u2192 Battery \u2192 High background power consumption / Unrestricted.\n"
+                    + "\u2022 Lock SpoonGecko in Recents to prevent aggressive RAM clearing.";
+        }
+        if (mfr.contains("samsung")) {
+            return "One UI tips:\n"
+                    + "\u2022 App info \u2192 Battery \u2192 Unrestricted.\n"
+                    + "\u2022 Device care \u2192 Battery \u2192 Background usage limits \u2192 add SpoonGecko to Never auto sleeping apps.";
+        }
+        if (mfr.contains("huawei") || mfr.contains("honor")) {
+            return "EMUI / MagicOS tips:\n"
+                    + "\u2022 App info \u2192 Power usage details \u2192 App launch \u2192 Manage manually.\n"
+                    + "\u2022 Lock SpoonGecko in Recents.";
+        }
+        return "To stop Android from killing open tabs when switching apps:\n"
+                + "\u2022 Open App info \u2192 App battery usage \u2192 choose Unrestricted.\n"
+                + "\u2022 Switch \"Keep tabs in RAM\" above to Keep tabs alive.";
+    }
+
+    private void openBatteryOptimizationSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        } catch (Exception e) {
+            openAppPermissions();
+        }
     }
 
     private void checkForAppUpdate() {

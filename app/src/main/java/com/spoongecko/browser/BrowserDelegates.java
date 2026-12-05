@@ -58,7 +58,7 @@ public final class BrowserDelegates {
         void onTabLocationChanged(Tab tab, String url);                      // [H4]
         void openExternalUri(String uri);                                    // [M3]
         void downloadFile(String url, String mime, String contentDisposition); // [M3]
-        void onSessionGone(Tab tab);                                         // [M9]
+        void onSessionGone(Tab tab, boolean crashed);                        // [M9]
         void onPageStarted(Tab tab, String url);
         void updateToolbarState();
         /**
@@ -165,6 +165,8 @@ public final class BrowserDelegates {
                 }
                 lastProgress[0] = -1;
                 if (success && !tab.hasLoadError) {
+                    tab.deaths = 0;
+                    tab.lastDeathAt = 0L;
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
                     tab.pendingHttpsBypassUrl = null;
@@ -192,6 +194,8 @@ public final class BrowserDelegates {
             @Override
             public void onFirstContentfulPaint(GeckoSession session) {
                 tab.hasContent = true;
+                tab.deaths = 0;
+                tab.lastDeathAt = 0L;
                 host.removeFlashGuard();
             }
 
@@ -249,14 +253,14 @@ public final class BrowserDelegates {
             @Override
             public void onCrash(GeckoSession sess) {
                 activity.runOnUiThread(() -> {
-                    if (sess == tab.session) host.onSessionGone(tab);
+                    if (sess == tab.session) host.onSessionGone(tab, true);
                 });
             }
 
             @Override
             public void onKill(GeckoSession sess) {
                 activity.runOnUiThread(() -> {
-                    if (sess == tab.session) host.onSessionGone(tab);
+                    if (sess == tab.session) host.onSessionGone(tab, false);
                 });
             }
         });

@@ -1,8 +1,11 @@
 package com.spoongecko.browser;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import org.mozilla.geckoview.ContentBlocking;
@@ -28,6 +31,7 @@ final class BrowserSettings {
     private static final String KEY_BOTTOM_TOOLBAR = "pref_bottom_toolbar";
     private static final String KEY_TAB_GROUPS = "pref_tab_groups";
     private static final String KEY_AUTO_GROUP_LINKS = "pref_auto_group_links";
+    private static final String KEY_RAM_PERSISTENCE_MODE = "pref_ram_persistence_mode";
     private static final String KEY_AUTO_DOWNLOAD_LINKS = "pref_auto_download_links";
     private static final String KEY_PDF_VIEWER = "pref_pdf_viewer";
     private static final String KEY_AUTOPLAY_POLICY = "pref_autoplay_policy";
@@ -218,6 +222,34 @@ final class BrowserSettings {
         }
     }
 
+    enum RamPersistenceMode {
+        BALANCED("balanced", "Smart (Balanced)",
+                "Keeps active and recent tabs ready; frees older tabs under pressure"),
+        AGGRESSIVE("aggressive", "Keep tabs alive (OEM persistence)",
+                "Retains background priority longer and keeps more tabs in RAM across app switches"),
+        BATTERY_SAVER("battery_saver", "Hibernate idle tabs",
+                "Frees inactive background tabs quickly to reduce RAM and battery usage");
+
+        final String key;
+        final String displayName;
+        final String description;
+
+        RamPersistenceMode(String key, String displayName, String description) {
+            this.key = key;
+            this.displayName = displayName;
+            this.description = description;
+        }
+
+        static RamPersistenceMode fromKey(String key) {
+            if (key != null) {
+                for (RamPersistenceMode mode : values()) {
+                    if (mode.key.equals(key)) return mode;
+                }
+            }
+            return BALANCED;
+        }
+    }
+
     private BrowserSettings() {}
 
     static SharedPreferences prefs(Context ctx) {
@@ -281,6 +313,55 @@ final class BrowserSettings {
 
     static void setAutoGroupLinksEnabled(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(KEY_AUTO_GROUP_LINKS, enabled).apply();
+    }
+
+    static RamPersistenceMode getRamPersistenceMode(Context ctx) {
+        return RamPersistenceMode.fromKey(
+                prefs(ctx).getString(KEY_RAM_PERSISTENCE_MODE, RamPersistenceMode.BALANCED.key));
+    }
+
+    static void setRamPersistenceMode(Context ctx, RamPersistenceMode mode) {
+        if (mode == null) return;
+        prefs(ctx).edit().putString(KEY_RAM_PERSISTENCE_MODE, mode.key).apply();
+    }
+
+    static boolean isBackgroundRestricted(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false;
+        final ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+        return am != null && am.isBackgroundRestricted();
+    }
+
+    static boolean isIgnoringBatteryOptimizations(Context ctx) {
+        final PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+    }
+
+    static String oemBatteryStatusSummary(Context ctx) {
+        if (isBackgroundRestricted(ctx)) {
+            return "Background restricted \u00b7 OEM may kill tabs immediately (tap to allow)";
+        }
+        if (isIgnoringBatteryOptimizations(ctx)) {
+            return "Unrestricted \u00b7 Battery optimization disabled for SpoonGecko";
+        }
+        return "Battery optimized \u00b7 Tap for OEM RAM tips & unrestricted setup";
+    }
+
+    static String detectedRamLabel(Context ctx) {
+        final ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return "Unknown";
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        if (mi.totalMem <= 0L) return am.isLowRamDevice() ? "Low-RAM device" : "Standard";
+        final double gb = mi.totalMem / (1024.0 * 1024.0 * 1024.0);
+        final String tier;
+        if (am.isLowRamDevice() || mi.totalMem <= 4_500_000_000L) {
+            tier = "Low-RAM tier";
+        } else if (mi.totalMem <= 8_500_000_000L) {
+            tier = "Standard tier";
+        } else {
+            tier = "High-RAM tier";
+        }
+        return String.format(Locale.US, "%.1f GB (%s)", gb, tier);
     }
 
     static boolean isPdfViewerEnabled(Context ctx) {

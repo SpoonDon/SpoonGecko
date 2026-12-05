@@ -82,6 +82,8 @@ public class Tab {
      */
     public int deaths = 0;
     public long lastDeathAt = 0L;
+    /** Monotonic timestamp (elapsedRealtime) when this tab was last created or active. */
+    public long lastUsedAt = android.os.SystemClock.elapsedRealtime();
 
     /** Pending/last HTTPS-Only upgrade source and target URLs for loop-safe fallback handling. */
     public String httpsUpgradeSourceUrl;

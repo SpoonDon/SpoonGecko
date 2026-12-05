@@ -57,7 +57,8 @@ import java.util.concurrent.Executors;
 public final class TabPersistence {
 
     private static final String TAG = "SpoonGecko";
-    private static final String PREFS_NAME = "spoongecko_prefs";
+    private static final String PREFS_TABS_NAME = "spoongecko_tabs";
+    private static final String LEGACY_PREFS_NAME = "spoongecko_prefs";
     private static final String PREF_TABS = "tabs_json";
     private static final long SAVE_DEBOUNCE_MS = 500L;
 
@@ -345,7 +346,7 @@ public final class TabPersistence {
             root.put("tabs", arr);
             if (groupsArr.length() > 0) root.put("groups", groupsArr);
             final boolean committed = appContext
-                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE)
                     .edit().putString(PREF_TABS, root.toString()).commit();
             if (committed) {
                 serialized = current;   // only after a successful write; drops strings of closed/replaced states
@@ -369,8 +370,19 @@ public final class TabPersistence {
         List<SavedGroup> groups = new ArrayList<>();
         int activeIndex = 0;
         try {
-            String raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString(PREF_TABS, null);
+            final SharedPreferences tabsPrefs =
+                    ctx.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
+            String raw = tabsPrefs.getString(PREF_TABS, null);
+            if (raw == null) {
+                final SharedPreferences legacyPrefs =
+                        ctx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE);
+                raw = legacyPrefs.getString(PREF_TABS, null);
+                if (raw != null) {
+                    if (tabsPrefs.edit().putString(PREF_TABS, raw).commit()) {
+                        legacyPrefs.edit().remove(PREF_TABS).apply();
+                    }
+                }
+            }
             if (raw == null) {
                 return new Restored(out, urls, titles, activeIndex, desktop, groupIds, groups);
             }
