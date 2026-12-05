@@ -299,29 +299,31 @@ final class DialogFit {
      * Unlike {@link #windowHeight}, this shrinks while the IME is visible even when the activity
      * uses {@code fitsSystemWindows="false"} for edge-to-edge rendering.
      */
-    @SuppressWarnings("deprecation")
     static Rect visibleBounds(Activity activity) {
         final View decor = activity.getWindow().getDecorView();
         final int w = windowWidth(activity);
         final int h = windowHeight(activity);
-        int left = 0, top = 0, right = w, bottom = h;
         final WindowInsets insets = decor.getRootWindowInsets();
-        if (insets != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                final Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                final Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                left = bars.left;
-                top = bars.top;
-                right = Math.max(left, w - bars.right);
-                bottom = Math.max(top, h - Math.max(bars.bottom, ime.bottom));
-            } else {
-                left = insets.getSystemWindowInsetLeft();
-                top = insets.getSystemWindowInsetTop();
-                right = Math.max(left, w - insets.getSystemWindowInsetRight());
-                bottom = Math.max(top, h - insets.getSystemWindowInsetBottom());
-            }
+        if (insets == null) return new Rect(0, 0, w, h);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            final Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            final Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            final int left = bars.left;
+            final int top = bars.top;
+            final int right = Math.max(left, w - bars.right);
+            final int bottom = Math.max(top, h - Math.max(bars.bottom, ime.bottom));
+            return new Rect(left, top, right, bottom);
         }
+        return legacyVisibleBounds(insets, w, h);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Rect legacyVisibleBounds(WindowInsets insets, int w, int h) {
+        final int left = insets.getSystemWindowInsetLeft();
+        final int top = insets.getSystemWindowInsetTop();
+        final int right = Math.max(left, w - insets.getSystemWindowInsetRight());
+        final int bottom = Math.max(top, h - insets.getSystemWindowInsetBottom());
         return new Rect(left, top, right, bottom);
     }
 

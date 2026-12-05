@@ -975,11 +975,10 @@ public class MainActivity extends Activity
         Tab tab = tabManager.createTabWithState(state);
         tab.url = url == null ? "" : url;
         tab.title = title == null ? "" : title;
-        tab.latestState = state;
         // [KILL] A tab that has an address but no page state to restore (the state was never
         // reported before the save, or could not be read back) loads its address when it is
         // opened, instead of coming back as a blank page that hides the home panel.
-        if (state == null && !tab.url.isEmpty()) tab.reloadOnOpen = tab.url;
+        if (tab.latestState == null && !tab.url.isEmpty()) tab.reloadOnOpen = tab.url;
         // [DESKTOP] Must be in place BEFORE the session opens: opening restores
         // (and so loads) the saved page, which has to use the saved user agent.
         if (desktop) setDesktopMode(tab, true);
@@ -1474,6 +1473,12 @@ public class MainActivity extends Activity
         return mi.lowMemory;
     }
 
+    private static boolean isBackgroundRestrictedCompat(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false;
+        final ActivityManager am = (ActivityManager) ctx.getSystemService(ACTIVITY_SERVICE);
+        return am != null && am.isBackgroundRestricted();
+    }
+
     private void armBackgroundPriorityHold() {
         if (destroying || isFinishing() || tabManager == null) {
             cancelBackgroundPriorityHold();
@@ -1495,7 +1500,8 @@ public class MainActivity extends Activity
     }
 
     private void releaseOtherBackgroundPriorityHolds() {
-        final boolean tight = isLowRamTier(this) || isSystemMemoryTight(this);
+        final boolean tight = isLowRamTier(this) || isSystemMemoryTight(this)
+                || isBackgroundRestrictedCompat(this);
         for (MainActivity window : new ArrayList<>(WINDOWS)) {
             if (window == this || window.destroying) continue;
             if (!window.isTabForegrounded()) {
@@ -2241,13 +2247,14 @@ public class MainActivity extends Activity
         tabManager.replaceSession(tab, state);
         tab.priorityHigh = false;          // the new session starts at the default priority
         tab.historyStepPending = false;
-        tab.reloadOnOpen = (state == null && tab.url != null && !tab.url.isEmpty()) ? tab.url : null;
+        tab.reloadOnOpen = (tab.latestState == null && tab.url != null && !tab.url.isEmpty())
+                ? tab.url : null;
         if (tab.desktopMode) DesktopMode.apply(tab.session, true);   // before the session opens
         attachDelegates(tab);
         tabManager.notifyTabsChanged();    // the tab switcher and the media bookkeeping follow
-        // The tab on screen comes back at once; while the app is in the background nothing is
-        // opened (that would start a page process again for nobody): onResume does it.
-        if (resumed && tab == tabManager.getActiveTab()) tabManager.notifyActiveChanged();
+        // Visible tabs (including unfocused split-screen windows) recover at once; background
+        // tabs wait until onResume/tab switch so we don't respawn processes off-screen.
+        if (isTabForegrounded() && tab == tabManager.getActiveTab()) tabManager.notifyActiveChanged();
     }
 
     /** [KILL] The old reaction to a dead page process: close the tab. Only the fallback now. */
@@ -2639,20 +2646,26 @@ public class MainActivity extends Activity
             clearAllThumbnails();
             FaviconStore.get(this).trimMemory();
             final boolean freedIdleTabs = hibernateIdleBackgroundTabs();
-            if (freedIdleTabs) {
-                backgroundTrimWarnings = 0;
-                if (isSystemLowMemoryNow(this)) {
+            if (!isTabForegrounded()) {
+                if (freedIdleTabs) {
+                    backgroundTrimWarnings = 0;
+                    if (isSystemLowMemoryNow(this) || isSystemMemoryTight(this)
+                            || isBackgroundRestrictedCompat(this)) {
+                        releaseBackgroundPriorityNow();
+                    }
+                } else {
+                    // Android 14+ and strict OEMs typically send TRIM_MEMORY_BACKGROUND once
+                    // without TRIM_MEMORY_MODERATE/COMPLETE; drop non-waived child priority
+                    // when no idle tabs remain to hibernate so the UI process survives.
                     releaseBackgroundPriorityNow();
                 }
-            } else if (isLowRamTier(this) || isSystemMemoryTight(this)
-                    || ++backgroundTrimWarnings >= 2) {
-                releaseBackgroundPriorityNow();
             }
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             if (tabSwitcher == null || !tabSwitcher.isShowing()) {
                 clearInactiveThumbnails();
             }
-            if (isLowRamTier(this) || isSystemMemoryTight(this)) {
+            if (isLowRamTier(this) || isSystemMemoryTight(this)
+                    || isBackgroundRestrictedCompat(this)) {
                 hibernateIdleBackgroundTabs();
             }
         } else if (isRunningLowTrimLevel(level)) {
@@ -2710,7 +2723,8 @@ public class MainActivity extends Activity
             tabManager.replaceSession(t, state);
             t.priorityHigh = false;
             t.historyStepPending = false;
-            t.reloadOnOpen = (state == null && t.url != null && !t.url.isEmpty()) ? t.url : null;
+            t.reloadOnOpen = (t.latestState == null && t.url != null && !t.url.isEmpty())
+                    ? t.url : null;
             if (t.desktopMode) DesktopMode.apply(t.session, true);
             attachDelegates(t);
             changed = true;
@@ -2940,13 +2954,15 @@ public class MainActivity extends Activity
         }
         Tab t = tabManager == null ? null : tabManager.getActiveTab();
         if (!destroying && !isFinishing()) {
-            if (isLowRamTier(this) || isSystemMemoryTight(this)) {
+            final boolean restricted = isBackgroundRestrictedCompat(this);
+            final boolean tight = isSystemMemoryTight(this);
+            if (isLowRamTier(this) || tight || restricted) {
                 hibernateIdleBackgroundTabs();
             }
             if (t != null && t.session.isOpen()) {
                 t.session.setActive(false);
                 backgroundTrimWarnings = 0;
-                if (isSystemLowMemoryNow(this)) {
+                if (isSystemLowMemoryNow(this) || tight || restricted) {
                     cancelBackgroundPriorityHold();
                 } else {
                     armBackgroundPriorityHold();

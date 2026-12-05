@@ -273,9 +273,15 @@ public final class TabPersistence {
             root.put("format", 2);
             root.put("active", snap.active);
             root.put("tabs", arr);
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(PREF_TABS, root.toString()).apply();
-            serialized = current;   // only after a successful write; drops strings of closed/replaced states
+            final boolean committed = appContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(PREF_TABS, root.toString()).commit();
+            if (committed) {
+                serialized = current;   // only after a successful write; drops strings of closed/replaced states
+            } else {
+                Log.w(TAG, "persistTabs commit returned false");
+                lastSubmitted = null;
+            }
         } catch (Exception e) {
             Log.w(TAG, "persistTabs failed", e);
             lastSubmitted = null;   // let the next save retry instead of being skipped

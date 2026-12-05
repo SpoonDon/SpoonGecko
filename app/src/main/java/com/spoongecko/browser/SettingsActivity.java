@@ -387,17 +387,30 @@ public class SettingsActivity extends Activity {
         return count;
     }
 
-    @SuppressWarnings("deprecation")
     private String versionLabel() {
         try {
-            final PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            final PackageInfo pi = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                    ? getPackageManager().getPackageInfo(
+                            getPackageName(),
+                            android.content.pm.PackageManager.PackageInfoFlags.of(0))
+                    : legacyPackageInfo();
             final String vn = pi.versionName == null ? "1.0" : pi.versionName;
             final long vc = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
-                    ? pi.getLongVersionCode() : pi.versionCode;
+                    ? pi.getLongVersionCode() : legacyVersionCode(pi);
             return "Version " + vn + " (build " + vc + ")";
         } catch (Exception e) {
             return "SpoonGecko";
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo legacyPackageInfo() throws android.content.pm.PackageManager.NameNotFoundException {
+        return getPackageManager().getPackageInfo(getPackageName(), 0);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long legacyVersionCode(PackageInfo pi) {
+        return pi.versionCode;
     }
 
     private static String geckoViewVersionLabel() {

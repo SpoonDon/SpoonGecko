@@ -3,10 +3,13 @@ package com.spoongecko.browser;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
+import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.format.DateFormat;
@@ -808,13 +811,18 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     private SeekBar makeColorSeekBar(int tint) {
         final SeekBar bar = new SeekBar(activity);
         bar.setMax(255);
-        if (bar.getProgressDrawable() != null) {
-            bar.getProgressDrawable().setColorFilter(tint, PorterDuff.Mode.SRC_IN);
-        }
-        if (bar.getThumb() != null) {
-            bar.getThumb().setColorFilter(tint, PorterDuff.Mode.SRC_IN);
-        }
+        applySrcInTint(bar.getProgressDrawable(), tint);
+        applySrcInTint(bar.getThumb(), tint);
         return bar;
+    }
+
+    private static void applySrcInTint(Drawable d, int tint) {
+        if (d == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            d.setColorFilter(new BlendModeColorFilter(tint, BlendMode.SRC_IN));
+        } else {
+            d.setTint(tint);
+        }
     }
 
     private TextView makeChannelValueLabel() {

@@ -74,15 +74,18 @@ public class TabManager {
 
     public Tab createTabWithState(GeckoSession.SessionState state) {
         GeckoSession session = new GeckoSession();
+        GeckoSession.SessionState applied = null;
         if (state != null) {
             try {
                 // CRITICAL: restoreState MUST be called BEFORE open()
                 session.restoreState(state);
+                applied = state;
             } catch (Exception e) {
                 Log.w(TAG, "restoreState failed", e);
             }
         }
         Tab tab = new Tab(session);
+        tab.latestState = applied;
         tabs.add(tab);
         activeIndex = tabs.size() - 1;
         return tab;
@@ -100,14 +103,17 @@ public class TabManager {
     public GeckoSession replaceSession(Tab tab, GeckoSession.SessionState state) {
         final GeckoSession old = tab.session;
         final GeckoSession fresh = newSession(tab.isPrivate);   // [INCOGNITO] same kind as before
+        GeckoSession.SessionState applied = null;
         if (state != null) {
             try {
                 // Same rule as in createTabWithState(): restoreState MUST precede open().
                 fresh.restoreState(state);
+                applied = state;
             } catch (Exception e) {
                 Log.w(TAG, "restoreState failed", e);
             }
         }
+        tab.latestState = applied;
         tab.session = fresh;
         closeSessionQuietly(old);
         return fresh;
