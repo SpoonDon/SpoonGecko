@@ -14,6 +14,7 @@ import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest;
 import org.mozilla.geckoview.WebRequestError;
 import org.mozilla.geckoview.WebResponse;
 
+import java.io.File;
 import java.net.URI;
 
 import java.util.Arrays;
@@ -366,9 +367,14 @@ public final class BrowserDelegates {
                 final String uri = request.uri;
                 final String scheme = uriScheme(uri);
                 if (scheme == null || BROWSER_SCHEMES.contains(scheme)) {
-                    if ("file".equals(scheme) && !request.isDirectNavigation) {
-                        final String triggerScheme = uriScheme(request.triggerUri);
-                        if (!"file".equals(triggerScheme)) {
+                    if ("file".equals(scheme)) {
+                        if (!request.isDirectNavigation) {
+                            final String triggerScheme = uriScheme(request.triggerUri);
+                            if (!"file".equals(triggerScheme)) {
+                                return GeckoResult.deny();
+                            }
+                        }
+                        if (isRestrictedFileUri(activity, uri)) {
                             return GeckoResult.deny();
                         }
                     }
@@ -385,7 +391,7 @@ public final class BrowserDelegates {
                             && uri.equals(tab.pendingHttpsBypassUrl)) {
                         final String bypassHost = tab.pendingHttpsBypassHost != null
                                 ? tab.pendingHttpsBypassHost : LocalAddress.hostOf(uri);
-                        HttpsOnlyController.allowHostForSession(bypassHost);
+                        HttpsOnlyController.allowHostForSession(bypassHost, tab.isPrivate);
                         tab.pendingHttpsBypassUrl = null;
                         tab.pendingHttpsBypassHost = null;
                         tab.httpsUpgradeSourceUrl = null;
@@ -397,7 +403,7 @@ public final class BrowserDelegates {
                             && request.isRedirect
                             && tab.httpsUpgradeTargetUrl != null
                             && HttpsOnlyController.sameHost(uri, tab.httpsUpgradeTargetUrl)
-                            && !HttpsOnlyController.isHostAllowedForSession(uri)) {
+                            && !HttpsOnlyController.isHostAllowedForSession(uri, tab.isPrivate)) {
                         final String retryHttpsUrl = tab.httpsUpgradeTargetUrl != null
                                 ? tab.httpsUpgradeTargetUrl
                                 : HttpsOnlyController.toHttps(uri);
@@ -417,7 +423,7 @@ public final class BrowserDelegates {
                         });
                         return GeckoResult.deny();
                     }
-                    if (HttpsOnlyController.shouldUpgrade(activity, uri)) {
+                    if (HttpsOnlyController.shouldUpgrade(activity, uri, tab.isPrivate)) {
                         final String upgraded = HttpsOnlyController.toHttps(uri);
                         tab.httpsUpgradeSourceUrl = uri;
                         tab.httpsUpgradeTargetUrl = upgraded;
@@ -477,7 +483,7 @@ public final class BrowserDelegates {
                             && failedTarget != null
                             && (failedTarget.equals(tab.httpsUpgradeTargetUrl)
                                 || HttpsOnlyController.sameHost(failedTarget, tab.httpsUpgradeTargetUrl))
-                            && !HttpsOnlyController.isHostAllowedForSession(failedTarget)
+                            && !HttpsOnlyController.isHostAllowedForSession(failedTarget, tab.isPrivate)
                             && isHttpsUpgradeFailure(error)) {
                         httpFallbackUrl = tab.httpsUpgradeSourceUrl != null
                                 ? tab.httpsUpgradeSourceUrl
@@ -553,6 +559,17 @@ public final class BrowserDelegates {
             return null;
         }
         return trimmed;
+    }
+
+    private static boolean isRestrictedFileUri(Activity activity, String uri) {
+        if (activity == null || uri == null) return true;
+        try {
+            final String path = Uri.parse(uri).getPath();
+            if (path == null || path.isEmpty()) return true;
+            return FilePicker.isRestrictedLocalFile(activity, new File(path));
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     private static String uriScheme(String uri) {

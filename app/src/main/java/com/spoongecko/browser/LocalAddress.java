@@ -166,7 +166,8 @@ public final class LocalAddress {
         int end = s.length();
         for (int i = 0; i < s.length(); i++) {
             final char c = s.charAt(i);
-            if (c == '/' || c == '?' || c == '#') { end = i; break; }
+            if (c == '/' || c == '\\' || c == '?' || c == '#') { end = i; break; }
+            if (c <= 0x20 || c == 0x7f) return null;
         }
         String auth = s.substring(0, end);
         final String rest = s.substring(end);

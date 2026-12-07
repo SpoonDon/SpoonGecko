@@ -228,7 +228,7 @@ public final class MediaPlaybackService extends Service {
             enterPausedState(info);
         } else {
             // Between tracks, rebuffering, or the page stopped by itself: hold on for a while.
-            nm.notify(NOTIFICATION_ID, build(info));
+            if (nm != null) nm.notify(NOTIFICATION_ID, build(info));
             scheduleLinger();
         }
     }
@@ -241,7 +241,7 @@ public final class MediaPlaybackService extends Service {
             isForeground = false;
         }
         // Built only now: build() marks the notification dismissible once we are no longer foreground.
-        nm.notify(NOTIFICATION_ID, build(info));
+        if (nm != null) nm.notify(NOTIFICATION_ID, build(info));
         if (!pausedTimeoutScheduled) {
             pausedTimeoutScheduled = true;
             handler.postDelayed(pausedTimeoutRunnable, PAUSED_TIMEOUT_MS);
@@ -424,7 +424,7 @@ public final class MediaPlaybackService extends Service {
         ch.setShowBadge(false);
         ch.setSound(null, null);
         ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        nm.createNotificationChannel(ch);
+        if (nm != null) nm.createNotificationChannel(ch);
     }
 
     private Notification build(MediaPlaybackController.Info info) {

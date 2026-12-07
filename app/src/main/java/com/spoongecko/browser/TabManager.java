@@ -209,6 +209,7 @@ public class TabManager {
         }
 
         pruneEmptyGroups();
+        detachOpenerReferences(t);
 
         // Switch GeckoView / UI onto the next tab BEFORE closing t.session.
         notifyChanged();
@@ -225,6 +226,8 @@ public class TabManager {
         pendingCloseSessions.clear();
         for (Tab t : tabs) {
             t.groupId = null;
+            t.opener = null;
+            t.backReturnsToOpener = false;
             t.thumbnail = null;
             t.favicon = null;
             t.faviconOrigin = null;
@@ -445,6 +448,7 @@ public class TabManager {
             t.thumbnail = null;
             t.favicon = null;
             t.faviconOrigin = null;
+            detachOpenerReferences(t);
             if (t.session != null) toClose.add(t.session);
         }
         groups.remove(groupId);
@@ -471,6 +475,17 @@ public class TabManager {
         }
         for (GeckoSession s : toClose) {
             closeSessionQuietly(s);
+        }
+    }
+
+    private void detachOpenerReferences(Tab closedTab) {
+        if (closedTab == null) return;
+        closedTab.opener = null;
+        for (Tab other : tabs) {
+            if (other != null && other.opener == closedTab) {
+                other.opener = null;
+                other.backReturnsToOpener = false;
+            }
         }
     }
 

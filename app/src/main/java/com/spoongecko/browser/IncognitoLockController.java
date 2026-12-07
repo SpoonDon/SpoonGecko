@@ -13,6 +13,8 @@ import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.lang.ref.WeakReference;
+
 /**
  * Coordinates optional session-level Incognito Lock (using system biometrics or
  * device screen lock credentials) across backgrounding and activity resume.
@@ -25,6 +27,8 @@ final class IncognitoLockController {
     private static boolean authInProgress = false;
     private static boolean callbacksRegistered = false;
     private static int startedActivities = 0;
+    private static WeakReference<Activity> authActivityRef;
+    private static CancellationSignal activeSignal;
 
     private IncognitoLockController() {}
 
@@ -51,8 +55,33 @@ final class IncognitoLockController {
             }
 
             @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
-            @Override public void onActivityDestroyed(Activity activity) {}
+
+            @Override
+            public void onActivityDestroyed(Activity activity) {
+                cancelPendingAuthIfOwnedBy(activity);
+            }
         });
+    }
+
+    private static void clearPendingAuthState() {
+        final CancellationSignal signal = activeSignal;
+        activeSignal = null;
+        authActivityRef = null;
+        authInProgress = false;
+        if (signal != null) {
+            try {
+                if (!signal.isCanceled()) signal.cancel();
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static void cancelPendingAuthIfOwnedBy(Activity activity) {
+        if (activity == null) return;
+        final Activity owner = authActivityRef != null ? authActivityRef.get() : null;
+        if (owner == activity) {
+            clearPendingAuthState();
+        }
     }
 
     static boolean isDeviceSecure(Context ctx) {
@@ -72,29 +101,35 @@ final class IncognitoLockController {
     }
 
     static boolean isAuthInProgress() {
+        if (authInProgress) {
+            final Activity owner = authActivityRef != null ? authActivityRef.get() : null;
+            if (owner == null || owner.isFinishing() || owner.isDestroyed()) {
+                clearPendingAuthState();
+            }
+        }
         return authInProgress;
     }
 
     static void unlockForSession() {
-        authInProgress = false;
+        clearPendingAuthState();
         unlockedThisSession = true;
     }
 
     static void lockIfBackgrounded(Context ctx, boolean anyForegroundWindow) {
-        if (authInProgress || anyForegroundWindow || startedActivities > 0) return;
+        if (isAuthInProgress() || anyForegroundWindow || startedActivities > 0) return;
         if (BrowserSettings.isLockIncognitoEnabled(ctx)) {
             unlockedThisSession = false;
         }
     }
 
     static void forceLock() {
-        authInProgress = false;
+        clearPendingAuthState();
         unlockedThisSession = false;
     }
 
     static boolean handleActivityResult(int requestCode, int resultCode) {
         if (requestCode != REQ_INCOGNITO_UNLOCK) return false;
-        authInProgress = false;
+        clearPendingAuthState();
         if (resultCode == Activity.RESULT_OK) {
             unlockedThisSession = true;
         }
@@ -104,11 +139,14 @@ final class IncognitoLockController {
     static void requestUnlock(Activity activity, Runnable onSuccess, Runnable onCancelOrFail) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (!isLocked(activity)) {
+            clearPendingAuthState();
             if (onSuccess != null) onSuccess.run();
             return;
         }
-        if (authInProgress) return;
+        if (isAuthInProgress()) return;
         authInProgress = true;
+        authActivityRef = new WeakReference<>(activity);
+        activeSignal = null;
 
         final Handler mainHandler = new Handler(Looper.getMainLooper());
         if (Build.VERSION.SDK_INT >= 30) {
@@ -155,6 +193,7 @@ final class IncognitoLockController {
         }
 
         final CancellationSignal signal = new CancellationSignal();
+        activeSignal = signal;
         builder.build().authenticate(signal, activity.getMainExecutor(),
                 new BiometricPrompt.AuthenticationCallback() {
                     @Override
@@ -168,7 +207,9 @@ final class IncognitoLockController {
                     @Override
                     public void onAuthenticationError(int errorCode, CharSequence errString) {
                         mainHandler.post(() -> {
-                            authInProgress = false;
+                            if (activeSignal == signal) {
+                                clearPendingAuthState();
+                            }
                             if (onCancelOrFail != null) onCancelOrFail.run();
                         });
                     }
@@ -184,7 +225,7 @@ final class IncognitoLockController {
     private static void launchConfirmCredentialIntent(Activity activity, Runnable onFail) {
         final KeyguardManager km = activity.getSystemService(KeyguardManager.class);
         if (km == null) {
-            authInProgress = false;
+            clearPendingAuthState();
             if (onFail != null) onFail.run();
             return;
         }
@@ -192,14 +233,14 @@ final class IncognitoLockController {
                 activity.getString(R.string.incognito_lock_prompt_title),
                 activity.getString(R.string.incognito_lock_prompt_subtitle));
         if (intent == null) {
-            authInProgress = false;
+            clearPendingAuthState();
             if (onFail != null) onFail.run();
             return;
         }
         try {
             activity.startActivityForResult(intent, REQ_INCOGNITO_UNLOCK);
         } catch (Exception e) {
-            authInProgress = false;
+            clearPendingAuthState();
             if (onFail != null) onFail.run();
         }
     }

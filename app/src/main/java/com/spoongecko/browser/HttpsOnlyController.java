@@ -13,7 +13,9 @@ import java.util.Set;
  */
 final class HttpsOnlyController {
 
-    private static final Set<String> SESSION_HTTP_ALLOW_HOSTS =
+    private static final Set<String> NORMAL_HTTP_ALLOW_HOSTS =
+            Collections.synchronizedSet(new HashSet<>());
+    private static final Set<String> PRIVATE_HTTP_ALLOW_HOSTS =
             Collections.synchronizedSet(new HashSet<>());
 
     private HttpsOnlyController() {}
@@ -31,34 +33,43 @@ final class HttpsOnlyController {
         return url != null && url.regionMatches(true, 0, "https://", 0, 8);
     }
 
-    static boolean shouldUpgrade(Context ctx, String url) {
+    static boolean shouldUpgrade(Context ctx, String url, boolean isPrivate) {
         return BrowserSettings.isHttpsOnlyMode(ctx)
                 && isPublicHttpUrl(url)
-                && !isHostAllowedForSession(url);
+                && !isHostAllowedForSession(url, isPrivate);
     }
 
-    static boolean isHostAllowedForSession(String urlOrHost) {
+    static boolean isHostAllowedForSession(String urlOrHost, boolean isPrivate) {
         final String host = extractNormalizedHost(urlOrHost);
         if (host.isEmpty()) return false;
-        return SESSION_HTTP_ALLOW_HOSTS.contains(host);
+        return allowSet(isPrivate).contains(host);
     }
 
-    static void allowHostForSession(String urlOrHost) {
+    static void allowHostForSession(String urlOrHost, boolean isPrivate) {
         final String host = extractNormalizedHost(urlOrHost);
         if (!host.isEmpty()) {
-            SESSION_HTTP_ALLOW_HOSTS.add(host);
+            allowSet(isPrivate).add(host);
         }
     }
 
-    static void disallowHostForSession(String urlOrHost) {
+    static void disallowHostForSession(String urlOrHost, boolean isPrivate) {
         final String host = extractNormalizedHost(urlOrHost);
         if (!host.isEmpty()) {
-            SESSION_HTTP_ALLOW_HOSTS.remove(host);
+            allowSet(isPrivate).remove(host);
         }
+    }
+
+    static void clearPrivateSessionExceptions() {
+        PRIVATE_HTTP_ALLOW_HOSTS.clear();
     }
 
     static void clearSessionExceptions() {
-        SESSION_HTTP_ALLOW_HOSTS.clear();
+        NORMAL_HTTP_ALLOW_HOSTS.clear();
+        PRIVATE_HTTP_ALLOW_HOSTS.clear();
+    }
+
+    private static Set<String> allowSet(boolean isPrivate) {
+        return isPrivate ? PRIVATE_HTTP_ALLOW_HOSTS : NORMAL_HTTP_ALLOW_HOSTS;
     }
 
     static String toHttps(String httpUrl) {

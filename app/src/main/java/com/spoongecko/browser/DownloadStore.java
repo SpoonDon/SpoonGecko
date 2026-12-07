@@ -13,7 +13,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -74,47 +76,74 @@ final class DownloadStore {
         long maxSeenId = 0;
         long storedNextId = 1;
         final List<DownloadEntry> out = new ArrayList<>();
-        if (!storeFile.exists()) {
-            return new Loaded(1L, out);
-        }
-        try (FileInputStream in = new FileInputStream(storeFile)) {
-            final ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            final byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            final JSONObject root = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
-            storedNextId = Math.max(1L, root.optLong("nextId", 1L));
-            final JSONArray arr = root.optJSONArray("entries");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    final DownloadEntry entry = DownloadEntry.fromJson(arr.optJSONObject(i));
-                    if (entry == null) continue;
-                    if (entry.id > maxSeenId) maxSeenId = entry.id;
-                    if (entry.status.isActive()) {
-                        // Previous run died while downloading/saving: convert to PAUSED if resumable
-                        // partial file exists, otherwise mark FAILED so user can retry.
-                        final File part = new File(partsDir, entry.id + ".part");
-                        if (entry.resumable && part.exists() && part.length() > 0) {
-                            entry.bytesDone = part.length();
-                            entry.status = DownloadEntry.Status.PAUSED;
-                            entry.errorMessage = "Paused when app closed";
-                        } else {
-                            entry.status = DownloadEntry.Status.FAILED;
-                            entry.errorMessage = "Interrupted when app closed";
+        final Set<Long> liveIds = new HashSet<>();
+        if (storeFile.exists()) {
+            try (FileInputStream in = new FileInputStream(storeFile)) {
+                final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                final byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                final JSONObject root = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                storedNextId = Math.max(1L, root.optLong("nextId", 1L));
+                final JSONArray arr = root.optJSONArray("entries");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        final DownloadEntry entry = DownloadEntry.fromJson(arr.optJSONObject(i));
+                        if (entry == null) continue;
+                        liveIds.add(entry.id);
+                        if (entry.id > maxSeenId) maxSeenId = entry.id;
+                        if (entry.status.isActive()) {
+                            // Previous run died while downloading/saving: convert to PAUSED if resumable
+                            // partial file exists, otherwise mark FAILED so user can retry.
+                            final File part = new File(partsDir, entry.id + ".part");
+                            if (entry.resumable && part.exists() && part.length() > 0) {
+                                entry.bytesDone = part.length();
+                                entry.status = DownloadEntry.Status.PAUSED;
+                                entry.errorMessage = "Paused when app closed";
+                            } else {
+                                entry.status = DownloadEntry.Status.FAILED;
+                                entry.errorMessage = "Interrupted when app closed";
+                            }
+                        } else if (entry.status == DownloadEntry.Status.PAUSED) {
+                            final File part = new File(partsDir, entry.id + ".part");
+                            if (part.exists()) {
+                                entry.bytesDone = part.length();
+                            }
                         }
-                    } else if (entry.status == DownloadEntry.Status.PAUSED) {
-                        final File part = new File(partsDir, entry.id + ".part");
-                        if (part.exists()) {
-                            entry.bytesDone = part.length();
-                        }
+                        out.add(entry);
                     }
-                    out.add(entry);
                 }
+            } catch (Exception e) {
+                Log.w(TAG, "loading downloads history failed", e);
             }
-        } catch (Exception e) {
-            Log.w(TAG, "loading downloads history failed", e);
         }
+        pruneOrphanedPartFiles(liveIds);
         return new Loaded(Math.max(storedNextId, maxSeenId + 1), out);
+    }
+
+    private void pruneOrphanedPartFiles(Set<Long> liveIds) {
+        if (!partsDir.isDirectory()) return;
+        final File[] files = partsDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f == null || !f.isFile()) continue;
+            final String name = f.getName();
+            if (!name.endsWith(".part")) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+                continue;
+            }
+            try {
+                final long id = Long.parseLong(name.substring(0, name.length() - 5));
+                if (!liveIds.contains(id)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            } catch (NumberFormatException ignored) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
     }
 
     /** Persists a snapshot asynchronously in strict order, excluding private entries and keeping active/paused + newest entries. */

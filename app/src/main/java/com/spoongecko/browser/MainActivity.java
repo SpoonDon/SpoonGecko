@@ -1522,15 +1522,9 @@ public class MainActivity extends Activity
         if (tabSwitcher != null) tabSwitcher.refresh();   // [TABS]
         updateTabGroupBar();
         updateTabButtonAppearance();
-        boolean hasPrivateTab = false;
-        for (Tab candidate : tabManager.getTabs()) {
-            if (candidate.isPrivate) {
-                hasPrivateTab = true;
-                break;
-            }
-        }
-        if (!hasPrivateTab) {
+        if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateFinishedEntries();
+            HttpsOnlyController.clearPrivateSessionExceptions();
         }
         syncIncognitoNotification(this);
         updateIncognitoLockUi();
@@ -3760,6 +3754,10 @@ public class MainActivity extends Activity
             tabManager.closeAll();
         }
         syncIncognitoNotification(this);
+        if (!hasPrivateTabAcrossWindows()) {
+            DownloadEngine.get(this).clearPrivateFinishedEntries();
+            HttpsOnlyController.clearPrivateSessionExceptions();
+        }
         if (!lastWindow) {
             // The listener may have been this window's: hand it to a window that is still open,
             // and forget the media of the tabs that were just closed.
@@ -3905,7 +3903,7 @@ public class MainActivity extends Activity
 
         if ((isHttp || isHttps) && !isLocal) {
             final boolean httpsOnlyOn = BrowserSettings.isHttpsOnlyMode(this);
-            final boolean bypassed = httpsOnlyOn && HttpsOnlyController.isHostAllowedForSession(url);
+            final boolean bypassed = httpsOnlyOn && HttpsOnlyController.isHostAllowedForSession(url, t.isPrivate);
             final int httpsTextRes = bypassed ? R.string.site_info_https_only_bypassed
                     : (httpsOnlyOn ? R.string.site_info_https_only_on : R.string.site_info_https_only_off);
             final TextView httpsLabel = BrowserDialogs.glassMessage(this, getString(httpsTextRes));
@@ -3924,7 +3922,7 @@ public class MainActivity extends Activity
                 ublp.topMargin = BrowserDialogs.dp(this, 12);
                 upgradeBtn.setOnClickListener(v -> {
                     closeDialog(siteInfoDialog);
-                    HttpsOnlyController.disallowHostForSession(url);
+                    HttpsOnlyController.disallowHostForSession(url, t.isPrivate);
                     final String httpsTarget = HttpsOnlyController.toHttps(url);
                     if (httpsTarget != null) {
                         navigateToUrl(httpsTarget);
@@ -4267,12 +4265,16 @@ public class MainActivity extends Activity
         return false;
     }
 
-    private static boolean hasLockedPrivateTabs(Context ctx) {
-        if (!IncognitoLockController.isLocked(ctx)) return false;
+    private static boolean hasPrivateTabAcrossWindows() {
         for (MainActivity w : WINDOWS) {
             if (w != null && !w.destroying && w.windowHasPrivateTab()) return true;
         }
         return false;
+    }
+
+    private static boolean hasLockedPrivateTabs(Context ctx) {
+        if (!IncognitoLockController.isLocked(ctx)) return false;
+        return hasPrivateTabAcrossWindows();
     }
 
     private boolean isActiveTabPrivacyLocked() {
@@ -4830,7 +4832,9 @@ public class MainActivity extends Activity
                 w.updateIncognitoLockUi();
             }
             IncognitoLockController.unlockForSession();
+            HttpsOnlyController.clearPrivateSessionExceptions();
             if (appCtx != null) {
+                DownloadEngine.get(appCtx).clearPrivateFinishedEntries();
                 syncIncognitoNotification(appCtx);
             }
         });

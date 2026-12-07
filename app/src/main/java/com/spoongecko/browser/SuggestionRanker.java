@@ -82,7 +82,7 @@ final class SuggestionRanker {
         int end = s.length();
         for (int i = 0; i < s.length(); i++) {
             final char c = s.charAt(i);
-            if (c == '/' || c == '?' || c == '#') { end = i; break; }
+            if (c == '/' || c == '\\' || c == '?' || c == '#') { end = i; break; }
         }
         String host = s.substring(0, end);
         final int at = host.lastIndexOf('@');          // user:password@host

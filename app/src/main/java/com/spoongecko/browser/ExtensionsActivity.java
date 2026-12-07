@@ -488,13 +488,6 @@ public class ExtensionsActivity extends Activity {
             toast("Unsupported file source");
             return;
         }
-        if (ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
-            try {
-                getContentResolver().takePersistableUriPermission(
-                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (RuntimeException ignored) {
-            }
-        }
         if (requestCode == REQ_BACKUP) {
             writeBackup(uri);
         } else if (requestCode == REQ_RESTORE) {
@@ -510,21 +503,27 @@ public class ExtensionsActivity extends Activity {
                 return;
             }
             toast("Preparing extension…");
-            ioExecutor.execute(() -> {
-                try {
-                    final File xpi = copyStreamToCache(openedStream);
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) {
-                            ExtensionManager.get().installFromFile(xpi, null);
-                        } else {
-                            xpi.delete();
-                        }
-                    });
-                } catch (Exception e) {
-                    Log.w(TAG, "file install failed", e);
-                    runOnUiThread(() -> toast("Could not read the selected file"));
-                }
-            });
+            try {
+                ioExecutor.execute(() -> {
+                    try {
+                        final File xpi = copyStreamToCache(openedStream);
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                ExtensionManager.get().installFromFile(xpi, null);
+                            } else {
+                                //noinspection ResultOfMethodCallIgnored
+                                xpi.delete();
+                            }
+                        });
+                    } catch (Exception e) {
+                        Log.w(TAG, "file install failed", e);
+                        runOnUiThread(() -> toast("Could not read the selected file"));
+                    }
+                });
+            } catch (RuntimeException e) {
+                try { openedStream.close(); } catch (Exception ignored) {}
+                toast("Could not read the selected file");
+            }
         }
     }
 
@@ -541,7 +540,7 @@ public class ExtensionsActivity extends Activity {
         final String json = ExtensionManager.get().buildBackupJson();
         if (json == null) { toast("Backup failed"); return; }
         ioExecutor.execute(() -> {
-            try (OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+            try (OutputStream out = openTruncatingOutputStream(uri)) {
                 if (out == null) {
                     runOnUiThread(() -> {
                         if (!isFinishing() && !isDestroyed()) toast("Backup failed");
@@ -560,6 +559,15 @@ public class ExtensionsActivity extends Activity {
                 });
             }
         });
+    }
+
+    private OutputStream openTruncatingOutputStream(Uri uri) throws Exception {
+        final ContentResolver cr = getContentResolver();
+        try {
+            return cr.openOutputStream(uri, "wt");
+        } catch (Exception ignored) {
+            return cr.openOutputStream(uri, "w");
+        }
     }
 
     private void readRestore(Uri uri) {

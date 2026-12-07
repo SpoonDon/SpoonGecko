@@ -528,6 +528,10 @@ final class DownloadEngine {
 
     private void fetch(final ActiveJob job) {
         final DownloadEntry e = job.entry;
+        if (job.request == null || !isHttpUrl(job.request.url)) {
+            fail(job, "Unsupported download URL");
+            return;
+        }
         final File partFile = store.partFileFor(e.id);
         final long existingBytes = (e.resumable && partFile.exists()) ? partFile.length() : 0L;
         e.bytesDone = existingBytes;
@@ -1328,8 +1332,17 @@ final class DownloadEngine {
 
     private static boolean isHttpUrl(String url) {
         if (url == null) return false;
-        final String lower = url.toLowerCase(Locale.ROOT);
-        return lower.startsWith("http://") || lower.startsWith("https://");
+        final String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            final char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return false;
+        }
+        final Uri parsed = Uri.parse(trimmed);
+        final String scheme = parsed.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        final String host = parsed.getHost();
+        return host != null && !host.trim().isEmpty();
     }
 
     private static String header(Map<String, String> headers, String lowerCaseName) {

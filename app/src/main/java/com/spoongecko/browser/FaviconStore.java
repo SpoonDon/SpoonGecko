@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -117,7 +118,7 @@ public final class FaviconStore {
     public static String originKey(String url) {
         if (url == null) return null;
         final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return null;
+        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return null;
         final Uri uri;
         try {
             uri = Uri.parse(trimmed);
@@ -128,16 +129,23 @@ public final class FaviconStore {
         if (scheme == null) return null;
         final String lowerScheme = scheme.toLowerCase(Locale.ROOT);
         if (!"http".equals(lowerScheme) && !"https".equals(lowerScheme)) return null;
-        final String host = uri.getHost();
-        if (host == null || host.trim().isEmpty()) return null;
-        final String lowerHost = host.trim().toLowerCase(Locale.ROOT);
+        final String host = LocalAddress.hostOf(trimmed);
+        if (host == null || host.isEmpty()) return null;
+        String uriHost = uri.getHost();
+        if (uriHost == null || uriHost.trim().isEmpty()) return null;
+        uriHost = uriHost.trim().toLowerCase(Locale.ROOT);
+        if (uriHost.startsWith("[") && uriHost.endsWith("]") && uriHost.length() > 2) {
+            uriHost = uriHost.substring(1, uriHost.length() - 1);
+        }
+        if (!host.equals(uriHost)) return null;
         final int port = uri.getPort();
         final boolean includePort = port > 0
                 && !(("http".equals(lowerScheme) && port == 80)
                 || ("https".equals(lowerScheme) && port == 443));
+        final String hostPart = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
         return includePort
-                ? lowerScheme + "://" + lowerHost + ":" + port
-                : lowerScheme + "://" + lowerHost;
+                ? lowerScheme + "://" + hostPart + ":" + port
+                : lowerScheme + "://" + hostPart;
     }
 
     public Bitmap getCachedMemory(String pageUrl) {
@@ -174,10 +182,16 @@ public final class FaviconStore {
             return;
         }
 
-        final String cleanIcon = sanitizeIconCandidate(iconUrl);
-        final String cleanFallback = sanitizeIconCandidate(
+        final String rawCleanIcon = sanitizeIconCandidate(iconUrl);
+        final String cleanIcon = isAllowedIconForPage(pageUrl, rawCleanIcon) ? rawCleanIcon : null;
+        final String rawFallback = sanitizeIconCandidate(
                 fallbackUrl != null && !fallbackUrl.isEmpty()
                         ? fallbackUrl : (origin + "/favicon.ico"));
+        final String cleanFallback = isAllowedIconForPage(pageUrl, rawFallback) ? rawFallback : null;
+        if (cleanIcon == null && cleanFallback == null) {
+            if (callback != null) main.post(() -> callback.accept(null));
+            return;
+        }
 
         if (isPrivate) {
             // Incognito: isolated in-RAM-only fetch, zero cache reads or disk persistence.
@@ -566,14 +580,17 @@ public final class FaviconStore {
             if (!cacheDir.exists() && !cacheDir.mkdirs() && !cacheDir.isDirectory()) return;
             final File dest = fileForOrigin(origin);
             if (dest == null) return;
-            final File tmp = new File(cacheDir, dest.getName() + ".tmp");
+            final File tmp = new File(cacheDir, dest.getName() + "." + UUID.randomUUID() + ".tmp");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 if (bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)) {
                     fos.flush();
-                    //noinspection ResultOfMethodCallIgnored
-                    tmp.renameTo(dest);
-                    //noinspection ResultOfMethodCallIgnored
-                    dest.setLastModified(System.currentTimeMillis());
+                    if (!tmp.renameTo(dest)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                    } else {
+                        //noinspection ResultOfMethodCallIgnored
+                        dest.setLastModified(System.currentTimeMillis());
+                    }
                 } else {
                     //noinspection ResultOfMethodCallIgnored
                     tmp.delete();
@@ -593,7 +610,7 @@ public final class FaviconStore {
         }
         ioPool.execute(() -> {
             try {
-                final File[] files = cacheDir.listFiles();
+                final File[] files = cacheDir.listFiles((dir, name) -> name != null && name.endsWith(".png"));
                 if (files != null && files.length > DISK_MAX_FILES) {
                     Arrays.sort(files, Comparator.comparingLong(File::lastModified));
                     final int removeCount = files.length - DISK_PRUNE_TARGET;
@@ -642,15 +659,94 @@ public final class FaviconStore {
         }
     }
 
+    private static boolean isAllowedIconForPage(String pageUrl, String iconUrl) {
+        if (iconUrl == null || iconUrl.isEmpty()) return false;
+        if (iconUrl.regionMatches(true, 0, "data:", 0, 5)) return true;
+        final String iconHost = LocalAddress.hostOf(iconUrl);
+        if (iconHost == null || iconHost.isEmpty()) return false;
+        if (!isPrivateOrLocalTargetHost(iconHost)) return true;
+        final String pageHost = LocalAddress.hostOf(pageUrl);
+        return pageHost != null && pageHost.equals(iconHost);
+    }
+
+    private static boolean isPrivateOrLocalTargetHost(String host) {
+        if (host == null || host.isEmpty()) return true;
+        final byte[] ip = LocalAddress.ipBytes(host);
+        if (ip != null) {
+            if (LocalAddress.isLocalNetworkIp(ip)) return true;
+            return isLoopbackOrUnspecifiedIp(ip);
+        }
+        return LocalAddress.isLocalHostname(host);
+    }
+
+    private static boolean isLoopbackOrUnspecifiedIp(byte[] ip) {
+        if (ip.length == 4) {
+            final int b0 = ip[0] & 0xff;
+            return b0 == 127 || b0 == 0;
+        }
+        if (ip.length == 16) {
+            boolean v4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (ip[i] != 0) {
+                    v4Mapped = false;
+                    break;
+                }
+            }
+            if (v4Mapped && (ip[10] & 0xff) == 0xff && (ip[11] & 0xff) == 0xff) {
+                final int b0 = ip[12] & 0xff;
+                return b0 == 127 || b0 == 0;
+            }
+            boolean allZero = true;
+            for (int i = 0; i < 15; i++) {
+                if (ip[i] != 0) {
+                    allZero = false;
+                    break;
+                }
+            }
+            final int last = ip[15] & 0xff;
+            return allZero && (last == 0 || last == 1);
+        }
+        return false;
+    }
+
+    private static boolean hasControlOrWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasUserInfoInHttpAuthority(String url) {
+        final int schemeIdx = url.indexOf("://");
+        if (schemeIdx < 0) return false;
+        final int start = schemeIdx + 3;
+        int end = url.length();
+        for (int i = start; i < url.length(); i++) {
+            final char c = url.charAt(i);
+            if (c == '/' || c == '\\' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        return url.substring(start, end).indexOf('@') >= 0;
+    }
+
     private static String sanitizeIconCandidate(String raw) {
         if (raw == null) return null;
         final String trimmed = raw.trim();
         if (trimmed.isEmpty()) return null;
         final String lower = trimmed.toLowerCase(Locale.ROOT);
         if (lower.startsWith("data:image/svg+xml")) return null;
-        if (!lower.startsWith("http://") && !lower.startsWith("https://") && !lower.startsWith("data:image/")) {
+        if (lower.startsWith("data:image/")) return trimmed;
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
             return null;
         }
+        if (hasControlOrWhitespace(trimmed) || hasUserInfoInHttpAuthority(trimmed)) {
+            return null;
+        }
+        final String host = LocalAddress.hostOf(trimmed);
+        if (host == null || host.isEmpty()) return null;
         final int q = lower.indexOf('?');
         final int h = lower.indexOf('#');
         int pathEnd = lower.length();
