@@ -532,18 +532,13 @@ public class MainActivity extends Activity
                         && screen != null
                         && !screen.isHomePanelVisible()
                         && fullScreenTab == null
-                        && t != null
-                        && !t.awaitingOpen
-                        && t.session.isOpen()
-                        && t.url != null
-                        && !t.url.isEmpty()
+                        && canReloadTab(t)
                         && t.scrollY <= 6;
             });
             pullRefresh.setOnRefreshListener(() -> {
                 final Tab t = tabManager == null ? null : tabManager.getActiveTab();
-                if (t != null && !t.awaitingOpen && t.session.isOpen()
-                        && t.url != null && !t.url.isEmpty()) {
-                    t.session.reload();
+                if (canReloadTab(t)) {
+                    reloadTab(t);
                 } else if (pullRefresh != null) {
                     pullRefresh.setRefreshing(false);
                 }
@@ -788,6 +783,7 @@ public class MainActivity extends Activity
                 skipNextUrlRevertOnBlur = false;
                 screen.hideKeyboard();
                 suggestions.hide();
+                updateToolbarState();
                 return true;
             }
             return false;
@@ -807,6 +803,7 @@ public class MainActivity extends Activity
                     navigateToUrl(BrowserSettings.searchUrlForQuery(MainActivity.this, q));
                     searchBar.setText("");
                     searchBar.clearFocus();
+                    updateToolbarState();
                 }
                 screen.hideKeyboard();
                 return true;
@@ -1022,7 +1019,12 @@ public class MainActivity extends Activity
         tab.session.open(sRuntime);
         final String url = tab.reloadOnOpen;
         tab.reloadOnOpen = null;
-        if (url != null && !url.isEmpty()) tab.session.loadUri(url);
+        if (url != null && !url.isEmpty()) {
+            tab.pendingLoadUrl = url;
+            tab.failedUrl = null;
+            tab.hasLoadError = false;
+            tab.session.loadUri(url);
+        }
     }
 
     private void restoreTabs(Bundle savedInstanceState) {
@@ -1121,7 +1123,7 @@ public class MainActivity extends Activity
 
     private boolean isActiveTabEmpty() {
         Tab t = tabManager.getActiveTab();
-        return t == null || t.url == null || t.url.isEmpty();
+        return TextUtils.isEmpty(displayUrlForTab(t));
     }
 
     /**
@@ -1275,6 +1277,9 @@ public class MainActivity extends Activity
         if (findInPage != null && findInPage.isVisible()) findInPage.close();
         clearBarFocusIfFocused();
         t.url = "";
+        t.hasLoadError = false;
+        t.failedUrl = null;
+        t.pendingLoadUrl = null;
         t.favicon = null;
         t.faviconOrigin = null;
         t.session.loadUri("about:blank");
@@ -1300,6 +1305,9 @@ public class MainActivity extends Activity
         if (findInPage != null && findInPage.isVisible()) findInPage.close();
         clearBarFocusIfFocused();
         t.url = "";
+        t.hasLoadError = false;
+        t.failedUrl = null;
+        t.pendingLoadUrl = null;
         t.favicon = null;
         t.faviconOrigin = null;
         t.session.load(new GeckoSession.Loader().uri("about:blank")
@@ -1375,6 +1383,13 @@ public class MainActivity extends Activity
             IncognitoLockController.requestUnlock(this, this::onIncognitoUnlocked, null);
             return;
         }
+        if (url != null && !url.isEmpty()
+                && !"about:blank".equals(url)
+                && !ErrorPages.isErrorPageUri(url)) {
+            t.pendingLoadUrl = url;
+            t.failedUrl = null;
+            t.hasLoadError = false;
+        }
         screen.showHomePanel(false);
         t.session.loadUri(url);
     }
@@ -1391,6 +1406,53 @@ public class MainActivity extends Activity
         }
     }
 
+    private static String reloadableFailedUrl(Tab t) {
+        if (t == null || !t.hasLoadError) return null;
+        if (!TextUtils.isEmpty(t.failedUrl)
+                && !"about:blank".equals(t.failedUrl)
+                && !ErrorPages.isErrorPageUri(t.failedUrl)) {
+            return t.failedUrl;
+        }
+        if (!TextUtils.isEmpty(t.url)
+                && !"about:blank".equals(t.url)
+                && !ErrorPages.isErrorPageUri(t.url)) {
+            return t.url;
+        }
+        return null;
+    }
+
+    private static String displayUrlForTab(Tab t) {
+        if (t == null) return "";
+        if (!TextUtils.isEmpty(t.pendingLoadUrl)) return t.pendingLoadUrl;
+        final String failed = reloadableFailedUrl(t);
+        if (failed != null) return failed;
+        return t.url == null ? "" : t.url;
+    }
+
+    private boolean canReloadTab(Tab t) {
+        if (t == null || t.awaitingOpen || !t.session.isOpen()) return false;
+        return !TextUtils.isEmpty(displayUrlForTab(t));
+    }
+
+    private void reloadTab(Tab t) {
+        if (t == null || t.awaitingOpen || !t.session.isOpen()) return;
+        final String failedTarget = reloadableFailedUrl(t);
+        if (failedTarget != null) {
+            t.pendingLoadUrl = failedTarget;
+            t.session.loadUri(failedTarget);
+            return;
+        }
+        if (!TextUtils.isEmpty(t.pendingLoadUrl)
+                && !"about:blank".equals(t.pendingLoadUrl)
+                && !ErrorPages.isErrorPageUri(t.pendingLoadUrl)) {
+            t.session.loadUri(t.pendingLoadUrl);
+            return;
+        }
+        if (!TextUtils.isEmpty(t.url)) {
+            t.session.reload();
+        }
+    }
+
     // ------------------------------------------------------------------
     // Toolbar / tab count
     // ------------------------------------------------------------------
@@ -1402,14 +1464,15 @@ public class MainActivity extends Activity
             final boolean locked = isActiveTabPrivacyLocked();
             boolean fwd = !locked && t != null && t.canGoForward;
             syncForwardButtonState(fwd);
-            // [F14] Always mirror tab.url into the bar — also when empty —
-            // so a stale "about:blank" can never survive there.
+            // [F14] Always mirror tab.url (or active pending/failed URL) into the bar — also when empty —
+            // so a stale "about:blank" or prior page URL can never survive there.
+            final String shownUrl = displayUrlForTab(t);
             if (locked) {
                 if (!urlBar.hasFocus() && urlBar.getText().length() > 0) {
                     suggestions.setText("");
                 }
-            } else if (t != null && !urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), t.url)) {
-                suggestions.setText(t.url);
+            } else if (t != null && !urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), shownUrl)) {
+                suggestions.setText(shownUrl);
             }
             updateUrlBarDecorations();
         });
@@ -1515,8 +1578,9 @@ public class MainActivity extends Activity
         CompositorController cc = tab.session.getCompositorController();
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
         suggestions.hide();
-        screen.showHomePanel(tab.url.isEmpty());
-        syncTabFaviconOrigin(tab, tab.url, !tab.isPrivate);
+        final String tabUrl = displayUrlForTab(tab);
+        screen.showHomePanel(tabUrl.isEmpty());
+        syncTabFaviconOrigin(tab, tabUrl, !tab.isPrivate && !tab.hasLoadError);
         updateUrlFavicon();
         updateToolbarState();
         updateTabCount();
@@ -1798,8 +1862,8 @@ public class MainActivity extends Activity
     @Override public void onReload() {
         if (isActiveTabPrivacyLocked() || screen == null || screen.isHomePanelVisible()) return;
         Tab t = tabManager == null ? null : tabManager.getActiveTab();
-        if (t != null && !t.awaitingOpen && t.session.isOpen() && !TextUtils.isEmpty(t.url)) {
-            t.session.reload();
+        if (canReloadTab(t)) {
+            reloadTab(t);
         }
     }
     @Override public boolean canGoHome() {
@@ -1944,6 +2008,7 @@ public class MainActivity extends Activity
                 tabManager.addTabToGroup(t, existing.id);
             }
         }
+        t.pendingLoadUrl = trimmed;
         t.session.loadUri(trimmed);
         persistAllTabs();
     }
@@ -1974,6 +2039,7 @@ public class MainActivity extends Activity
                         pair);
             }
         }
+        t.pendingLoadUrl = trimmed;
         t.session.loadUri(trimmed);
         persistAllTabs();
     }
@@ -2002,10 +2068,17 @@ public class MainActivity extends Activity
         persistAllTabs();   // coalesced save, so the choice survives a restart
         android.widget.Toast.makeText(this, on ? "Desktop site" : "Mobile site",
                 android.widget.Toast.LENGTH_SHORT).show();
-        if (t.url == null || t.url.isEmpty()) return;     // nothing loaded: applies to the next page
+        final String targetUrl = reloadableFailedUrl(t) != null
+                ? reloadableFailedUrl(t)
+                : (!TextUtils.isEmpty(t.pendingLoadUrl) ? t.pendingLoadUrl : t.url);
+        if (targetUrl == null || targetUrl.isEmpty()) return;     // nothing loaded: applies to the next page
         // Switching back to mobile: YouTube's "?app=desktop" would keep the desktop layout.
-        final String cleaned = on ? null : DesktopMode.mobileReloadTarget(t.url);
-        DesktopMode.reloadWithNewAgent(t.session, cleaned != null ? cleaned : t.url);
+        final String cleaned = on ? null : DesktopMode.mobileReloadTarget(targetUrl);
+        final String finalTarget = cleaned != null ? cleaned : targetUrl;
+        t.pendingLoadUrl = finalTarget;
+        t.failedUrl = null;
+        t.hasLoadError = false;
+        DesktopMode.reloadWithNewAgent(t.session, finalTarget);
     }
 
     // ------------------------------------------------------------------
@@ -2065,6 +2138,7 @@ public class MainActivity extends Activity
         skipNextUrlRevertOnBlur = false;
         screen.hideKeyboard();
         suggestions.hide();
+        updateToolbarState();
     }
 
     @Override
@@ -2074,8 +2148,7 @@ public class MainActivity extends Activity
                 skipNextUrlRevertOnBlur = false;
             } else if (tabManager != null && urlBar != null && suggestions != null) {
                 final Tab t = tabManager.getActiveTab();
-                final String restore = (isActiveTabPrivacyLocked() || t == null || t.url == null)
-                        ? "" : t.url;
+                final String restore = isActiveTabPrivacyLocked() ? "" : displayUrlForTab(t);
                 if (!TextUtils.equals(urlBar.getText(), restore)) {
                     suggestions.setText(restore);
                 }
@@ -2249,7 +2322,10 @@ public class MainActivity extends Activity
             @Override public void openItself() {
                 t.awaitingOpen = false;
                 t.session.open(sRuntime);
-                if (t.pendingUrl != null && !t.pendingUrl.isEmpty()) t.session.loadUri(t.pendingUrl);
+                if (t.pendingUrl != null && !t.pendingUrl.isEmpty()) {
+                    t.pendingLoadUrl = t.pendingUrl;
+                    t.session.loadUri(t.pendingUrl);
+                }
                 tabManager.notifyTabsChanged();
                 if (activateOnOpen) tabManager.notifyActiveChanged();
             }
@@ -2327,6 +2403,26 @@ public class MainActivity extends Activity
         // [BACK] A Back/Forward step that lands on the blank home entry shows the home panel
         // (it used to leave an empty black page); landing on a page hides it.
         if (afterHistoryStep) screen.showHomePanel(url == null || url.isEmpty());
+        updateUrlFavicon();
+        updateTabGroupBar();
+    }
+
+    @Override public void onTabLoadError(Tab tab, String failedUrl) {
+        if (destroying || tab == null || tabManager == null) return;
+        syncTabFaviconOrigin(tab, failedUrl, false);
+        if (tab != tabManager.getActiveTab()) {
+            final Tab active = tabManager.getActiveTab();
+            if (active != null && active.groupId != null && active.groupId.equals(tab.groupId)) {
+                updateTabGroupBar();
+            }
+            return;
+        }
+        if (pullRefresh != null) pullRefresh.setRefreshing(false);
+        screen.showHomePanel(false);
+        final String shownUrl = displayUrlForTab(tab);
+        if (!urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), shownUrl)) {
+            suggestions.setText(shownUrl);
+        }
         updateUrlFavicon();
         updateTabGroupBar();
     }
@@ -2437,9 +2533,15 @@ public class MainActivity extends Activity
     }
 
     private void cancelLocalNetworkRequest() {
+        final String cancelled = pendingLocalNetworkUrl;
         pendingLocalNetworkUrl = null;
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        if (t != null && cancelled != null && cancelled.equals(t.pendingLoadUrl)) {
+            t.pendingLoadUrl = null;
+        }
         // navigateToUrl() hides the home panel before the load is held back; put it back.
         screen.showHomePanel(isActiveTabEmpty());
+        updateToolbarState();
     }
 
     private void showLocalNetworkDenied(final String url) {
@@ -2640,8 +2742,10 @@ public class MainActivity extends Activity
         tabManager.replaceSession(tab, state);
         tab.priorityHigh = false;          // the new session starts at the default priority
         tab.historyStepPending = false;
-        tab.reloadOnOpen = (tab.latestState == null && tab.url != null && !tab.url.isEmpty())
-                ? tab.url : null;
+        final String failedOnKill = reloadableFailedUrl(tab);
+        tab.reloadOnOpen = failedOnKill != null
+                ? failedOnKill
+                : (tab.latestState == null && tab.url != null && !tab.url.isEmpty() ? tab.url : null);
         if (tab.desktopMode) DesktopMode.apply(tab.session, true);   // before the session opens
         attachDelegates(tab);
         tabManager.notifyTabsChanged();    // the tab switcher and the media bookkeeping follow
@@ -2656,7 +2760,7 @@ public class MainActivity extends Activity
         // onTabsChanged() already auto-creates a replacement when the LAST tab
         // closes — so a content-process crash used to leave one extra empty
         // tab (or even two) behind.
-        final String lastUrl = tab == null ? null : tab.url;
+        final String lastUrl = tab == null ? null : displayUrlForTab(tab);
         int idx = tabManager.getTabs().indexOf(tab);
         if (idx >= 0) tabManager.closeTab(idx);
         if (tabManager.count() == 0) {
@@ -2664,6 +2768,7 @@ public class MainActivity extends Activity
             // page that was on screen when the content process died.
             Tab t = tabManager.getActiveTab();
             if (t != null && lastUrl != null && !lastUrl.isEmpty()) {
+                t.pendingLoadUrl = lastUrl;
                 t.session.loadUri(lastUrl);
             }
         }
@@ -2759,7 +2864,7 @@ public class MainActivity extends Activity
         final boolean focused = urlBar.hasFocus();
         final boolean onHome = screen.isHomePanelVisible();
         final boolean locked = isActiveTabPrivacyLocked();
-        final String tabUrl = t != null && t.url != null ? t.url : "";
+        final String tabUrl = displayUrlForTab(t);
         final boolean hasUrl = !TextUtils.isEmpty(tabUrl);
 
         final float density = getResources().getDisplayMetrics().density;
@@ -3027,18 +3132,29 @@ public class MainActivity extends Activity
         if (requestCode == REQ_LOCAL_NETWORK) {
             final String url = pendingLocalNetworkUrl;
             pendingLocalNetworkUrl = null;
+            Tab t = tabManager == null ? null : tabManager.getActiveTab();
             if (grantResults.length == 0) {                  // request interrupted: treat as cancelled
+                if (t != null && url != null && url.equals(t.pendingLoadUrl)) {
+                    t.pendingLoadUrl = null;
+                }
                 screen.showHomePanel(isActiveTabEmpty());
+                updateToolbarState();
                 return;
             }
             if (grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                Tab t = tabManager.getActiveTab();
                 if (t != null && url != null) {
+                    t.pendingLoadUrl = url;
+                    t.failedUrl = null;
+                    t.hasLoadError = false;
                     screen.showHomePanel(false);
                     t.session.loadUri(url);
                 }
             } else {
+                if (t != null && url != null && url.equals(t.pendingLoadUrl)) {
+                    t.pendingLoadUrl = null;
+                }
                 screen.showHomePanel(isActiveTabEmpty());
+                updateToolbarState();
                 showLocalNetworkDenied(url);
             }
             return;
@@ -3367,6 +3483,9 @@ public class MainActivity extends Activity
             retryAfterSettingsUrl = null;
             Tab active = tabManager == null ? null : tabManager.getActiveTab();
             if (active != null && LocalNetworkAccess.isGranted(this)) {
+                active.pendingLoadUrl = url;
+                active.failedUrl = null;
+                active.hasLoadError = false;
                 screen.showHomePanel(false);
                 active.session.loadUri(url);
             }

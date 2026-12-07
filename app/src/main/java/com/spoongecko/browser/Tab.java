@@ -57,6 +57,10 @@ public class Tab {
     public boolean hasContent = false;
     /** Set when onLoadError fires for the current navigation; cleared on the next non-error load. */
     public boolean hasLoadError = false;
+    /** Exact URI of the latest failed load on this tab, so Reload retries it instead of a stale history entry. */
+    public String failedUrl;
+    /** Latest URI explicitly requested on this tab while a load is pending. */
+    public String pendingLoadUrl;
     /** Last reported vertical scroll offset (px) from GeckoSession.ScrollDelegate. */
     public volatile int scrollY = 0;
     /**

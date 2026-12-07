@@ -56,6 +56,7 @@ public final class BrowserDelegates {
                 GeckoSession.PermissionDelegate.MediaSource[] audio,
                 GeckoSession.PermissionDelegate.MediaCallback callback);    // [H3]
         void onTabLocationChanged(Tab tab, String url);                      // [H4]
+        void onTabLoadError(Tab tab, String failedUrl);
         void openExternalUri(String uri);                                    // [M3]
         void downloadFile(String url, String mime, String contentDisposition); // [M3]
         void onSessionGone(Tab tab, boolean crashed);                        // [M9]
@@ -132,6 +133,8 @@ public final class BrowserDelegates {
             public void onPageStart(GeckoSession sess, String url) {
                 if (url == null || url.startsWith("about:") || ErrorPages.isErrorPageUri(url)) return;
                 tab.url = url;
+                tab.pendingLoadUrl = url;
+                tab.failedUrl = null;
                 tab.scrollY = 0;
                 tab.hasLoadError = false;
                 disarmedTop[0] = false;
@@ -167,6 +170,8 @@ public final class BrowserDelegates {
                 if (success && !tab.hasLoadError) {
                     tab.deaths = 0;
                     tab.lastDeathAt = 0L;
+                    tab.failedUrl = null;
+                    tab.pendingLoadUrl = null;
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
                     tab.pendingHttpsBypassUrl = null;
@@ -234,6 +239,7 @@ public final class BrowserDelegates {
             // system DownloadManager via the host.
             @Override
             public void onExternalResponse(GeckoSession sess, WebResponse response) {
+                tab.pendingLoadUrl = null;
                 final String uri = response.uri;
                 final String mime = header(response, "content-type");
                 final String disposition = header(response, "content-disposition");
@@ -337,11 +343,16 @@ public final class BrowserDelegates {
                 // [LAN] Never let the data: URI of our own error page leak into the
                 // URL bar / saved tab URL; the failed address stays shown instead.
                 if (ErrorPages.isErrorPageUri(url)) return;
+                final boolean isBlank = "about:blank".equals(url);
+                if (!isBlank || tab.historyStepPending) {
+                    tab.pendingLoadUrl = null;
+                }
                 tab.hasLoadError = false;
+                tab.failedUrl = null;
                 // [F14] tab.url is the sanitized value ("" for about:blank);
                 // the URL bar must receive THAT, not the raw url — otherwise
                 // every fresh tab left "about:blank" sitting in the bar.
-                tab.url = "about:blank".equals(url) ? "" : url;
+                tab.url = isBlank ? "" : url;
                 if (tab == host.getTabManager().getActiveTab()) {
                     activity.runOnUiThread(() -> host.onTabLocationChanged(tab, tab.url));
                 }
@@ -387,16 +398,21 @@ public final class BrowserDelegates {
                             && tab.httpsUpgradeTargetUrl != null
                             && HttpsOnlyController.sameHost(uri, tab.httpsUpgradeTargetUrl)
                             && !HttpsOnlyController.isHostAllowedForSession(uri)) {
+                        final String retryHttpsUrl = tab.httpsUpgradeTargetUrl != null
+                                ? tab.httpsUpgradeTargetUrl
+                                : HttpsOnlyController.toHttps(uri);
                         tab.httpsUpgradeSourceUrl = null;
                         tab.httpsUpgradeTargetUrl = null;
                         tab.pendingHttpsBypassUrl = uri;
                         tab.pendingHttpsBypassHost = LocalAddress.hostOf(uri);
                         tab.hasLoadError = true;
+                        tab.failedUrl = retryHttpsUrl;
+                        tab.pendingLoadUrl = null;
                         tab.url = uri;
                         activity.runOnUiThread(() -> {
                             if (sess == tab.session) {
-                                sess.loadUri(ErrorPages.buildHttpsOnly(uri));
-                                host.onTabLocationChanged(tab, uri);
+                                sess.loadUri(ErrorPages.buildHttpsOnly(uri, retryHttpsUrl));
+                                host.onTabLoadError(tab, uri);
                             }
                         });
                         return GeckoResult.deny();
@@ -407,6 +423,7 @@ public final class BrowserDelegates {
                         tab.httpsUpgradeTargetUrl = upgraded;
                         tab.pendingHttpsBypassUrl = null;
                         tab.pendingHttpsBypassHost = null;
+                        tab.pendingLoadUrl = upgraded;
                         tab.url = uri;
                         activity.runOnUiThread(() -> {
                             if (sess == tab.session) {
@@ -420,12 +437,14 @@ public final class BrowserDelegates {
                     // Typed addresses and loads the app starts itself are never touched.
                     if (DownloadPolicy.shouldInterceptNavigation(activity, uri,
                             !request.isDirectNavigation && request.triggerUri != null)) {
+                        tab.pendingLoadUrl = null;
                         final String referrer = request.triggerUri;
                         activity.runOnUiThread(() -> host.onDownloadLink(uri, referrer));
                         return GeckoResult.deny();
                     }
                     return null;   // null == ALLOW (unhandled)
                 }
+                tab.pendingLoadUrl = null;
                 activity.runOnUiThread(() -> host.openExternalUri(uri));
                 return GeckoResult.deny();
             }
@@ -439,26 +458,30 @@ public final class BrowserDelegates {
             public GeckoResult<String> onLoadError(
                     GeckoSession sess, String uri, WebRequestError error) {
                 tab.hasLoadError = true;
+                final String rawUri = sanitizeFailedUri(uri);
+                final String pendingFallback = sanitizeFailedUri(tab.pendingLoadUrl);
+                final String failedTarget = rawUri != null ? rawUri : pendingFallback;
+                tab.pendingLoadUrl = null;
                 try {
                     final boolean blocked = ErrorPages.isLocalNetworkBlocked(
-                            LocalNetworkAccess.isMissing(activity), uri, error);
-                    if (blocked && uri != null) {
+                            LocalNetworkAccess.isMissing(activity), failedTarget, error);
+                    if (blocked && failedTarget != null) {
                         // The permission is what's missing: ask for it, then reload.
-                        activity.runOnUiThread(() -> host.requestLocalNetworkAccess(uri));
+                        activity.runOnUiThread(() -> host.requestLocalNetworkAccess(failedTarget));
                     }
                     String httpFallbackUrl = null;
                     if (!blocked && error != null && error.code == WebRequestError.ERROR_HTTPS_ONLY) {
-                        httpFallbackUrl = HttpsOnlyController.toHttp(uri);
+                        httpFallbackUrl = HttpsOnlyController.toHttp(failedTarget);
                     } else if (!blocked && BrowserSettings.isHttpsOnlyMode(activity)
                             && tab.httpsUpgradeTargetUrl != null
-                            && uri != null
-                            && (uri.equals(tab.httpsUpgradeTargetUrl)
-                                || HttpsOnlyController.sameHost(uri, tab.httpsUpgradeTargetUrl))
-                            && !HttpsOnlyController.isHostAllowedForSession(uri)
+                            && failedTarget != null
+                            && (failedTarget.equals(tab.httpsUpgradeTargetUrl)
+                                || HttpsOnlyController.sameHost(failedTarget, tab.httpsUpgradeTargetUrl))
+                            && !HttpsOnlyController.isHostAllowedForSession(failedTarget)
                             && isHttpsUpgradeFailure(error)) {
                         httpFallbackUrl = tab.httpsUpgradeSourceUrl != null
                                 ? tab.httpsUpgradeSourceUrl
-                                : HttpsOnlyController.toHttp(uri);
+                                : HttpsOnlyController.toHttp(failedTarget);
                     }
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
@@ -466,9 +489,27 @@ public final class BrowserDelegates {
                         tab.pendingHttpsBypassUrl = httpFallbackUrl;
                         tab.pendingHttpsBypassHost = LocalAddress.hostOf(httpFallbackUrl);
                     }
+                    if (failedTarget != null) {
+                        tab.failedUrl = failedTarget;
+                        tab.url = failedTarget;
+                        activity.runOnUiThread(() -> {
+                            if (sess == tab.session) {
+                                host.onTabLoadError(tab, failedTarget);
+                            }
+                        });
+                    }
                     return GeckoResult.fromValue(
-                            ErrorPages.build(uri, error, blocked, httpFallbackUrl));
+                            ErrorPages.build(failedTarget, error, blocked, httpFallbackUrl));
                 } catch (Exception e) {
+                    if (failedTarget != null) {
+                        tab.failedUrl = failedTarget;
+                        tab.url = failedTarget;
+                        activity.runOnUiThread(() -> {
+                            if (sess == tab.session) {
+                                host.onTabLoadError(tab, failedTarget);
+                            }
+                        });
+                    }
                     Log.w(TAG, "onLoadError failed", e);
                     return null;   // previous behaviour: halt the load
                 }
@@ -502,6 +543,16 @@ public final class BrowserDelegates {
                 || e.code == WebRequestError.ERROR_NET_INTERRUPT
                 || e.code == WebRequestError.ERROR_UNKNOWN_SOCKET_TYPE
                 || e.code == WebRequestError.ERROR_REDIRECT_LOOP;
+    }
+
+    private static String sanitizeFailedUri(String uri) {
+        if (uri == null) return null;
+        final String trimmed = uri.trim();
+        if (trimmed.isEmpty() || "about:blank".equals(trimmed)
+                || ErrorPages.isErrorPageUri(trimmed)) {
+            return null;
+        }
+        return trimmed;
     }
 
     private static String uriScheme(String uri) {

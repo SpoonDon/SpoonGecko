@@ -118,9 +118,13 @@ final class ErrorPages {
     }
 
     static String buildHttpsOnly(String httpUrl) {
+        return buildHttpsOnly(httpUrl, null);
+    }
+
+    static String buildHttpsOnly(String httpUrl, String retryHttpsUrl) {
         final byte[] nonce = new byte[16];
         NONCE_RNG.nextBytes(nonce);
-        final String html = ErrorPageHtml.render(httpsOnlyModel(httpUrl, null))
+        final String html = ErrorPageHtml.render(httpsOnlyModel(httpUrl, retryHttpsUrl, null))
                 + "\n<!-- sg-err:" + toHex(nonce) + " -->";
         return dataUri(html);
     }
@@ -172,11 +176,12 @@ final class ErrorPages {
             final String targetHttp = (httpFallbackUrl != null && !httpFallbackUrl.isEmpty())
                     ? httpFallbackUrl
                     : HttpsOnlyController.toHttp(uri == null ? "" : uri);
-            return httpsOnlyModel(targetHttp, e);
+            return httpsOnlyModel(targetHttp, uri, e);
         }
         final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
         final String url = uri == null ? "" : uri;
         m.failedUrl = url.length() > 500 ? url.substring(0, 500) + "\u2026" : url;
+        m.retryUrl = retryableHttpUrl(url);
 
         final String host = LocalAddress.hostOf(url);
         final String shownHost = host == null || host.isEmpty() ? "this address" : host;
@@ -257,7 +262,8 @@ final class ErrorPages {
         return m;
     }
 
-    private static ErrorPageHtml.Model httpsOnlyModel(String httpUrl, WebRequestError e) {
+    private static ErrorPageHtml.Model httpsOnlyModel(String httpUrl, String retryHttpsUrl,
+                                                      WebRequestError e) {
         final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
         final String safeUrl = httpUrl == null ? "" : httpUrl;
         final String host = LocalAddress.hostOf(safeUrl);
@@ -270,10 +276,23 @@ final class ErrorPages {
             m.altUrl = safeUrl;
             m.altLabel = "Continue to HTTP site (unencrypted)";
         }
+        final String retryCandidate = (retryHttpsUrl != null && !retryHttpsUrl.isEmpty())
+                ? retryHttpsUrl
+                : HttpsOnlyController.toHttps(safeUrl);
+        m.retryUrl = retryableHttpUrl(retryCandidate);
         if (e != null) {
             m.details.add("Error: category " + e.category + ", code " + e.code);
         }
         return m;
+    }
+
+    private static String retryableHttpUrl(String url) {
+        if (url == null) return null;
+        if (url.regionMatches(true, 0, "http://", 0, 7)
+                || url.regionMatches(true, 0, "https://", 0, 8)) {
+            return url;
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------

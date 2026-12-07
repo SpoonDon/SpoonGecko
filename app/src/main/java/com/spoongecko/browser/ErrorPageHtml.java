@@ -24,6 +24,7 @@ final class ErrorPageHtml {
         final List<String> details = new ArrayList<>();   // monospace lines
         String altUrl;                            // optional "try the other scheme" link
         String altLabel;
+        String retryUrl;                          // optional exact URL for "Try again"
         boolean offerProceed;                     // certificate override button
         String proceedHost = "";
     }
@@ -75,11 +76,18 @@ final class ErrorPageHtml {
             h.append("<a class=\"b\" href=\"").append(escape(m.altUrl)).append("\">")
              .append(escape(m.altLabel == null ? m.altUrl : m.altLabel)).append("</a>");
         }
-        h.append("<button class=\"b p\" id=\"r\">Try again</button></div>");
+        if (m.retryUrl != null && !m.retryUrl.isEmpty()) {
+            h.append("<a class=\"b p\" id=\"r\" href=\"").append(escape(m.retryUrl))
+             .append("\">Try again</a></div>");
+        } else {
+            h.append("<button class=\"b p\" id=\"r\">Try again</button></div>");
+        }
 
         // No dynamic data below this line.
-        h.append("<script>")
-         .append("document.getElementById('r').addEventListener('click',function(){location.reload();});");
+        h.append("<script>");
+        if (m.retryUrl == null || m.retryUrl.isEmpty()) {
+            h.append("document.getElementById('r').addEventListener('click',function(){location.reload();});");
+        }
         if (m.offerProceed) {
             h.append("var g=document.getElementById('g'),e=document.getElementById('e');")
              .append("g.addEventListener('click',function(){")
