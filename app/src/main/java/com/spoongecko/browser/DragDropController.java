@@ -570,14 +570,22 @@ final class DragDropController {
 
                 try (InputStream in = new FileInputStream(item.file)) {
                     int read;
+                    int sentChunks = 0;
                     while ((read = in.read(buf)) > 0) {
+                        if (destroyed) {
+                            throw new IllegalStateException("controller destroyed");
+                        }
                         final String b64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP);
                         final JSONObject chunkMsg = new JSONObject();
                         chunkMsg.put("type", "chunk");
                         chunkMsg.put("dropId", dropId);
                         chunkMsg.put("fileIndex", i);
                         chunkMsg.put("data", b64);
-                        postOnMain(port, chunkMsg);
+                        if ((++sentChunks & 3) == 0) {
+                            postOnMainSync(port, chunkMsg);
+                        } else {
+                            postOnMain(port, chunkMsg);
+                        }
                     }
                 }
             }
@@ -621,6 +629,26 @@ final class DragDropController {
                 Log.w(TAG, "port.postMessage failed", e);
             }
         });
+    }
+
+    private void postOnMainSync(WebExtension.Port port, JSONObject msg) {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        main.post(() -> {
+            try {
+                if (!destroyed) {
+                    port.postMessage(msg);
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "port.postMessage failed", e);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(2000L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void handlePortMessage(GeckoSession session, Object raw) {
@@ -680,6 +708,6 @@ final class DragDropController {
     }
 
     private int dp(int v) {
-        return Math.round(v * activity.getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(activity, v);
     }
 }

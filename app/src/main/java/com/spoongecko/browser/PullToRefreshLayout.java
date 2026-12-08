@@ -500,7 +500,7 @@ public class PullToRefreshLayout extends FrameLayout {
     }
 
     private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(getContext(), v);
     }
 
     private float dpF(float v) {

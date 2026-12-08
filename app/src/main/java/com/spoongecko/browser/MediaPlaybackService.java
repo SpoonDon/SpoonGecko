@@ -60,6 +60,7 @@ public final class MediaPlaybackService extends Service {
     static final String ACTION_DISMISS = PKG + "MEDIA_DISMISS";
 
     private static final long LINGER_MS = 2 * 60 * 1000L;
+    private static final long WIFI_LINGER_MS = 15_000L;
     private static final long PAUSED_TIMEOUT_MS = 10 * 60 * 1000L;
     private static final long LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L;
 
@@ -119,6 +120,12 @@ public final class MediaPlaybackService extends Service {
             return;
         }
         enterPausedState(lastInfo.withPlaying(false));
+    };
+
+    private final Runnable wifiLingerRunnable = () -> {
+        if (!MediaPlaybackController.get().anyPlaying()) {
+            releaseWifiLock();
+        }
     };
 
     private final Runnable pausedTimeoutRunnable = () -> {
@@ -195,6 +202,14 @@ public final class MediaPlaybackService extends Service {
         if (nm != null) nm.cancel(NOTIFICATION_ID);
         notifyStopped();
         super.onDestroy();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (!MediaPlaybackController.get().anyPlaying()) {
+            releaseLocks();
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     // ------------------------------------------------------------------
@@ -291,11 +306,14 @@ public final class MediaPlaybackService extends Service {
         if (lingerScheduled) return;
         lingerScheduled = true;
         handler.postDelayed(lingerRunnable, LINGER_MS);
+        handler.removeCallbacks(wifiLingerRunnable);
+        handler.postDelayed(wifiLingerRunnable, WIFI_LINGER_MS);
     }
 
     private void cancelLinger() {
         lingerScheduled = false;
         handler.removeCallbacks(lingerRunnable);
+        handler.removeCallbacks(wifiLingerRunnable);
     }
 
     private void cancelTimers() {
@@ -345,13 +363,21 @@ public final class MediaPlaybackService extends Service {
         return wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "SpoonGecko:media");
     }
 
+    private void releaseWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "releasing wifi lock failed", e);
+        }
+    }
+
     private void releaseLocks() {
         try {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         } catch (RuntimeException e) {
-            Log.w(TAG, "releasing locks failed", e);
+            Log.w(TAG, "releasing wake lock failed", e);
         }
+        releaseWifiLock();
     }
 
     // ------------------------------------------------------------------

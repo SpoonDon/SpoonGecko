@@ -1926,7 +1926,7 @@ final class FilePicker {
     }
 
     private int dp(int v) {
-        return Math.round(v * activity.getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(activity, v);
     }
 
     private static void completeDismissed(FilePrompt prompt, GeckoResult<PromptResponse> result) {

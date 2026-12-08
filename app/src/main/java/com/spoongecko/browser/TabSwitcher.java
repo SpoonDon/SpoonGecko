@@ -1110,7 +1110,7 @@ public final class TabSwitcher {
                 }
             });
 
-            final String site = hostOf(t.url);
+            final String site = SuggestionRanker.hostOf(t.url);
             final String label = !isBlank(t.title) ? t.title
                     : (!site.isEmpty() ? site : (t.isPrivate ? "Incognito" : "New tab"));
 
@@ -1211,7 +1211,7 @@ public final class TabSwitcher {
                     ? 0x247C3AED : (isActive ? 0x220A84FF : 0x14FFFFFF));
         }
 
-        final String site = hostOf(t.url);
+        final String site = SuggestionRanker.hostOf(t.url);
         final boolean blank = t.url == null || t.url.isEmpty();
 
         title.setText(blank ? (t.isPrivate ? "Incognito tab" : "New tab")
@@ -2003,21 +2003,10 @@ public final class TabSwitcher {
     }
 
     private int dp(int v) {
-        return Math.round(v * activity.getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(activity, v);
     }
 
     private static boolean isBlank(String s) {
         return s == null || s.trim().isEmpty();
-    }
-
-    private static String hostOf(String url) {
-        if (url == null || url.isEmpty()) return "";
-        try {
-            final String h = Uri.parse(url).getHost();
-            if (h == null) return "";
-            return h.startsWith("www.") ? h.substring(4) : h;
-        } catch (RuntimeException e) {
-            return "";
-        }
     }
 }

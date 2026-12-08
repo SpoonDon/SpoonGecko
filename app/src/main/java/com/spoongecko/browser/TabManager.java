@@ -283,10 +283,6 @@ public class TabManager {
         return out;
     }
 
-    public boolean hasAnyGroups() {
-        return !groups.isEmpty();
-    }
-
     /** Registers a group restored from saved state or disk (non-private). */
     public TabGroup restoreGroup(String id, String title, int colorIndex, boolean collapsed) {
         if (id == null || id.trim().isEmpty()) return null;
@@ -396,13 +392,6 @@ public class TabManager {
         final TabGroup g = groups.get(groupId);
         if (g == null) return;
         g.collapsed = !g.collapsed;
-        notifyChanged();
-    }
-
-    public void setGroupCollapsed(String groupId, boolean collapsed) {
-        final TabGroup g = groups.get(groupId);
-        if (g == null || g.collapsed == collapsed) return;
-        g.collapsed = collapsed;
         notifyChanged();
     }
 

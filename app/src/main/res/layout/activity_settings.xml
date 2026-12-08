@@ -1421,7 +1421,6 @@
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/glass_divider" />
 
                 <LinearLayout
-                    android:id="@+id/row_about"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:minHeight="56dp"
@@ -1445,7 +1444,6 @@
                             android:textStyle="bold" />
 
                         <TextView
-                            android:id="@+id/val_about_author"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:paddingStart="10dp"

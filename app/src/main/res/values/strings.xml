@@ -263,4 +263,16 @@
     <string name="translate_language_rules">Language rules\u2026</string>
     <string name="translate_banner_badge">A\u6587</string>
     <string name="translate_banner_options">Options</string>
+
+    <!-- Open in another app -->
+    <string name="menu_open_in_app">Open in another app</string>
+    <string name="context_open_link_in_app">Open link in another app</string>
+    <string name="open_in_app_title">Open in another app</string>
+    <string name="open_in_app_section_supported">Supported apps</string>
+    <string name="open_in_app_section_browsers">Other browsers</string>
+    <string name="open_in_app_badge_supported">App</string>
+    <string name="open_in_app_incognito_note">Opening this link in another app leaves incognito mode.</string>
+    <string name="open_in_app_system_chooser">System chooser</string>
+    <string name="open_in_app_none">No other supported app installed for this link</string>
+    <string name="open_in_app_launch_failed">Could not open link in selected app</string>
 </resources>

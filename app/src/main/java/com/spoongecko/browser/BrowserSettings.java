@@ -448,11 +448,6 @@ final class BrowserSettings {
         return DohMode.fromKey(prefs(ctx).getString(KEY_DOH_MODE, DohMode.FIRST.key));
     }
 
-    static void setDohMode(Context ctx, DohMode mode) {
-        if (mode == null) return;
-        prefs(ctx).edit().putString(KEY_DOH_MODE, mode.key).apply();
-    }
-
     static DnsProvider getDnsProvider(Context ctx) {
         return DnsProvider.fromKey(prefs(ctx).getString(KEY_DNS_PROVIDER, DnsProvider.DEFAULT.key));
     }

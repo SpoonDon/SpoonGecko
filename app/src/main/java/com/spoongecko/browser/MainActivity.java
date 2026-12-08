@@ -243,6 +243,8 @@ public class MainActivity extends Activity
     private Runnable pendingUrlTouchDelegateRunnable;
     private Object backInvokedCallback;
     private boolean skipNextUrlRevertOnBlur = false;
+    private boolean lastTypedUrlEmpty = true;
+    private String lastTabGroupBarSignature = null;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
     private String pendingLocalNetworkUrl;
@@ -252,6 +254,7 @@ public class MainActivity extends Activity
     private Dialog localNetworkPrompt;
     private Dialog localNetworkDenied;
     private Dialog siteInfoDialog;
+    private Dialog externalAppDialog;
 
     /** True while this activity is being destroyed — blocks tab revival below. */
     private boolean destroying = false;
@@ -338,10 +341,6 @@ public class MainActivity extends Activity
             }
         }
         return null;
-    }
-
-    int getWindowId() {
-        return windowId;
     }
 
     void openFromSettings(String url, String openMode) {
@@ -437,7 +436,9 @@ public class MainActivity extends Activity
                         if (destroying || isFinishing()) return;
                         applyResponsiveToolbarLayout();
                         updateToolbarState();
-                        updateTabGroupBar();
+                        if (tabGroupBar != null && tabGroupBar.getVisibility() == View.VISIBLE) {
+                            updateTabGroupBar();
+                        }
                     });
                 }
             });
@@ -449,8 +450,10 @@ public class MainActivity extends Activity
                 final float density = getResources().getDisplayMetrics().density;
                 final int expectedExtW = Math.round((isCompactToolbarWidth() ? 38f : 40f) * density);
                 final boolean visChanged = vis != lastExtensionBarVisible;
+                final boolean singleChild = v instanceof ViewGroup && ((ViewGroup) v).getChildCount() == 1;
                 final boolean sizeMismatchNeedsSync = vis
-                        && w != expectedExtW
+                        && singleChild
+                        && Math.abs(w - expectedExtW) > 2
                         && (w != lastExtensionSyncWidthPx || expectedExtW != lastExtensionExpectedWidthPx);
                 if (visChanged || sizeMismatchNeedsSync) {
                     lastExtensionBarVisible = vis;
@@ -826,7 +829,10 @@ public class MainActivity extends Activity
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                updateUrlBarDecorations();
+                final boolean empty = (s == null || s.length() == 0);
+                if (empty != lastTypedUrlEmpty || urlBar == null || !urlBar.hasFocus()) {
+                    updateUrlBarDecorations();
+                }
             }
         });
         setupUrlBarTabSwipeGesture();
@@ -1888,6 +1894,37 @@ public class MainActivity extends Activity
         if (t == null || TextUtils.isEmpty(t.url)) return;
         PopupsController.shareText(this, t.url);
     }
+    @Override public boolean canOpenInExternalApp() {
+        if (!canShare()) return false;
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return t != null && ExternalAppOpener.isSupportedUrl(displayUrlForTab(t));
+    }
+    @Override public void onOpenInExternalApp() {
+        if (!canOpenInExternalApp()) return;
+        final Tab t = tabManager.getActiveTab();
+        final String targetUrl = displayUrlForTab(t);
+        if (t == null || TextUtils.isEmpty(targetUrl)) return;
+        showOpenWithAppDialog(targetUrl, t.isPrivate);
+    }
+    @Override public boolean canOpenExternalUrl(String url) {
+        return !isActiveTabPrivacyLocked() && ExternalAppOpener.isSupportedUrl(url);
+    }
+    @Override public void onOpenExternalUrlInApp(String url) {
+        if (!canOpenExternalUrl(url)) return;
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        showOpenWithAppDialog(url, t != null && t.isPrivate);
+    }
+    private void showOpenWithAppDialog(String url, boolean isPrivate) {
+        if (destroying || isFinishing() || isDestroyed()) return;
+        closeDialog(externalAppDialog);
+        final Dialog d = ExternalAppOpener.showOpenWithDialog(this, url, isPrivate);
+        externalAppDialog = d;
+        if (d != null) {
+            d.setOnDismissListener(dlg -> {
+                if (externalAppDialog == d) externalAppDialog = null;
+            });
+        }
+    }
     @Override public void onShowHistory() {
         historyDialog.show(new HistoryDialog.Actions() {
             @Override public void onOpenDefault(String url) {
@@ -2427,20 +2464,7 @@ public class MainActivity extends Activity
     }
 
     private static boolean isBlockedExternalScheme(String scheme) {
-        if (scheme == null || scheme.isEmpty()) return true;
-        final String s = scheme.toLowerCase(java.util.Locale.ROOT);
-        return "file".equals(s)
-                || "content".equals(s)
-                || "javascript".equals(s)
-                || "data".equals(s)
-                || "blob".equals(s)
-                || "about".equals(s)
-                || "android-app".equals(s)
-                || "moz-extension".equals(s)
-                || "extension".equals(s)
-                || "resource".equals(s)
-                || "intent".equals(s)
-                || "vbscript".equals(s);
+        return ExternalAppOpener.isBlockedExternalScheme(scheme);
     }
 
     @Override public void openExternalUri(String uri) {
@@ -2861,6 +2885,7 @@ public class MainActivity extends Activity
         if (urlBar == null || tabManager == null || screen == null) return;
         final Tab t = tabManager.getActiveTab();
         final boolean focused = urlBar.hasFocus();
+        lastTypedUrlEmpty = urlBar.getText().length() == 0;
         final boolean onHome = screen.isHomePanelVisible();
         final boolean locked = isActiveTabPrivacyLocked();
         final String tabUrl = displayUrlForTab(t);
@@ -3089,7 +3114,7 @@ public class MainActivity extends Activity
 
             final TextView titleView = new TextView(this);
             titleView.setText(displayLabel);
-            titleView.setTypeface(getResources().getFont(R.font.inter));
+            titleView.setTypeface(BrowserDialogs.interTypeface(this));
             titleView.setTextColor(0xD9FFFFFF);
             titleView.setTextSize(11);
             titleView.setGravity(Gravity.CENTER);
@@ -3209,6 +3234,7 @@ public class MainActivity extends Activity
 
         if (isSevereTrimLevel(level)) {
             clearAllThumbnails();
+            clearInactiveFavicons();
             FaviconStore.get(this).trimMemory();
             hibernateIdleBackgroundTabs(0);
             releaseBackgroundPriorityNow();
@@ -3222,6 +3248,8 @@ public class MainActivity extends Activity
             final int keepWarm;
             if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER || lowMem) {
                 keepWarm = 0;
+            } else if (switcherOpen) {
+                keepWarm = Math.max(softKeepWarmBudget(tight), tight ? 2 : 4);
             } else {
                 keepWarm = softKeepWarmBudget(tight);
             }
@@ -3267,9 +3295,11 @@ public class MainActivity extends Activity
             if (!switcherOpen) {
                 clearInactiveThumbnails();
             }
-            if (ramMode != BrowserSettings.RamPersistenceMode.AGGRESSIVE
-                    || isSystemLowMemoryNow(this)) {
-                hibernateIdleBackgroundTabs(softKeepWarmBudget(true));
+            final boolean lowMem = isSystemLowMemoryNow(this);
+            if (!switcherOpen || lowMem || ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
+                if (ramMode != BrowserSettings.RamPersistenceMode.AGGRESSIVE || lowMem) {
+                    hibernateIdleBackgroundTabs(softKeepWarmBudget(true));
+                }
             }
             hibernateOtherBackgroundWindows(0, false);
         }
@@ -3291,6 +3321,7 @@ public class MainActivity extends Activity
         super.onLowMemory();
         persistAllTabsNow();
         clearAllThumbnails();
+        clearInactiveFavicons();
         FaviconStore.get(this).trimMemory();
         hibernateIdleBackgroundTabs(0);
         releaseBackgroundPriorityNow();
@@ -3302,6 +3333,21 @@ public class MainActivity extends Activity
         final Tab active = tabManager.getActiveTab();
         for (Tab t : tabManager.getTabs()) {
             if (t != active) t.thumbnail = null;
+        }
+    }
+
+    private void clearInactiveFavicons() {
+        if (tabManager == null) return;
+        final Tab active = tabManager.getActiveTab();
+        boolean cleared = false;
+        for (Tab t : tabManager.getTabs()) {
+            if (t != active && t.favicon != null) {
+                t.favicon = null;
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            lastTabGroupBarSignature = null;
         }
     }
 
@@ -3577,7 +3623,12 @@ public class MainActivity extends Activity
                     || (ramMode == BrowserSettings.RamPersistenceMode.BALANCED
                         && !switcherOpen && tight);
             if (shouldHibernate) {
-                hibernateIdleBackgroundTabs(softKeepWarmBudget(isLowRamTier(this) || tight || restricted));
+                final int budget = softKeepWarmBudget(isLowRamTier(this) || tight || restricted);
+                final int keepWarm = (switcherOpen && !lowMem
+                        && ramMode != BrowserSettings.RamPersistenceMode.BATTERY_SAVER)
+                        ? Math.max(2, budget)
+                        : budget;
+                hibernateIdleBackgroundTabs(keepWarm);
             }
             if (t != null && t.session.isOpen()) {
                 t.session.setActive(false);
@@ -3745,6 +3796,7 @@ public class MainActivity extends Activity
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
         closeDialog(siteInfoDialog);
+        closeDialog(externalAppDialog);
         uiHandler.removeCallbacks(mainGroupUndoTimeout);
         if (urlBarPanel != null && pendingToolbarTouchDelegateRunnable != null) {
             urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
@@ -3819,6 +3871,7 @@ public class MainActivity extends Activity
         lastCompactToolbar = null;
         lastCrampedUrlBar = null;
         lastCompactGroupBar = null;
+        lastTabGroupBarSignature = null;
         applyResponsiveToolbarLayout();
         updateToolbarState();
         updateTabGroupBar();
@@ -4408,12 +4461,14 @@ public class MainActivity extends Activity
         final TabGroup group = (enabled && !isActiveTabPrivacyLocked())
                 ? tabManager.getGroupForTab(active) : null;
         if (group == null) {
+            lastTabGroupBarSignature = null;
             screen.setTabGroupBarVisible(false);
             if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
             return;
         }
         final List<Tab> members = tabManager.getGroupTabs(group.id);
         if (members.isEmpty()) {
+            lastTabGroupBarSignature = null;
             screen.setTabGroupBarVisible(false);
             if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
             return;
@@ -4422,6 +4477,28 @@ public class MainActivity extends Activity
         screen.setTabGroupBarVisible(true);
         final float density = getResources().getDisplayMetrics().density;
         final boolean compactGroupBar = isCompactToolbarWidth();
+        final String defaultGroupTitle = getString(R.string.tab_group_default_name);
+        final String groupTitle = group.displayTitle(defaultGroupTitle);
+        final StringBuilder sig = new StringBuilder(160);
+        sig.append(group.id).append('|')
+                .append(groupTitle).append('|')
+                .append(group.accentColor()).append('|')
+                .append(compactGroupBar).append('|')
+                .append(System.identityHashCode(active));
+        for (Tab m : members) {
+            final int favId = (m.favicon != null && !m.favicon.isRecycled() && !m.isPrivate)
+                    ? System.identityHashCode(m.favicon) : 0;
+            sig.append(';').append(System.identityHashCode(m))
+                    .append(':').append(m.isPrivate ? '1' : '0')
+                    .append(':').append(favId)
+                    .append(':').append(m.title == null ? "" : m.title)
+                    .append(':').append(m.url == null ? "" : m.url);
+        }
+        final String signature = sig.toString();
+        if (signature.equals(lastTabGroupBarSignature)) {
+            return;
+        }
+        lastTabGroupBarSignature = signature;
 
         if (lastCompactGroupBar == null || lastCompactGroupBar != compactGroupBar) {
             lastCompactGroupBar = compactGroupBar;
@@ -4541,7 +4618,7 @@ public class MainActivity extends Activity
             tv.setText(labelText);
             tv.setTextColor(isActive ? 0xFFF5F5F7 : 0xB8FFFFFF);
             tv.setTextSize(12f);
-            tv.setTypeface(getResources().getFont(R.font.inter),
+            tv.setTypeface(BrowserDialogs.interTypeface(this),
                     isActive ? Typeface.BOLD : Typeface.NORMAL);
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);

@@ -802,6 +802,6 @@ public class ExtensionsActivity extends Activity {
     }
 
     private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(this, v);
     }
 }

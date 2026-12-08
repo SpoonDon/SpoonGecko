@@ -58,8 +58,23 @@ public final class BrowserDialogs {
     // Reusable dark glass dialog builders
     // ------------------------------------------------------------------
 
+    private static volatile Typeface cachedInterTypeface;
+
     static int dp(Context ctx, int v) {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    static Typeface interTypeface(Context ctx) {
+        Typeface tf = cachedInterTypeface;
+        if (tf == null && ctx != null) {
+            try {
+                tf = ctx.getApplicationContext().getResources().getFont(R.font.inter);
+                cachedInterTypeface = tf;
+            } catch (RuntimeException ignored) {
+                return Typeface.DEFAULT;
+            }
+        }
+        return tf != null ? tf : Typeface.DEFAULT;
     }
 
     static LinearLayout glassContent(Context ctx) {
