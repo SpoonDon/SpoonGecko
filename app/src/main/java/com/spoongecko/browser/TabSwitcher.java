@@ -418,6 +418,7 @@ public final class TabSwitcher {
         });
 
         dialog = d;
+        registerSelectionBackCallback();
         final Rect visible = DialogFit.visibleBounds(activity);
         final int usableW = visible.width() > 0 ? visible.width() : DialogFit.windowWidth(activity);
         lastLayoutContentWidth = Math.max(dp(120), usableW - dp(24));
@@ -696,7 +697,6 @@ public final class TabSwitcher {
     private void exitSelectionMode() {
         selectionMode = false;
         selectedTabs.clear();
-        unregisterSelectionBackCallback(dialog);
         updateChromeState();
         rebuildContent();
     }

@@ -31,6 +31,7 @@ final class BrowserSettings {
     private static final String KEY_BOTTOM_TOOLBAR = "pref_bottom_toolbar";
     private static final String KEY_TAB_GROUPS = "pref_tab_groups";
     private static final String KEY_AUTO_GROUP_LINKS = "pref_auto_group_links";
+    private static final String KEY_EXTERNAL_LINKS_MODE = "pref_external_links_mode";
     private static final String KEY_RAM_PERSISTENCE_MODE = "pref_ram_persistence_mode";
     private static final String KEY_AUTO_DOWNLOAD_LINKS = "pref_auto_download_links";
     private static final String KEY_PDF_VIEWER = "pref_pdf_viewer";
@@ -247,6 +248,34 @@ final class BrowserSettings {
                 }
             }
             return BALANCED;
+        }
+    }
+
+    enum ExternalLinksMode {
+        ASK("ask", "Ask before opening",
+                "Offer supported apps (like Play Store) with an option to continue in browser"),
+        ALWAYS("always", "Always open in supported app",
+                "Open supported app links directly when a dedicated app is installed"),
+        NEVER("never", "Stay in browser",
+                "Always open links in SpoonGecko unless manually sent to another app");
+
+        final String key;
+        final String displayName;
+        final String description;
+
+        ExternalLinksMode(String key, String displayName, String description) {
+            this.key = key;
+            this.displayName = displayName;
+            this.description = description;
+        }
+
+        static ExternalLinksMode fromKey(String key) {
+            if (key != null) {
+                for (ExternalLinksMode mode : values()) {
+                    if (mode.key.equals(key)) return mode;
+                }
+            }
+            return ASK;
         }
     }
 
@@ -634,5 +663,15 @@ final class BrowserSettings {
 
     static void markAppUpdateNotificationAsked(Context ctx) {
         prefs(ctx).edit().putBoolean(KEY_APP_UPDATE_NOTIF_ASKED, true).apply();
+    }
+
+    static ExternalLinksMode getExternalLinksMode(Context ctx) {
+        return ExternalLinksMode.fromKey(
+                prefs(ctx).getString(KEY_EXTERNAL_LINKS_MODE, ExternalLinksMode.ASK.key));
+    }
+
+    static void setExternalLinksMode(Context ctx, ExternalLinksMode mode) {
+        if (mode == null) return;
+        prefs(ctx).edit().putString(KEY_EXTERNAL_LINKS_MODE, mode.key).apply();
     }
 }

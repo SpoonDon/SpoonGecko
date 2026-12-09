@@ -75,6 +75,7 @@ public class SettingsActivity extends Activity {
     private TextView valAppUpdateInterval;
     private TextView valAbout;
     private TextView valGeckoView;
+    private TextView valExternalLinks;
     private TextView valRamPersistence;
     private TextView valOemRamPersistence;
     private boolean checkingAppUpdate = false;
@@ -121,6 +122,7 @@ public class SettingsActivity extends Activity {
         switchTabGroups = findViewById(R.id.switch_tab_groups);
         rowAutoGroupLinks = findViewById(R.id.row_auto_group_links);
         switchAutoGroupLinks = findViewById(R.id.switch_auto_group_links);
+        valExternalLinks = findViewById(R.id.val_external_links);
         valRamPersistence = findViewById(R.id.val_ram_persistence);
         valTranslateTarget = findViewById(R.id.val_translate_target);
         switchTranslateOffers = findViewById(R.id.switch_translate_offers);
@@ -162,6 +164,7 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setTabGroupsEnabled(this, enabled));
         wireSwitchRow(R.id.row_auto_group_links, switchAutoGroupLinks, enabled ->
                 BrowserSettings.setAutoGroupLinksEnabled(this, enabled));
+        findViewById(R.id.row_external_links).setOnClickListener(v -> pickExternalLinksMode());
         findViewById(R.id.row_ram_persistence).setOnClickListener(v -> pickRamPersistenceMode());
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
@@ -311,6 +314,9 @@ public class SettingsActivity extends Activity {
         }
         if (switchAutoGroupLinks != null) {
             switchAutoGroupLinks.setEnabled(tabGroupsOn);
+        }
+        if (valExternalLinks != null) {
+            valExternalLinks.setText(BrowserSettings.getExternalLinksMode(this).displayName);
         }
         if (valRamPersistence != null) {
             valRamPersistence.setText(BrowserSettings.getRamPersistenceMode(this).displayName);
@@ -607,6 +613,50 @@ public class SettingsActivity extends Activity {
             lp.topMargin = dp(8);
             row.setOnClickListener(v -> {
                 BrowserSettings.setRamPersistenceMode(this, mode);
+                refreshValues();
+                dialogRef[0].dismiss();
+            });
+            content.addView(row, lp);
+        }
+
+        final TextView cancel = button("Cancel", false);
+        cancel.setOnClickListener(v -> dialogRef[0].dismiss());
+        content.addView(cancel);
+        dialogRef[0] = glassDialog(content);
+    }
+
+    private void pickExternalLinksMode() {
+        final BrowserSettings.ExternalLinksMode[] modes =
+                BrowserSettings.ExternalLinksMode.values();
+        final BrowserSettings.ExternalLinksMode current =
+                BrowserSettings.getExternalLinksMode(this);
+        final LinearLayout content = dialogContent(20);
+        content.addView(text(getString(R.string.settings_external_links_title), 0xFFFFFFFF, 17, true));
+        final TextView subtitle = text(
+                "Choose whether links supported by installed apps (such as Play Store, YouTube, or Maps) open in those apps or stay in SpoonGecko.",
+                0x99FFFFFF, 12, false);
+        subtitle.setPadding(0, dp(4), 0, dp(8));
+        content.addView(subtitle);
+
+        final Dialog[] dialogRef = new Dialog[1];
+        for (BrowserSettings.ExternalLinksMode mode : modes) {
+            final boolean isSelected = mode == current;
+            final LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackgroundResource(isSelected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.addView(text(mode.displayName, 0xFFFFFFFF, 14, isSelected));
+            final TextView desc = text(mode.description, 0xA6FFFFFF, 11.5f, false);
+            desc.setPadding(0, dp(2), 0, 0);
+            row.addView(desc);
+
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(8);
+            row.setOnClickListener(v -> {
+                BrowserSettings.setExternalLinksMode(this, mode);
                 refreshValues();
                 dialogRef[0].dismiss();
             });

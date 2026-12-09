@@ -275,4 +275,8 @@
     <string name="open_in_app_system_chooser">System chooser</string>
     <string name="open_in_app_none">No other supported app installed for this link</string>
     <string name="open_in_app_launch_failed">Could not open link in selected app</string>
+    <string name="open_in_app_prompt_title">Open in another app?</string>
+    <string name="open_in_app_continue_browser">Continue in browser</string>
+    <string name="open_in_app_more_apps">All apps</string>
+    <string name="settings_external_links_title">Open links in apps</string>
 </resources>

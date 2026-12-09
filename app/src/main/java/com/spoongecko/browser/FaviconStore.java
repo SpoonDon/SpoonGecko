@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -423,6 +424,7 @@ public final class FaviconStore {
         }
     }
 
+    @SuppressLint("WrongConstant")
     private void fetchSingleUrl(final String iconUrl,
                                 final boolean isPrivate,
                                 final Consumer<Bitmap> onDone) {

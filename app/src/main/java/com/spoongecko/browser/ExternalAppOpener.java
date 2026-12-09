@@ -14,10 +14,12 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -33,15 +35,30 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
- * Queries installed apps and browsers that can open a URL and presents a dark-glass
- * "Open in another app" chooser prioritizing domain-matching apps ahead of browsers.
+ * Queries installed apps and browsers that can open a URL or external Intent and presents a
+ * dark-glass prompt/chooser prioritizing domain-matching apps (e.g. Play Store) with options to
+ * open in an external app or continue in SpoonGecko.
  */
 final class ExternalAppOpener {
 
     private static final String TAG = "SpoonGecko";
     private static final String PROBE_HOST = "spoongecko-probe.invalid";
+    private static final long BROWSER_CACHE_TTL_MS = 60_000L;
+
+    private static final class BrowserCacheSnapshot {
+        final Set<String> packages;
+        final long capturedAtMs;
+
+        BrowserCacheSnapshot(Set<String> packages, long capturedAtMs) {
+            this.packages = packages;
+            this.capturedAtMs = capturedAtMs;
+        }
+    }
+
+    private static volatile BrowserCacheSnapshot browserCacheSnapshot;
 
     static final class TargetApp {
         final ComponentName component;
@@ -104,11 +121,47 @@ final class ExternalAppOpener {
         return (ssp != null && !ssp.trim().isEmpty()) ? parsed : null;
     }
 
-    private static boolean isHttpOrHttps(String scheme) {
+    static boolean isHttpOrHttps(String scheme) {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
+    static String normalizeHost(String url) {
+        if (url == null || url.isEmpty()) return null;
+        try {
+            final String host = Uri.parse(url.trim()).getHost();
+            if (host == null || host.trim().isEmpty()) return null;
+            return host.trim().toLowerCase(Locale.ROOT);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    static boolean sameNavigationSite(String hostA, String hostB) {
+        if (hostA == null || hostB == null) return false;
+        return stripMobilePrefix(hostA).equalsIgnoreCase(stripMobilePrefix(hostB));
+    }
+
+    private static String stripMobilePrefix(String host) {
+        final String h = host.trim().toLowerCase(Locale.ROOT);
+        if (h.startsWith("www.")) return h.substring(4);
+        if (h.startsWith("m.")) return h.substring(2);
+        if (h.startsWith("mobile.")) return h.substring(7);
+        return h;
+    }
+
+    static List<TargetApp> querySpecializedApps(Context context, Uri uri) {
+        if (context == null || uri == null || !isHttpOrHttps(uri.getScheme())) {
+            return new ArrayList<>();
+        }
+        return querySupportedApps(context, uri, true);
+    }
+
     static List<TargetApp> querySupportedApps(Context context, Uri uri) {
+        return querySupportedApps(context, uri, false);
+    }
+
+    private static List<TargetApp> querySupportedApps(Context context, Uri uri,
+                                                      boolean specializedOnly) {
         final List<TargetApp> result = new ArrayList<>();
         if (context == null || uri == null) return result;
         final PackageManager pm = context.getPackageManager();
@@ -117,7 +170,7 @@ final class ExternalAppOpener {
         final String selfPkg = context.getPackageName();
         final boolean webUrl = isHttpOrHttps(uri.getScheme());
         final Set<String> genericBrowserPackages = webUrl
-                ? queryGenericBrowserPackages(pm, selfPkg)
+                ? getGenericBrowserPackages(pm, selfPkg)
                 : new HashSet<>();
 
         final Intent targetIntent = new Intent(Intent.ACTION_VIEW, uri)
@@ -132,8 +185,15 @@ final class ExternalAppOpener {
             if (selfPkg != null && selfPkg.equalsIgnoreCase(ai.packageName)) continue;
             if ("android".equals(ai.packageName) && ai.name.contains("ResolverActivity")) continue;
 
-            final String key = ai.packageName + "/" + ai.name;
-            if (dedup.containsKey(key)) continue;
+            final boolean isGenericBrowser = webUrl
+                    && genericBrowserPackages.contains(ai.packageName);
+            final boolean specialized = webUrl && !isGenericBrowser;
+            if (specializedOnly && !specialized) continue;
+
+            final TargetApp existing = dedup.get(ai.packageName);
+            if (existing != null) {
+                if (existing.specialized || !specialized) continue;
+            }
 
             CharSequence rawLabel = null;
             try {
@@ -148,11 +208,7 @@ final class ExternalAppOpener {
                 icon = ri.loadIcon(pm);
             } catch (RuntimeException ignored) { }
 
-            final boolean isGenericBrowser = webUrl
-                    && genericBrowserPackages.contains(ai.packageName);
-            final boolean specialized = webUrl && !isGenericBrowser;
-
-            dedup.put(key, new TargetApp(
+            dedup.put(ai.packageName, new TargetApp(
                     new ComponentName(ai.packageName, ai.name),
                     ai.packageName,
                     label,
@@ -168,7 +224,58 @@ final class ExternalAppOpener {
         return result;
     }
 
-    private static Set<String> queryGenericBrowserPackages(PackageManager pm, String selfPkg) {
+    static List<TargetApp> queryAppsForIntent(Context context, Intent sanitizedIntent) {
+        final List<TargetApp> result = new ArrayList<>();
+        if (context == null || sanitizedIntent == null) return result;
+        final PackageManager pm = context.getPackageManager();
+        if (pm == null) return result;
+
+        final String selfPkg = context.getPackageName();
+        final List<ResolveInfo> resolved = queryActivitiesCompat(pm, sanitizedIntent);
+        final Map<String, TargetApp> dedup = new LinkedHashMap<>();
+
+        for (ResolveInfo ri : resolved) {
+            if (ri == null || ri.activityInfo == null) continue;
+            final ActivityInfo ai = ri.activityInfo;
+            if (!ai.exported || ai.packageName == null || ai.name == null) continue;
+            if (selfPkg != null && selfPkg.equalsIgnoreCase(ai.packageName)) continue;
+            if ("android".equals(ai.packageName) && ai.name.contains("ResolverActivity")) continue;
+            if (dedup.containsKey(ai.packageName)) continue;
+
+            CharSequence rawLabel = null;
+            try {
+                rawLabel = ri.loadLabel(pm);
+            } catch (RuntimeException ignored) { }
+            final String label = (rawLabel != null && !rawLabel.toString().trim().isEmpty())
+                    ? rawLabel.toString().trim()
+                    : ai.packageName;
+
+            Drawable icon = null;
+            try {
+                icon = ri.loadIcon(pm);
+            } catch (RuntimeException ignored) { }
+
+            dedup.put(ai.packageName, new TargetApp(
+                    new ComponentName(ai.packageName, ai.name),
+                    ai.packageName,
+                    label,
+                    icon,
+                    true));
+        }
+
+        result.addAll(dedup.values());
+        result.sort(Comparator
+                .comparing((TargetApp a) -> a.label.toLowerCase(Locale.ROOT))
+                .thenComparing(a -> a.packageName));
+        return result;
+    }
+
+    private static Set<String> getGenericBrowserPackages(PackageManager pm, String selfPkg) {
+        final long now = SystemClock.elapsedRealtime();
+        final BrowserCacheSnapshot snapshot = browserCacheSnapshot;
+        if (snapshot != null && (now - snapshot.capturedAtMs) < BROWSER_CACHE_TTL_MS) {
+            return snapshot.packages;
+        }
         final Set<String> pkgs = new HashSet<>();
         final String[] schemes = {"https", "http"};
         for (String scheme : schemes) {
@@ -183,6 +290,7 @@ final class ExternalAppOpener {
                 }
             }
         }
+        browserCacheSnapshot = new BrowserCacheSnapshot(pkgs, now);
         return pkgs;
     }
 
@@ -202,10 +310,19 @@ final class ExternalAppOpener {
     }
 
     static Dialog showOpenWithDialog(Activity activity, String rawUrl, boolean isIncognito) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return null;
+        return showOpenWithDialog(activity, rawUrl, isIncognito, null, null);
+    }
+
+    static Dialog showOpenWithDialog(Activity activity, String rawUrl, boolean isIncognito,
+                                     Runnable onContinueInBrowser, Runnable onDismissWithoutBrowser) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
+            return null;
+        }
         final Uri uri = parseSafeExternalUri(rawUrl);
         if (uri == null) {
             Toast.makeText(activity, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
+            if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
             return null;
         }
 
@@ -218,51 +335,18 @@ final class ExternalAppOpener {
             } else {
                 Toast.makeText(activity, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
             }
+            if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
             return null;
         }
 
-        final Map<String, Integer> labelCounts = new HashMap<>();
-        for (TargetApp app : apps) {
-            final String norm = app.label.toLowerCase(Locale.ROOT);
-            final Integer c = labelCounts.get(norm);
-            labelCounts.put(norm, c == null ? 1 : c + 1);
-        }
-
+        final Map<String, Integer> labelCounts = countLabels(apps);
         final LinearLayout content = BrowserDialogs.glassContent(activity);
         content.addView(BrowserDialogs.glassTitle(
                 activity, activity.getString(R.string.open_in_app_title)));
-
-        final TextView subtitle = new TextView(activity);
-        subtitle.setText(formatPreviewUrl(rawUrl, uri));
-        subtitle.setTypeface(BrowserDialogs.interTypeface(activity));
-        subtitle.setTextColor(0x8CFFFFFF);
-        subtitle.setTextSize(12.5f);
-        subtitle.setSingleLine(true);
-        subtitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = BrowserDialogs.dp(activity, 4);
-        content.addView(subtitle, slp);
-
-        if (isIncognito) {
-            final TextView note = new TextView(activity);
-            note.setText(R.string.open_in_app_incognito_note);
-            note.setTypeface(BrowserDialogs.interTypeface(activity));
-            note.setTextColor(0xFFD8B4FE);
-            note.setTextSize(12f);
-            note.setBackgroundResource(R.drawable.bg_pill_incognito);
-            note.setPadding(
-                    BrowserDialogs.dp(activity, 10),
-                    BrowserDialogs.dp(activity, 6),
-                    BrowserDialogs.dp(activity, 10),
-                    BrowserDialogs.dp(activity, 6));
-            final LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            nlp.topMargin = BrowserDialogs.dp(activity, 10);
-            content.addView(note, nlp);
-        }
+        addSubtitleAndIncognitoNote(activity, content, formatPreviewUrl(rawUrl, uri), isIncognito);
 
         final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
+        final boolean[] resolved = {false};
 
         final boolean showSections = isHttpOrHttps(uri.getScheme());
         boolean renderedSpecializedHeader = false;
@@ -283,15 +367,31 @@ final class ExternalAppOpener {
             final LinearLayout row = buildAppRow(activity, app, showPkg);
             row.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                resolved[0] = true;
                 dialog.dismiss();
                 if (!launchInComponent(activity, uri, app.component)) {
                     Toast.makeText(activity, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
                 }
+                if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
             });
-            final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = BrowserDialogs.dp(activity, 8);
-            content.addView(row, rlp);
+            addRowWithTopMargin(activity, content, row);
+        }
+
+        if (onContinueInBrowser != null) {
+            final TextView continueBtn = BrowserDialogs.glassButton(
+                    activity,
+                    activity.getString(R.string.open_in_app_continue_browser),
+                    BrowserDialogs.BTN_PRIMARY);
+            continueBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                resolved[0] = true;
+                dialog.dismiss();
+                onContinueInBrowser.run();
+            });
+            final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 48));
+            clp.topMargin = BrowserDialogs.dp(activity, 14);
+            content.addView(continueBtn, clp);
         }
 
         final TextView cancelBtn = BrowserDialogs.glassButton(
@@ -303,15 +403,255 @@ final class ExternalAppOpener {
                 BrowserDialogs.BTN_NEUTRAL);
         sysBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            resolved[0] = true;
             dialog.dismiss();
             if (!openWithSystemChooser(activity, uri)) {
                 Toast.makeText(activity, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
             }
+            if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
         });
 
-        content.addView(BrowserDialogs.glassButtonRow(activity, cancelBtn, sysBtn));
+        final LinearLayout footer = BrowserDialogs.glassButtonRow(activity, cancelBtn, sysBtn);
+        if (onContinueInBrowser != null && footer.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) footer.getLayoutParams()).topMargin =
+                    BrowserDialogs.dp(activity, 8);
+        }
+        content.addView(footer);
+
+        dialog.setOnDismissListener(d -> {
+            if (!resolved[0] && onDismissWithoutBrowser != null) {
+                resolved[0] = true;
+                onDismissWithoutBrowser.run();
+            }
+        });
         dialog.show();
         return dialog;
+    }
+
+    /**
+     * Prompts when navigating to a web URL that has at least one specialized native app installed
+     * (e.g. Play Store, YouTube, Maps). Calls {@code onDecision(true)} to continue in browser,
+     * or {@code onDecision(false)} when opened externally or cancelled.
+     */
+    static Dialog showNavigationPromptDialog(Activity activity,
+                                             String rawUrl,
+                                             boolean isIncognito,
+                                             List<TargetApp> specializedApps,
+                                             Consumer<Boolean> onDecision,
+                                             Consumer<Dialog> onExpandedDialog) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()
+                || specializedApps == null || specializedApps.isEmpty()) {
+            if (onDecision != null) onDecision.accept(false);
+            return null;
+        }
+        final Uri uri = parseSafeExternalUri(rawUrl);
+        if (uri == null) {
+            if (onDecision != null) onDecision.accept(false);
+            return null;
+        }
+
+        final Map<String, Integer> labelCounts = countLabels(specializedApps);
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(
+                activity, activity.getString(R.string.open_in_app_prompt_title)));
+        addSubtitleAndIncognitoNote(activity, content, formatPreviewUrl(rawUrl, uri), isIncognito);
+
+        final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
+        final boolean[] decided = {false};
+
+        for (TargetApp app : specializedApps) {
+            final Integer count = labelCounts.get(app.label.toLowerCase(Locale.ROOT));
+            final boolean showPkg = count != null && count > 1;
+            final LinearLayout row = buildAppRow(activity, app, showPkg);
+            row.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                decided[0] = true;
+                dialog.dismiss();
+                if (!launchInComponent(activity, uri, app.component)) {
+                    Toast.makeText(activity, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
+                }
+                if (onDecision != null) onDecision.accept(false);
+            });
+            addRowWithTopMargin(activity, content, row);
+        }
+
+        final TextView allAppsBtn = BrowserDialogs.glassButton(
+                activity,
+                activity.getString(R.string.open_in_app_more_apps),
+                BrowserDialogs.BTN_NEUTRAL);
+        allAppsBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            decided[0] = true;
+            dialog.dismiss();
+            final Dialog fullDialog = showOpenWithDialog(
+                    activity,
+                    rawUrl,
+                    isIncognito,
+                    () -> {
+                        if (onDecision != null) onDecision.accept(true);
+                    },
+                    () -> {
+                        if (onDecision != null) onDecision.accept(false);
+                    });
+            if (onExpandedDialog != null && fullDialog != null) {
+                onExpandedDialog.accept(fullDialog);
+            }
+        });
+
+        final TextView continueBtn = BrowserDialogs.glassButton(
+                activity,
+                activity.getString(R.string.open_in_app_continue_browser),
+                BrowserDialogs.BTN_PRIMARY);
+        continueBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            decided[0] = true;
+            dialog.dismiss();
+            if (onDecision != null) onDecision.accept(true);
+        });
+
+        content.addView(BrowserDialogs.glassButtonRow(activity, allAppsBtn, continueBtn));
+
+        dialog.setOnDismissListener(d -> {
+            if (!decided[0]) {
+                decided[0] = true;
+                if (onDecision != null) onDecision.accept(false);
+            }
+        });
+        dialog.show();
+        return dialog;
+    }
+
+    /**
+     * Prompts for custom-scheme or intent:// navigations (e.g. market://, mailto:, intent://).
+     */
+    static Dialog showExternalIntentPromptDialog(Activity activity,
+                                                 String previewLabel,
+                                                 Intent sanitizedIntent,
+                                                 boolean isIncognito,
+                                                 List<TargetApp> apps,
+                                                 String fallbackWebUrl,
+                                                 Runnable onContinueFallback,
+                                                 Runnable onDismissWithoutBrowser) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()
+                || apps == null || apps.isEmpty() || sanitizedIntent == null) {
+            if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
+            return null;
+        }
+        final Map<String, Integer> labelCounts = countLabels(apps);
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(
+                activity, activity.getString(R.string.open_in_app_prompt_title)));
+        addSubtitleAndIncognitoNote(activity, content, previewLabel, isIncognito);
+
+        final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
+        final boolean[] resolved = {false};
+
+        for (TargetApp app : apps) {
+            final Integer count = labelCounts.get(app.label.toLowerCase(Locale.ROOT));
+            final boolean showPkg = count != null && count > 1;
+            final LinearLayout row = buildAppRow(activity, app, showPkg);
+            row.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                resolved[0] = true;
+                dialog.dismiss();
+                if (!launchPreparedIntent(activity, sanitizedIntent, app.component)) {
+                    if (fallbackWebUrl != null && onContinueFallback != null) {
+                        onContinueFallback.run();
+                        return;
+                    }
+                    Toast.makeText(activity, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
+                }
+                if (onDismissWithoutBrowser != null) onDismissWithoutBrowser.run();
+            });
+            addRowWithTopMargin(activity, content, row);
+        }
+
+        if (fallbackWebUrl != null && onContinueFallback != null) {
+            final TextView cancelBtn = BrowserDialogs.glassButton(
+                    activity, activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);
+            cancelBtn.setOnClickListener(v -> dialog.dismiss());
+
+            final TextView continueBtn = BrowserDialogs.glassButton(
+                    activity,
+                    activity.getString(R.string.open_in_app_continue_browser),
+                    BrowserDialogs.BTN_PRIMARY);
+            continueBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                resolved[0] = true;
+                dialog.dismiss();
+                onContinueFallback.run();
+            });
+            content.addView(BrowserDialogs.glassButtonRow(activity, cancelBtn, continueBtn));
+        } else {
+            final TextView cancelBtn = BrowserDialogs.glassButton(
+                    activity, activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);
+            cancelBtn.setOnClickListener(v -> dialog.dismiss());
+            final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 48));
+            clp.topMargin = BrowserDialogs.dp(activity, 14);
+            content.addView(cancelBtn, clp);
+        }
+
+        dialog.setOnDismissListener(d -> {
+            if (!resolved[0] && onDismissWithoutBrowser != null) {
+                resolved[0] = true;
+                onDismissWithoutBrowser.run();
+            }
+        });
+        dialog.show();
+        return dialog;
+    }
+
+    private static Map<String, Integer> countLabels(List<TargetApp> apps) {
+        final Map<String, Integer> counts = new HashMap<>();
+        for (TargetApp app : apps) {
+            final String norm = app.label.toLowerCase(Locale.ROOT);
+            final Integer c = counts.get(norm);
+            counts.put(norm, c == null ? 1 : c + 1);
+        }
+        return counts;
+    }
+
+    private static void addSubtitleAndIncognitoNote(Activity activity, LinearLayout content,
+                                                    String previewText, boolean isIncognito) {
+        if (!TextUtils.isEmpty(previewText)) {
+            final TextView subtitle = new TextView(activity);
+            subtitle.setText(previewText);
+            subtitle.setTypeface(BrowserDialogs.interTypeface(activity));
+            subtitle.setTextColor(0x8CFFFFFF);
+            subtitle.setTextSize(12.5f);
+            subtitle.setSingleLine(true);
+            subtitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = BrowserDialogs.dp(activity, 4);
+            content.addView(subtitle, slp);
+        }
+
+        if (isIncognito) {
+            final TextView note = new TextView(activity);
+            note.setText(R.string.open_in_app_incognito_note);
+            note.setTypeface(BrowserDialogs.interTypeface(activity));
+            note.setTextColor(0xFFD8B4FE);
+            note.setTextSize(12f);
+            note.setBackgroundResource(R.drawable.bg_pill_incognito);
+            note.setPadding(
+                    BrowserDialogs.dp(activity, 10),
+                    BrowserDialogs.dp(activity, 6),
+                    BrowserDialogs.dp(activity, 10),
+                    BrowserDialogs.dp(activity, 6));
+            final LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.topMargin = BrowserDialogs.dp(activity, 10);
+            content.addView(note, nlp);
+        }
+    }
+
+    private static void addRowWithTopMargin(Activity activity, LinearLayout parent, View row) {
+        final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = BrowserDialogs.dp(activity, 8);
+        parent.addView(row, rlp);
     }
 
     private static void addSectionHeader(Activity activity, LinearLayout parent, String title) {
@@ -422,6 +762,21 @@ final class ExternalAppOpener {
             return true;
         } catch (ActivityNotFoundException | SecurityException e) {
             Log.w(TAG, "launchInComponent failed for " + component.getPackageName(), e);
+            return false;
+        }
+    }
+
+    static boolean launchPreparedIntent(Context context, Intent sanitizedIntent,
+                                        ComponentName component) {
+        if (context == null || sanitizedIntent == null) return false;
+        try {
+            final Intent copy = new Intent(sanitizedIntent);
+            if (component != null) copy.setComponent(component);
+            copy.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(copy);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Log.w(TAG, "launchPreparedIntent failed", e);
             return false;
         }
     }

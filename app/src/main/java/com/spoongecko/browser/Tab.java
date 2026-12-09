@@ -92,8 +92,13 @@ public class Tab {
     /** Pending/last HTTPS-Only upgrade source and target URLs for loop-safe fallback handling. */
     public String httpsUpgradeSourceUrl;
     public String httpsUpgradeTargetUrl;
+    public boolean httpsUpgradeFromPage;
+    public String httpsUpgradeTriggerUrl;
     public String pendingHttpsBypassUrl;
     public String pendingHttpsBypassHost;
+    /** Host explicitly kept in-browser after "Continue in browser" on an external-app link prompt. */
+    public String externalAppBypassHost;
+    public long externalAppBypassUntilMs = 0L;
 
     public Tab(GeckoSession session) {
         this.session = session;

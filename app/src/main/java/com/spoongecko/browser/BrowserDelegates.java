@@ -59,6 +59,12 @@ public final class BrowserDelegates {
         void onTabLocationChanged(Tab tab, String url);                      // [H4]
         void onTabLoadError(Tab tab, String failedUrl);
         void openExternalUri(String uri);                                    // [M3]
+        void openExternalUriForTab(Tab tab, String uri);
+        void handleExternalAppNavigation(
+                Tab tab,
+                String uri,
+                List<ExternalAppOpener.TargetApp> specializedApps,
+                GeckoResult<AllowOrDeny> result);
         void downloadFile(String url, String mime, String contentDisposition); // [M3]
         void onSessionGone(Tab tab, boolean crashed);                        // [M9]
         void onPageStarted(Tab tab, String url);
@@ -175,8 +181,11 @@ public final class BrowserDelegates {
                     tab.pendingLoadUrl = null;
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
+                    tab.httpsUpgradeFromPage = false;
+                    tab.httpsUpgradeTriggerUrl = null;
                     tab.pendingHttpsBypassUrl = null;
                     tab.pendingHttpsBypassHost = null;
+                    tab.externalAppBypassUntilMs = 0L;
                 }
                 final String loadedUrl = (success && !tab.hasLoadError) ? tab.url : null;
                 activity.runOnUiThread(() -> {
@@ -354,6 +363,13 @@ public final class BrowserDelegates {
                 // the URL bar must receive THAT, not the raw url — otherwise
                 // every fresh tab left "about:blank" sitting in the bar.
                 tab.url = isBlank ? "" : url;
+                if (!isBlank && !TextUtils.isEmpty(tab.externalAppBypassHost)) {
+                    final String locHost = ExternalAppOpener.normalizeHost(url);
+                    if (locHost == null
+                            || !ExternalAppOpener.sameNavigationSite(locHost, tab.externalAppBypassHost)) {
+                        tab.externalAppBypassHost = null;
+                    }
+                }
                 if (tab == host.getTabManager().getActiveTab()) {
                     activity.runOnUiThread(() -> host.onTabLocationChanged(tab, tab.url));
                 }
@@ -396,6 +412,8 @@ public final class BrowserDelegates {
                         tab.pendingHttpsBypassHost = null;
                         tab.httpsUpgradeSourceUrl = null;
                         tab.httpsUpgradeTargetUrl = null;
+                        tab.httpsUpgradeFromPage = false;
+                        tab.httpsUpgradeTriggerUrl = null;
                         return null;
                     }
                     if (BrowserSettings.isHttpsOnlyMode(activity)
@@ -409,6 +427,8 @@ public final class BrowserDelegates {
                                 : HttpsOnlyController.toHttps(uri);
                         tab.httpsUpgradeSourceUrl = null;
                         tab.httpsUpgradeTargetUrl = null;
+                        tab.httpsUpgradeFromPage = false;
+                        tab.httpsUpgradeTriggerUrl = null;
                         tab.pendingHttpsBypassUrl = uri;
                         tab.pendingHttpsBypassHost = LocalAddress.hostOf(uri);
                         tab.hasLoadError = true;
@@ -423,10 +443,23 @@ public final class BrowserDelegates {
                         });
                         return GeckoResult.deny();
                     }
+                    final boolean matchingHttpsUpgrade = uri != null
+                            && tab.httpsUpgradeTargetUrl != null
+                            && uri.equals(tab.httpsUpgradeTargetUrl);
+                    final boolean upgradedPageNav = matchingHttpsUpgrade && tab.httpsUpgradeFromPage;
+                    final String upgradedTrigger = matchingHttpsUpgrade
+                            ? tab.httpsUpgradeTriggerUrl : null;
+                    if (matchingHttpsUpgrade) {
+                        tab.httpsUpgradeFromPage = false;
+                        tab.httpsUpgradeTriggerUrl = null;
+                    }
                     if (HttpsOnlyController.shouldUpgrade(activity, uri, tab.isPrivate)) {
                         final String upgraded = HttpsOnlyController.toHttps(uri);
                         tab.httpsUpgradeSourceUrl = uri;
                         tab.httpsUpgradeTargetUrl = upgraded;
+                        tab.httpsUpgradeFromPage = !request.isDirectNavigation;
+                        tab.httpsUpgradeTriggerUrl = request.triggerUri != null
+                                ? request.triggerUri : tab.url;
                         tab.pendingHttpsBypassUrl = null;
                         tab.pendingHttpsBypassHost = null;
                         tab.pendingLoadUrl = upgraded;
@@ -438,20 +471,52 @@ public final class BrowserDelegates {
                         });
                         return GeckoResult.deny();
                     }
+                    final boolean pageInitiatedNav = !request.isDirectNavigation || upgradedPageNav;
+                    final String effectiveTriggerUri = request.triggerUri != null
+                            ? request.triggerUri : upgradedTrigger;
                     // [DOWNLOAD] A link a PAGE started that points at a file (audio, video, text,
                     // archive ...) is a download, not something for the viewer or player to open.
                     // Typed addresses and loads the app starts itself are never touched.
                     if (DownloadPolicy.shouldInterceptNavigation(activity, uri,
-                            !request.isDirectNavigation && request.triggerUri != null)) {
+                            pageInitiatedNav && effectiveTriggerUri != null)) {
                         tab.pendingLoadUrl = null;
-                        final String referrer = request.triggerUri;
+                        final String referrer = effectiveTriggerUri;
                         activity.runOnUiThread(() -> host.onDownloadLink(uri, referrer));
                         return GeckoResult.deny();
+                    }
+                    if (ExternalAppOpener.isHttpOrHttps(scheme)
+                            && pageInitiatedNav
+                            && BrowserSettings.getExternalLinksMode(activity)
+                                    != BrowserSettings.ExternalLinksMode.NEVER) {
+                        final String targetHost = ExternalAppOpener.normalizeHost(uri);
+                        final String triggerUrl = effectiveTriggerUri != null
+                                ? effectiveTriggerUri : tab.url;
+                        final String triggerHost = ExternalAppOpener.normalizeHost(triggerUrl);
+                        final boolean sameSiteAsTrigger = triggerHost != null
+                                && ExternalAppOpener.sameNavigationSite(targetHost, triggerHost);
+                        final boolean bypassedForTab = tab.externalAppBypassHost != null
+                                && ExternalAppOpener.sameNavigationSite(targetHost, tab.externalAppBypassHost);
+                        final boolean redirectBypassActive = request.isRedirect
+                                && tab.externalAppBypassUntilMs > 0L
+                                && android.os.SystemClock.elapsedRealtime() <= tab.externalAppBypassUntilMs;
+                        if (targetHost != null && !sameSiteAsTrigger
+                                && !bypassedForTab && !redirectBypassActive) {
+                            final Uri parsedWebUri = ExternalAppOpener.parseSafeExternalUri(uri);
+                            final List<ExternalAppOpener.TargetApp> specializedApps = parsedWebUri != null
+                                    ? ExternalAppOpener.querySpecializedApps(activity, parsedWebUri)
+                                    : null;
+                            if (specializedApps != null && !specializedApps.isEmpty()) {
+                                final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
+                                activity.runOnUiThread(() ->
+                                        host.handleExternalAppNavigation(tab, uri, specializedApps, decision));
+                                return decision;
+                            }
+                        }
                     }
                     return null;   // null == ALLOW (unhandled)
                 }
                 tab.pendingLoadUrl = null;
-                activity.runOnUiThread(() -> host.openExternalUri(uri));
+                activity.runOnUiThread(() -> host.openExternalUriForTab(tab, uri));
                 return GeckoResult.deny();
             }
 
@@ -491,6 +556,8 @@ public final class BrowserDelegates {
                     }
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
+                    tab.httpsUpgradeFromPage = false;
+                    tab.httpsUpgradeTriggerUrl = null;
                     if (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()) {
                         tab.pendingHttpsBypassUrl = httpFallbackUrl;
                         tab.pendingHttpsBypassHost = LocalAddress.hostOf(httpFallbackUrl);

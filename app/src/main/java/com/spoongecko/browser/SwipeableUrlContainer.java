@@ -174,6 +174,18 @@ public class SwipeableUrlContainer extends LinearLayout {
         }
     }
 
+    private void dispatchCancelToSuper(MotionEvent ev) {
+        final MotionEvent cancel = MotionEvent.obtain(ev);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.onTouchEvent(cancel);
+        cancel.recycle();
+    }
+
+    @Override
+    public boolean performClick() {
+        return super.performClick();
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         if (!canSwipe()) {
@@ -190,9 +202,15 @@ public class SwipeableUrlContainer extends LinearLayout {
                 rejectedVertical = false;
                 return super.onTouchEvent(ev) || true;
 
-            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                final boolean wasDragging = dragging;
                 cancelDrag();
+                if (wasDragging) {
+                    dispatchCancelToSuper(ev);
+                    return true;
+                }
                 return super.onTouchEvent(ev);
+            }
 
             case MotionEvent.ACTION_MOVE: {
                 if (activePointerId == MotionEvent.INVALID_POINTER_ID
@@ -209,6 +227,7 @@ public class SwipeableUrlContainer extends LinearLayout {
                         final ViewParent parent = getParent();
                         if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
                         cancelLongPress();
+                        dispatchCancelToSuper(ev);
                     }
                 }
                 if (dragging) {
@@ -228,6 +247,9 @@ public class SwipeableUrlContainer extends LinearLayout {
                 if (!dragging) {
                     rejectedVertical = false;
                     activePointerId = MotionEvent.INVALID_POINTER_ID;
+                    if (action == MotionEvent.ACTION_UP) {
+                        performClick();
+                    }
                     return super.onTouchEvent(ev);
                 }
                 final float dx = ev.getRawX() - downX;
