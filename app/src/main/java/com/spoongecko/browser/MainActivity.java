@@ -1048,6 +1048,8 @@ public class MainActivity extends Activity
                                   : tabManager.createTab(privateMode);
         if (state == null && BrowserSettings.isDefaultDesktopMode(this)) {
             setDesktopMode(tab, true);
+        } else {
+            DesktopMode.apply(tab.session, tab.desktopMode);
         }
         attachDelegates(tab);   // [SELECT]
         tab.session.open(sRuntime);
@@ -1201,7 +1203,7 @@ public class MainActivity extends Activity
         if (tab.latestState == null && !tab.url.isEmpty()) tab.reloadOnOpen = tab.url;
         // [DESKTOP] Must be in place BEFORE the session opens: opening restores
         // (and so loads) the saved page, which has to use the saved user agent.
-        if (desktop) setDesktopMode(tab, true);
+        setDesktopMode(tab, desktop);
         attachDelegates(tab);   // [SELECT]
         if (openNow) {
             openSessionIfNeeded(tab);
@@ -2347,7 +2349,7 @@ public class MainActivity extends Activity
         final Tab t = tabManager.createTab(privateMode, activate);   // [INCOGNITO]
         t.awaitingOpen = true;
         t.opener = opener;
-        if (opener != null && opener.desktopMode) setDesktopMode(t, true);   // [DESKTOP] keep the site type
+        setDesktopMode(t, opener != null && opener.desktopMode);   // [DESKTOP] keep the site type
         attachDelegates(t);   // [SELECT]
         return t;
     }
@@ -2555,7 +2557,9 @@ public class MainActivity extends Activity
                 && !tab.isPrivate
                 && specializedApps.size() == 1) {
             if (ExternalAppOpener.launchInComponent(this, parsed, specializedApps.get(0).component)) {
-                tab.pendingLoadUrl = null;
+                if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
+                    tab.pendingLoadUrl = null;
+                }
                 result.complete(AllowOrDeny.DENY);
                 closeOrphanExternalTab(tab);
             } else {
@@ -2576,12 +2580,29 @@ public class MainActivity extends Activity
                         tab.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
                         result.complete(AllowOrDeny.ALLOW);
                     } else {
-                        tab.pendingLoadUrl = null;
+                        if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
+                            tab.pendingLoadUrl = null;
+                        }
                         result.complete(AllowOrDeny.DENY);
                         closeOrphanExternalTab(tab);
                     }
                 },
                 this::trackExternalAppDialog));
+    }
+
+    @Override public void onNavigationDenied(Tab tab) {
+        restoreHomePanelIfActiveTabEmpty(tab);
+    }
+
+    private void restoreHomePanelIfActiveTabEmpty(Tab tab) {
+        if (destroying || tab == null || tabManager == null) return;
+        if (tab == tabManager.getActiveTab()
+                && !tab.hasContent
+                && TextUtils.isEmpty(tab.pendingLoadUrl)
+                && isActiveTabEmpty()) {
+            screen.showHomePanel(true);
+            updateToolbarState();
+        }
     }
 
     @Override public void openExternalUri(String uri) {
@@ -2772,11 +2793,14 @@ public class MainActivity extends Activity
                 || !TextUtils.isEmpty(tab.pendingLoadUrl)
                 || !TextUtils.isEmpty(tab.reloadOnOpen)
                 || tabManager.count() <= 1) {
+            restoreHomePanelIfActiveTabEmpty(tab);
             return;
         }
         final int idx = tabManager.getTabs().indexOf(tab);
         if (idx >= 0) {
             tabManager.closeTab(idx);
+        } else {
+            restoreHomePanelIfActiveTabEmpty(tab);
         }
     }
 
@@ -2943,6 +2967,7 @@ public class MainActivity extends Activity
             Log.w(TAG, "download engine could not start, using the fallback", e);
             downloadFile(url, null, null);
         }
+        restoreHomePanelIfActiveTabEmpty(active);
     }
 
     @Override public void onDownloadUrl(String url) {
@@ -3066,7 +3091,7 @@ public class MainActivity extends Activity
         tab.reloadOnOpen = failedOnKill != null
                 ? failedOnKill
                 : (tab.latestState == null && tab.url != null && !tab.url.isEmpty() ? tab.url : null);
-        if (tab.desktopMode) DesktopMode.apply(tab.session, true);   // before the session opens
+        DesktopMode.apply(tab.session, tab.desktopMode);   // before the session opens
         attachDelegates(tab);
         tabManager.notifyTabsChanged();    // the tab switcher and the media bookkeeping follow
         // Visible tabs (including unfocused split-screen windows) recover at once; background
@@ -3679,7 +3704,7 @@ public class MainActivity extends Activity
             t.historyStepPending = false;
             t.reloadOnOpen = (t.latestState == null && t.url != null && !t.url.isEmpty())
                     ? t.url : null;
-            if (t.desktopMode) DesktopMode.apply(t.session, true);
+            DesktopMode.apply(t.session, t.desktopMode);
             attachDelegates(t);
             changed = true;
         }
@@ -5016,7 +5041,7 @@ public class MainActivity extends Activity
     private void restoreClosedGroupInternal(TabManager.ClosedGroupUndo undo) {
         if (destroying || tabManager == null || undo == null) return;
         final int count = tabManager.restoreClosedGroup(undo, tab -> {
-            if (tab.desktopMode) DesktopMode.apply(tab.session, true);
+            DesktopMode.apply(tab.session, tab.desktopMode);
             attachDelegates(tab);
         });
         if (count > 0) {

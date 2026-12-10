@@ -106,8 +106,8 @@ final class BrowserSettings {
     }
 
     enum TrackingLevel {
-        STRICT("strict", "Strict (Recommended)", ContentBlocking.EtpLevel.STRICT),
-        STANDARD("standard", "Standard", ContentBlocking.EtpLevel.DEFAULT),
+        STRICT("strict", "Strict", ContentBlocking.EtpLevel.STRICT),
+        STANDARD("standard", "Standard (Recommended)", ContentBlocking.EtpLevel.DEFAULT),
         OFF("off", "Off", ContentBlocking.EtpLevel.NONE);
 
         final String key;
@@ -126,7 +126,7 @@ final class BrowserSettings {
                     if (l.key.equals(key)) return l;
                 }
             }
-            return STRICT;
+            return STANDARD;
         }
     }
 
@@ -438,7 +438,7 @@ final class BrowserSettings {
 
     // Privacy & security
     static TrackingLevel getTrackingLevel(Context ctx) {
-        return TrackingLevel.fromKey(prefs(ctx).getString(KEY_TRACKING_LEVEL, TrackingLevel.STRICT.key));
+        return TrackingLevel.fromKey(prefs(ctx).getString(KEY_TRACKING_LEVEL, TrackingLevel.STANDARD.key));
     }
 
     static void setTrackingLevel(Context ctx, TrackingLevel level) {
@@ -561,12 +561,27 @@ final class BrowserSettings {
         return mode.displayName + " \u00b7 " + provider.shortName;
     }
 
+    static int effectiveTrrMode(Context ctx) {
+        final DohMode mode = getDohMode(ctx);
+        if (mode == DohMode.OFF) {
+            return GeckoRuntimeSettings.TRR_MODE_OFF;
+        }
+        final String uri = effectiveDohUri(ctx);
+        if (uri.isEmpty()) {
+            // No valid HTTPS DoH endpoint configured (e.g. "Default" on GeckoView AAR where no
+            // built-in TRR endpoint is provisioned, or an invalid Custom URL). Fall back cleanly
+            // to system/Private DNS so DNS resolution never stalls.
+            return GeckoRuntimeSettings.TRR_MODE_OFF;
+        }
+        return mode.trrMode;
+    }
+
     static void applyRuntimeSettings(Context ctx, GeckoRuntime runtime) {
         if (runtime == null) return;
         try {
             final GeckoRuntimeSettings settings = runtime.getSettings();
             settings.getContentBlocking().setEnhancedTrackingProtectionLevel(getTrackingLevel(ctx).etpLevel);
-            settings.setTrustedRecursiveResolverMode(getDohMode(ctx).trrMode);
+            settings.setTrustedRecursiveResolverMode(effectiveTrrMode(ctx));
         } catch (RuntimeException e) {
             Log.w(TAG, "applying runtime settings failed", e);
         }
@@ -574,14 +589,23 @@ final class BrowserSettings {
     }
 
     static void applyDnsPrefs(Context ctx) {
-        final DohMode mode = getDohMode(ctx);
+        final int effectiveMode = effectiveTrrMode(ctx);
         final String uri = effectiveDohUri(ctx);
         final String bootstrap = effectiveBootstrapIp(ctx);
         final boolean allowLocal = isDnsAllowLocalEnabled(ctx);
-        setPrefQuietly("network.trr.mode", mode.trrMode);
-        setPrefQuietly("network.trr.uri", uri);
-        setPrefQuietly("network.trr.custom_uri", uri);
-        setPrefQuietly("network.trr.bootstrapAddr", bootstrap);
+        setPrefQuietly("network.trr.mode", effectiveMode);
+        if (uri.isEmpty()) {
+            clearPrefQuietly("network.trr.uri");
+            clearPrefQuietly("network.trr.custom_uri");
+        } else {
+            setPrefQuietly("network.trr.uri", uri);
+            setPrefQuietly("network.trr.custom_uri", uri);
+        }
+        if (bootstrap.isEmpty()) {
+            clearPrefQuietly("network.trr.bootstrapAddr");
+        } else {
+            setPrefQuietly("network.trr.bootstrapAddr", bootstrap);
+        }
         setPrefQuietly("network.trr.allow-rfc1918", allowLocal);
     }
 
@@ -602,6 +626,15 @@ final class BrowserSettings {
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "could not set Gecko pref " + pref, e);
+        }
+    }
+
+    private static void clearPrefQuietly(String pref) {
+        try {
+            GeckoPreferenceController.clearGeckoUserPref(pref)
+                    .exceptionally(e -> { Log.w(TAG, "clear pref failed: " + pref, e); return null; });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not clear Gecko pref " + pref, e);
         }
     }
 

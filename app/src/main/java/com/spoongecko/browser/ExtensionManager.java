@@ -184,22 +184,12 @@ public final class ExtensionManager {
                     .contentBlocking(new ContentBlocking.Settings.Builder()
                             .enhancedTrackingProtectionLevel(BrowserSettings.getTrackingLevel(app).etpLevel)
                             .build())
-                    .trustedRecursiveResolverMode(BrowserSettings.getDohMode(app).trrMode)
-                    // [PERF] Keep Fission off on mobile: Reddit and other infinite-scroll feeds
-                    // embed many cross-origin iframes (RedGIFs, Imgur, YouTube, ads) which spawn
-                    // separate child processes and duplicate SurfaceCache/JS heaps when Fission is on.
-                    .fissionEnabled(false)
+                    .trustedRecursiveResolverMode(BrowserSettings.effectiveTrrMode(app))
                     .lowMemoryDetection(true)
                     .remoteDebuggingEnabled(false)
                     // --- WebExtensions ---
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs
                     .extensionsProcessEnabled(true)  // run extensions in their own process
-                    // [UPLOAD] + [PERF] Runtime-wide Gecko preferences loaded at startup via geckoview.yaml:
-                    //  - allow <input type=file> pickers in single-tab GeckoView embeds
-                    //  - discard off-screen decoded & animated image frames promptly and unmap shared
-                    //    surfaces so infinite-scroll image/GIF feeds don't exhaust memory/shmem
-                    //  - suspend off-screen background video decoders (Reddit GIF loops use <video>)
-                    //  - cap bfcache retained pages to limit historical DOM/image memory
                     .configFilePath(getGeckoRuntimeConfig(app))
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);
@@ -209,8 +199,8 @@ public final class ExtensionManager {
     }
 
     /**
-     * Writes geckoview.yaml into the cache dir on every startup so Gecko reads
-     * upload-picker and memory/media-discard preferences before any page loads.
+     * Writes geckoview.yaml into the cache dir on startup so Gecko reads
+     * upload-picker and runtime preferences before any page loads.
      * Returns the file path, or null if it could not be written.
      */
     private static String getGeckoRuntimeConfig(Context context) {
@@ -219,26 +209,8 @@ public final class ExtensionManager {
             Log.w(TAG, "could not create " + dir);
             return null;
         }
-        final ActivityManager am =
-                (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-        boolean lowRamTier = false;
-        boolean midRamTier = false;
-        if (am != null) {
-            am.getMemoryInfo(mi);
-            lowRamTier = am.isLowRamDevice()
-                    || (mi.totalMem > 0L && mi.totalMem <= 4_500_000_000L);
-            midRamTier = !lowRamTier
-                    && mi.totalMem > 0L && mi.totalMem <= 8_500_000_000L;
-        }
-        final int surfaceCacheMaxKb = lowRamTier ? 98304 : (midRamTier ? 196608 : 327680);
-        final int surfaceExpireMs = lowRamTier ? 5000 : (midRamTier ? 10000 : 12000);
-        final int processCount = lowRamTier ? 1 : (midRamTier ? 2 : 3);
-        final int bfcacheViewers = lowRamTier ? 0 : 1;
-        final int memCacheKb = lowRamTier ? 16384 : (midRamTier ? 32768 : 65536);
-        final int jsHighWaterMb = lowRamTier ? 32 : (midRamTier ? 64 : 96);
         final File yaml = new File(dir, "geckoview.yaml");
-        final String yamlSig = lowRamTier + ":" + midRamTier + ":v1";
+        final String yamlSig = "v2";
         final SharedPreferences yamlPrefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (yaml.isFile() && yaml.length() > 0L
@@ -250,20 +222,8 @@ public final class ExtensionManager {
                     + "  browser.disable_pickers_background_tabs: false\n"
                     + "  browser.zoom.siteSpecific: false\n"
                     + "  browser.zoom.updateBackgroundTabs: false\n"
-                    + "  image.mem.discardable: true\n"
-                    + "  image.mem.animated.discardable: true\n"
-                    + "  image.mem.shared.unmap.force: true\n"
-                    + "  image.mem.shared.unmap.min_expiration_ms: " + surfaceExpireMs + "\n"
-                    + "  image.mem.surfacecache.min_expiration_ms: " + surfaceExpireMs + "\n"
-                    + "  image.mem.surfacecache.max_size_kb: " + surfaceCacheMaxKb + "\n"
-                    + "  browser.cache.memory.capacity: " + memCacheKb + "\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
-                    + "  browser.sessionhistory.max_total_viewers: " + bfcacheViewers + "\n"
-                    + "  dom.ipc.processCount: " + processCount + "\n"
-                    + "  dom.ipc.processPrelaunch.enabled: false\n"
-                    + "  javascript.options.mem.high_water_mark: " + jsHighWaterMb + "\n"
-                    + "  javascript.options.mem.gc_incremental_slice_ms: 4\n"
                     + "  datareporting.policy.dataSubmissionEnabled: false\n"
                     + "  datareporting.healthreport.uploadEnabled: false\n"
                     + "  toolkit.telemetry.enabled: false\n"
@@ -280,13 +240,7 @@ public final class ExtensionManager {
                     + "  app.shield.optoutstudies.enabled: false\n"
                     + "  browser.discovery.enabled: false\n"
                     + "  browser.ping-centre.telemetry: false\n"
-                    + "  breakpad.reportURL: \"\"\n"
-                    + "  network.captive-portal-service.enabled: false\n"
-                    + "  network.connectivity-service.enabled: false\n"
-                    + "  network.prefetch-next: false\n"
-                    + "  network.predictor.enabled: false\n"
-                    + "  network.dns.disablePrefetch: true\n"
-                    + "  network.http.speculative-parallel-limit: 0\n");
+                    + "  breakpad.reportURL: \"\"\n");
         } catch (Exception e) {
             Log.w(TAG, "could not write " + yaml, e);
             return null;

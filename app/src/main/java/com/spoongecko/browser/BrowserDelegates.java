@@ -68,6 +68,7 @@ public final class BrowserDelegates {
         void downloadFile(String url, String mime, String contentDisposition); // [M3]
         void onSessionGone(Tab tab, boolean crashed);                        // [M9]
         void onPageStarted(Tab tab, String url);
+        void onNavigationDenied(Tab tab);
         void updateToolbarState();
         /**
          * [LAN] Android 17 blocks connections to the user's own network until
@@ -380,22 +381,36 @@ public final class BrowserDelegates {
             @Override
             public GeckoResult<AllowOrDeny> onLoadRequest(
                     GeckoSession sess, LoadRequest request) {
+                if (request == null) {
+                    return null;
+                }
                 final String uri = request.uri;
                 final String scheme = uriScheme(uri);
                 if (scheme == null) {
+                    tab.pendingLoadUrl = null;
+                    activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                     return GeckoResult.deny();
                 }
+                final boolean isWindowNav =
+                        request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NONE;
                 if (BROWSER_SCHEMES.contains(scheme)) {
                     if ("file".equals(scheme)) {
                         if (!request.isDirectNavigation) {
                             final String triggerScheme = uriScheme(request.triggerUri);
                             if (!"file".equals(triggerScheme)) {
+                                tab.pendingLoadUrl = null;
+                                activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                                 return GeckoResult.deny();
                             }
                         }
                         if (isRestrictedFileUri(activity, uri)) {
+                            tab.pendingLoadUrl = null;
+                            activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                             return GeckoResult.deny();
                         }
+                    }
+                    if (!isWindowNav) {
+                        return null;
                     }
                     // [LAN] On Android 17+ a connection to the user's own network is
                     // blocked until "local network" access is granted, and the failure
@@ -502,7 +517,8 @@ public final class BrowserDelegates {
                         final boolean redirectBypassActive = request.isRedirect
                                 && tab.externalAppBypassUntilMs > 0L
                                 && android.os.SystemClock.elapsedRealtime() <= tab.externalAppBypassUntilMs;
-                        if (targetHost != null && !sameSiteAsTrigger
+                        final boolean authFlow = ExternalAppOpener.isAuthOrOAuthFlow(uri, triggerUrl);
+                        if (targetHost != null && !sameSiteAsTrigger && !authFlow
                                 && !bypassedForTab && !redirectBypassActive) {
                             final Uri parsedWebUri = ExternalAppOpener.parseSafeExternalUri(uri);
                             final List<ExternalAppOpener.TargetApp> specializedApps = parsedWebUri != null
@@ -587,7 +603,8 @@ public final class BrowserDelegates {
                         });
                     }
                     Log.w(TAG, "onLoadError failed", e);
-                    return null;   // previous behaviour: halt the load
+                    return GeckoResult.fromValue(
+                            ErrorPages.build(failedTarget, null, false, null));
                 }
             }
 

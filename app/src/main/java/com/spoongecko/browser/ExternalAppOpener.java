@@ -141,6 +141,44 @@ final class ExternalAppOpener {
         return stripMobilePrefix(hostA).equalsIgnoreCase(stripMobilePrefix(hostB));
     }
 
+    static boolean isAuthOrOAuthFlow(String uri, String triggerUri) {
+        return isAuthUrl(uri) || isAuthUrl(triggerUri);
+    }
+
+    private static boolean isAuthUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            final Uri u = Uri.parse(rawUrl.trim());
+            final String host = u.getHost();
+            if (host != null) {
+                final String h = host.trim().toLowerCase(Locale.ROOT);
+                if (h.equals("accounts.google.com")
+                        || h.equals("myaccount.google.com")
+                        || h.equals("accounts.youtube.com")
+                        || h.equals("login.live.com")
+                        || h.equals("login.microsoftonline.com")
+                        || h.equals("appleid.apple.com")
+                        || h.endsWith(".auth0.com")
+                        || h.endsWith(".okta.com")
+                        || h.startsWith("accounts.")) {
+                    return true;
+                }
+            }
+            final String path = u.getPath();
+            if (path != null) {
+                final String p = path.toLowerCase(Locale.ROOT);
+                if (p.contains("/o/oauth2")
+                        || p.contains("/oauth/")
+                        || p.contains("/servicelogin")
+                        || p.startsWith("/signin")) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
+    }
+
     private static String stripMobilePrefix(String host) {
         final String h = host.trim().toLowerCase(Locale.ROOT);
         if (h.startsWith("www.")) return h.substring(4);
