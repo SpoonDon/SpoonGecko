@@ -2682,12 +2682,19 @@ final class FilePicker {
                     final AssetFileDescriptor afd =
                             cr.openTypedAssetFileDescriptor(source, targetMime, null);
                     if (afd != null) {
-                        final InputStream in = afd.createInputStream();
-                        if (in != null) {
-                            return new ResolvedStream(in,
-                                    "*/*".equals(targetMime) ? null : targetMime, afd);
+                        boolean handedOff = false;
+                        try {
+                            final InputStream in = afd.createInputStream();
+                            if (in != null) {
+                                handedOff = true;
+                                return new ResolvedStream(in,
+                                        "*/*".equals(targetMime) ? null : targetMime, afd);
+                            }
+                        } finally {
+                            if (!handedOff) {
+                                try { afd.close(); } catch (IOException ignored) {}
+                            }
                         }
-                        afd.close();
                     }
                 } catch (Throwable e) {
                     if (errOut != null) errOut.record("ContentResolver.openTypedAssetFileDescriptor", e);

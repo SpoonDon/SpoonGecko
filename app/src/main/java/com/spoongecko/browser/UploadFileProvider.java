@@ -126,9 +126,8 @@ public final class UploadFileProvider extends ContentProvider {
         final ResolvedTarget target = resolveTarget(uri);
         if (target == null) throw new FileNotFoundException("Invalid upload URI: " + uri);
         final File file = target.file;
-        final String resolvedMode = mode != null ? mode : "r";
-        if (target.readOnly && (resolvedMode.contains("w") || resolvedMode.contains("t")
-                || resolvedMode.contains("+"))) {
+        final String resolvedMode = (mode != null ? mode : "r").toLowerCase(Locale.ROOT);
+        if (target.readOnly && !"r".equals(resolvedMode)) {
             throw new SecurityException("Staged upload files are read-only");
         }
         final File parent = file.getParentFile();
@@ -208,6 +207,13 @@ public final class UploadFileProvider extends ContentProvider {
             final File canonical = current.getCanonicalFile();
             if (!canonical.getPath().startsWith(root.getPath() + File.separator)) {
                 return null;
+            }
+            if ("staged".equals(kind)) {
+                final File captureCanonical = captureRoot(context).getCanonicalFile();
+                if (canonical.equals(captureCanonical)
+                        || canonical.getPath().startsWith(captureCanonical.getPath() + File.separator)) {
+                    return null;
+                }
             }
             return new ResolvedTarget(canonical, readOnly);
         } catch (IOException e) {

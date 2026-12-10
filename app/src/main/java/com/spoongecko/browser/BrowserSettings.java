@@ -525,9 +525,14 @@ final class BrowserSettings {
     static boolean isValidDohUrl(String raw) {
         if (raw == null) return false;
         final String s = raw.trim();
-        if (s.isEmpty() || s.contains(" ") || s.contains("\n")) return false;
-        if (!s.toLowerCase(Locale.ROOT).startsWith("https://")) return false;
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return false;
+        }
         final Uri uri = Uri.parse(s);
+        if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+        if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
         final String host = uri.getHost();
         return host != null && !host.trim().isEmpty();
     }

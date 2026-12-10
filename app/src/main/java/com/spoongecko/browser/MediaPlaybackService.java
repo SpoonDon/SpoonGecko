@@ -144,6 +144,7 @@ public final class MediaPlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        instance = this;
         final String action = intent == null ? null : intent.getAction();
         final MediaPlaybackController c = MediaPlaybackController.get();
         if (action != null) {

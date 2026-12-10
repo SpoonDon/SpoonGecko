@@ -119,32 +119,37 @@ final class AppUpdateManager {
 
     private static final Object CHECK_LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        final Thread t = new Thread(r, "spoongecko-app-update");
+    private static final ExecutorService CHECK_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        final Thread t = new Thread(r, "spoongecko-app-update-check");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService DOWNLOAD_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        final Thread t = new Thread(r, "spoongecko-app-update-dl");
         t.setDaemon(true);
         return t;
     });
 
     private static final Map<Activity, List<Dialog>> ACTIVE_DIALOGS = new WeakHashMap<>();
 
-    // Self-update pipeline state (UI thread only, except activeCancelFlag)
-    private static Phase currentPhase = Phase.IDLE;
-    private static AppUpdateClient.ReleaseInfo activeRelease;
-    private static String activeInstalledVersion = "";
-    private static AtomicBoolean activeCancelFlag;
+    // Self-update pipeline state (volatile for safe visibility across background/UI threads)
+    private static volatile Phase currentPhase = Phase.IDLE;
+    private static volatile AppUpdateClient.ReleaseInfo activeRelease;
+    private static volatile String activeInstalledVersion = "";
+    private static volatile AtomicBoolean activeCancelFlag;
     private static long lastBytesDownloaded = 0L;
     private static long lastTotalBytes = -1L;
     private static long lastSpeedBytesPerSec = 0L;
     private static String lastStatusText = "";
     private static boolean progressHiddenByUser = false;
 
-    private static File verifiedApkFile;
-    private static String verifiedApkTag;
-    private static Intent pendingConfirmIntent;
-    private static boolean awaitingPermissionFromSettings = false;
-    private static boolean pendingInstallOnResume = false;
-    private static int activePackageSessionId = -1;
-    private static boolean fallbackUsedForCurrentInstall = false;
+    private static volatile File verifiedApkFile;
+    private static volatile String verifiedApkTag;
+    private static volatile Intent pendingConfirmIntent;
+    private static volatile boolean awaitingPermissionFromSettings = false;
+    private static volatile boolean pendingInstallOnResume = false;
+    private static volatile int activePackageSessionId = -1;
+    private static volatile boolean fallbackUsedForCurrentInstall = false;
 
     private static WeakReference<Activity> foregroundActivityRef = new WeakReference<>(null);
     private static boolean foregroundActivityResumed = false;
@@ -277,7 +282,7 @@ final class AppUpdateManager {
 
     static void checkAsync(Context ctx, boolean isBackground, Consumer<CheckOutcome> callback) {
         final Context app = ctx.getApplicationContext();
-        EXECUTOR.execute(() -> {
+        CHECK_EXECUTOR.execute(() -> {
             final CheckOutcome outcome = checkNowSync(app, isBackground);
             if (callback != null) {
                 MAIN.post(() -> callback.accept(outcome));
@@ -754,8 +759,9 @@ final class AppUpdateManager {
         foregroundActivityRef = new WeakReference<>(activity);
         foregroundActivityResumed = true;
         activeRelease = release;
-        activeInstalledVersion = installedVersion == null || installedVersion.trim().isEmpty()
+        final String installedVerSnapshot = installedVersion == null || installedVersion.trim().isEmpty()
                 ? getInstalledVersionName(activity) : installedVersion.trim();
+        activeInstalledVersion = installedVerSnapshot;
         progressHiddenByUser = false;
         pendingConfirmIntent = null;
         pendingInstallOnResume = false;
@@ -773,30 +779,41 @@ final class AppUpdateManager {
         // Reuse an already-downloaded & intact APK if present for this exact release.
         if (finalApk != null && finalApk.isFile() && finalApk.length() > 0L
                 && (release.apkSizeBytes <= 0L || finalApk.length() == release.apkSizeBytes)) {
+            if (activeCancelFlag != null) {
+                activeCancelFlag.set(true);
+            }
+            final AtomicBoolean verifyCancelFlag = new AtomicBoolean(false);
+            activeCancelFlag = verifyCancelFlag;
             currentPhase = Phase.VERIFYING;
             lastStatusText = activity.getString(R.string.app_update_status_verifying);
             showOrUpdateProgressDialog(activity);
-            EXECUTOR.execute(() -> {
-                final boolean valid = verifyApkMatchesInstalledApp(appCtx, finalApk);
+            DOWNLOAD_EXECUTOR.execute(() -> {
+                final boolean valid = !verifyCancelFlag.get()
+                        && verifyApkMatchesInstalledApp(appCtx, finalApk);
                 MAIN.post(() -> {
+                    if (verifyCancelFlag.get() || activeCancelFlag != verifyCancelFlag
+                            || currentPhase != Phase.VERIFYING) {
+                        return;
+                    }
                     if (valid) {
                         onApkVerified(appCtx, release, finalApk);
                     } else {
                         // Corrupt or mismatched cache: delete and download fresh.
                         //noinspection ResultOfMethodCallIgnored
                         finalApk.delete();
-                        beginInternalHttpDownload(appCtx, release, finalApk, partFile);
+                        beginInternalHttpDownload(appCtx, release, installedVerSnapshot, finalApk, partFile);
                     }
                 });
             });
             return;
         }
 
-        beginInternalHttpDownload(appCtx, release, finalApk, partFile);
+        beginInternalHttpDownload(appCtx, release, installedVerSnapshot, finalApk, partFile);
     }
 
     private static void beginInternalHttpDownload(Context appCtx,
                                                   AppUpdateClient.ReleaseInfo release,
+                                                  String installedVersionSnapshot,
                                                   File finalApk,
                                                   File partFile) {
         if (activeCancelFlag != null) {
@@ -815,7 +832,7 @@ final class AppUpdateManager {
             showOrUpdateProgressDialog(fg);
         }
 
-        EXECUTOR.execute(() -> {
+        DOWNLOAD_EXECUTOR.execute(() -> {
             final File stagedDir = UploadFileProvider.stagedRoot(appCtx);
             cleanupStagedUpdates(stagedDir, null);
 
@@ -823,7 +840,7 @@ final class AppUpdateManager {
                     release.apkDownloadUrl,
                     release.apkSizeBytes,
                     MAX_UPDATE_APK_BYTES,
-                    activeInstalledVersion,
+                    installedVersionSnapshot,
                     partFile,
                     cancelFlag,
                     (bytesDone, totalBytes, speedBps) -> MAIN.post(() -> {
@@ -1108,7 +1125,7 @@ final class AppUpdateManager {
             showOrUpdateProgressDialog(activity);
         }
 
-        EXECUTOR.execute(() -> {
+        DOWNLOAD_EXECUTOR.execute(() -> {
             final boolean verifyStillValid = verifyApkMatchesInstalledApp(appCtx, apkFile);
             if (!verifyStillValid) {
                 //noinspection ResultOfMethodCallIgnored
@@ -1247,7 +1264,7 @@ final class AppUpdateManager {
         if (context == null) return;
         final Context appCtx = context.getApplicationContext();
         MAIN.post(() -> {
-            if (activePackageSessionId != -1 && sessionId != -1 && sessionId != activePackageSessionId) {
+            if (sessionId == -1 || activePackageSessionId == -1 || sessionId != activePackageSessionId) {
                 return;
             }
             cancelInstallCallbackWatchdog();
@@ -1258,6 +1275,7 @@ final class AppUpdateManager {
                     dismissProgressDialog();
                     cancelNotification(appCtx);
                     if (confirmIntent == null) {
+                        activePackageSessionId = -1;
                         final Activity act = getUsableForegroundActivity();
                         if (act != null && verifiedApkFile != null && verifiedApkFile.isFile()) {
                             openVerifiedStagedApk(act, verifiedApkFile);

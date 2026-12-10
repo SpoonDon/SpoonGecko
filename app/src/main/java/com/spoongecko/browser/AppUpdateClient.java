@@ -176,9 +176,9 @@ final class AppUpdateClient {
 
     static FetchResult fetchLatestRelease(String installedVersion, String ifNoneMatchEtag,
                                             String[] deviceAbis) {
-        final String uaVer = (installedVersion == null || installedVersion.trim().isEmpty())
-                ? "0.0.1" : installedVersion.trim();
-        final String trimmedEtag = ifNoneMatchEtag == null ? "" : ifNoneMatchEtag.trim();
+        final String cleanVer = sanitizeHeaderValue(installedVersion);
+        final String uaVer = cleanVer.isEmpty() ? "0.0.1" : cleanVer;
+        final String trimmedEtag = sanitizeHeaderValue(ifNoneMatchEtag);
         HttpURLConnection conn = null;
         try {
             URL currentUrl = new URL(GITHUB_LATEST_RELEASE_URL);
@@ -375,6 +375,17 @@ final class AppUpdateClient {
         }
     }
 
+    private static String sanitizeHeaderValue(String raw) {
+        if (raw == null) return "";
+        final StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            final char c = raw.charAt(i);
+            if (c <= 0x1F || c == 0x7F) continue;
+            sb.append(c);
+        }
+        return sb.toString().trim();
+    }
+
     private static String readFully(InputStream in) throws IOException {
         if (in == null) return "";
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -408,8 +419,8 @@ final class AppUpdateClient {
             return ApkDownloadResult.error("Invalid update file destination");
         }
 
-        final String uaVer = (installedVersion == null || installedVersion.trim().isEmpty())
-                ? "0.0.1" : installedVersion.trim();
+        final String cleanVer = sanitizeHeaderValue(installedVersion);
+        final String uaVer = cleanVer.isEmpty() ? "0.0.1" : cleanVer;
         HttpURLConnection conn = null;
         try {
             URL currentUrl = new URL(apkUrl.trim());

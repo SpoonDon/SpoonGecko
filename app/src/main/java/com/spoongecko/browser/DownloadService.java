@@ -60,6 +60,7 @@ public final class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        instance = this;
         final String action = intent == null ? null : intent.getAction();
         if (action != null) {
             // Pause / Cancel / Retry buttons on a download notification.

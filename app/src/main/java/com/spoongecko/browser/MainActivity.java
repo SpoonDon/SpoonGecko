@@ -637,19 +637,13 @@ public class MainActivity extends Activity
         // it hands back savedInstanceState, and the same intent must not open the page again.
         if (savedInstanceState == null) {
             final Intent launchIntent = getIntent();
-            final boolean allowInternalExtras = hasTrustedInternalToken(launchIntent) || !ownsSavedTabs();
-            final String initialUrl = allowInternalExtras
-                    ? safeWebUrl(launchIntent != null ? launchIntent.getStringExtra(EXTRA_INITIAL_URL) : null)
-                    : null;
-            if (initialUrl != null) {
-                navigateToUrl(initialUrl);
-                updateToolbarState();
-                updateTabCount();
-            } else if (launchIntent != null
-                    && AppUpdateManager.ACTION_SHOW_UPDATE.equals(launchIntent.getAction())) {
-                handleShowAppUpdateIntent();
-            } else {
-                openLinkFromIntent(launchIntent);
+            if (!openInitialExtraUrl(launchIntent, !ownsSavedTabs())) {
+                if (launchIntent != null
+                        && AppUpdateManager.ACTION_SHOW_UPDATE.equals(launchIntent.getAction())) {
+                    handleShowAppUpdateIntent();
+                } else {
+                    openLinkFromIntent(launchIntent);
+                }
             }
         }
     }
@@ -671,6 +665,10 @@ public class MainActivity extends Activity
         if (intent != null && AppUpdateManager.ACTION_SHOW_UPDATE.equals(intent.getAction())) {
             setIntent(intent);
             handleShowAppUpdateIntent();
+            return;
+        }
+        if (openInitialExtraUrl(intent, false)) {
+            setIntent(intent);
             return;
         }
         if (linkFromIntent(intent) == null) return;
@@ -715,6 +713,44 @@ public class MainActivity extends Activity
         final String lower = scheme.toLowerCase(java.util.Locale.ROOT);
         if (!"http".equals(lower) && !"https".equals(lower)) return null;
         return trimmed;
+    }
+
+    private boolean openInitialExtraUrl(Intent intent, boolean allowUntrustedHttp) {
+        if (intent == null || destroying || tabManager == null) return false;
+        final boolean trusted = hasTrustedInternalToken(intent);
+        if (!trusted && !allowUntrustedHttp) return false;
+        final String raw = intent.getStringExtra(EXTRA_INITIAL_URL);
+        if (raw == null || raw.trim().isEmpty()) return false;
+        final String trimmed = raw.trim();
+        final String webUrl = safeWebUrl(trimmed);
+        final String mode = trusted ? intent.getStringExtra(EXTRA_OPEN_MODE) : null;
+        if (webUrl != null) {
+            if (tabSwitcher != null) tabSwitcher.dismiss();
+            if (popups != null) popups.dismissAll();
+            if (historyDialog != null) historyDialog.dismiss();
+            if (bookmarksDialog != null) bookmarksDialog.dismiss();
+            if (OPEN_MODE_NEW_TAB.equals(mode)) {
+                openUrlInNewTab(webUrl, false);
+            } else if (OPEN_MODE_NEW_INCOGNITO_TAB.equals(mode)) {
+                openUrlInNewTab(webUrl, true);
+            } else if (OPEN_MODE_HISTORY_DEFAULT.equals(mode)) {
+                openUrlFromHistory(webUrl);
+            } else {
+                navigateToUrl(webUrl);
+                updateToolbarState();
+                updateTabCount();
+            }
+            return true;
+        }
+        if (trusted && ExtensionManager.isAllowedExtensionTabUrl(trimmed, true)) {
+            if (tabSwitcher != null) tabSwitcher.dismiss();
+            if (popups != null) popups.dismissAll();
+            if (historyDialog != null) historyDialog.dismiss();
+            if (bookmarksDialog != null) bookmarksDialog.dismiss();
+            openExtensionTab(trimmed, true);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -4155,6 +4191,7 @@ public class MainActivity extends Activity
 
     private void showSiteInfoDialog() {
         if (destroying || isFinishing() || tabManager == null) return;
+        if (isActiveTabPrivacyLocked()) return;
         final Tab t = tabManager.getActiveTab();
         if (t == null || TextUtils.isEmpty(t.url)) return;
         closeDialog(siteInfoDialog);

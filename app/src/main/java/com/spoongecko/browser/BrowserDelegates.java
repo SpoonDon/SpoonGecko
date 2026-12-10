@@ -382,7 +382,10 @@ public final class BrowserDelegates {
                     GeckoSession sess, LoadRequest request) {
                 final String uri = request.uri;
                 final String scheme = uriScheme(uri);
-                if (scheme == null || BROWSER_SCHEMES.contains(scheme)) {
+                if (scheme == null) {
+                    return GeckoResult.deny();
+                }
+                if (BROWSER_SCHEMES.contains(scheme)) {
                     if ("file".equals(scheme)) {
                         if (!request.isDirectNavigation) {
                             final String triggerScheme = uriScheme(request.triggerUri);

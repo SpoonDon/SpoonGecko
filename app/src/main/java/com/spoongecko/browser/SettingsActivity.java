@@ -1665,9 +1665,10 @@ public class SettingsActivity extends Activity {
             startActivity(intent);
             finish();
         } else if (ExtensionManager.isAllowedExtensionTabUrl(trimmed, true)) {
-            ExtensionManager.get().openInBrowserTab(trimmed);
-            final Intent intent = new Intent(this, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            final Intent intent = MainActivity.markInternalIntent(new Intent(this, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_INITIAL_URL, trimmed)
+                    .putExtra(MainActivity.EXTRA_OPEN_MODE, MainActivity.OPEN_MODE_NEW_TAB)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             startActivity(intent);
             finish();
         }

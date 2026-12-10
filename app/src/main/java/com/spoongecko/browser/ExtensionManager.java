@@ -1889,10 +1889,10 @@ public final class ExtensionManager {
                     GeckoSession session, LoadRequest request) {
                 final String uri = request != null ? request.uri : null;
                 final String scheme = uriScheme(uri);
-                if ("file".equals(scheme)) {
+                if (scheme == null || "file".equals(scheme)) {
                     return GeckoResult.deny();
                 }
-                if (scheme == null || POPUP_BROWSER_SCHEMES.contains(scheme)) {
+                if (POPUP_BROWSER_SCHEMES.contains(scheme)) {
                     if (LocalNetworkAccess.needsPermissionFor(activity, uri)) {
                         if (activity instanceof MainActivity) {
                             main.post(() -> ((MainActivity) activity).requestLocalNetworkAccess(uri));
@@ -2059,11 +2059,16 @@ public final class ExtensionManager {
         Host h = host;
         if (h != null) {
             h.openExtensionTab(trimmed, true);
-        } else if (appContext != null && isHttpUrl(trimmed)) {
+        } else if (appContext != null) {
             try {
-                appContext.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
-                        .addCategory(Intent.CATEGORY_BROWSABLE)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                final Intent intent = MainActivity.markInternalIntent(
+                        new Intent(appContext, MainActivity.class)
+                                .putExtra(MainActivity.EXTRA_INITIAL_URL, trimmed)
+                                .putExtra(MainActivity.EXTRA_OPEN_MODE, MainActivity.OPEN_MODE_NEW_TAB)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                        | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                appContext.startActivity(intent);
             } catch (Exception e) {
                 Log.w(TAG, "open url failed", e);
             }
