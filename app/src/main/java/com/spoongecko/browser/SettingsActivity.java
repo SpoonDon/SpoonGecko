@@ -243,6 +243,13 @@ public class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshValues();
+        AppUpdateManager.onActivityResumed(this);
+    }
+
+    @Override
+    protected void onPause() {
+        AppUpdateManager.onActivityPaused(this);
+        super.onPause();
     }
 
     @Override

@@ -685,6 +685,10 @@ public class MainActivity extends Activity
         if (historyDialog != null) historyDialog.dismiss();
         if (bookmarksDialog != null) bookmarksDialog.dismiss();
 
+        if (AppUpdateManager.handleShowUpdateIntent(this)) {
+            return;
+        }
+
         final AppUpdateClient.ReleaseInfo cached =
                 AppUpdateManager.getCachedAvailableUpdate(this);
         if (cached != null) {
@@ -3797,6 +3801,7 @@ public class MainActivity extends Activity
             screen.setFullScreenMode(true);
         }
         if (prompts != null) prompts.onResume();
+        AppUpdateManager.onActivityResumed(this);
         // [LAN] Back from Settings after being sent there to allow local network access.
         if (retryAfterSettingsUrl != null) {
             final String url = retryAfterSettingsUrl;
@@ -3824,6 +3829,7 @@ public class MainActivity extends Activity
     }
 
     @Override protected void onPause() {
+        AppUpdateManager.onActivityPaused(this);
         if (prompts != null) prompts.onPause();
         resumed = false;
         final boolean stayVisibleInMultiWindow = !isFinishing() && isInMultiWindowMode();

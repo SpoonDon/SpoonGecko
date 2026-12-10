@@ -39,7 +39,6 @@ import android.widget.Toast;
 import org.mozilla.geckoview.GeckoView;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -124,6 +123,7 @@ public final class TabSwitcher {
 
     private FilterMode filterMode = FilterMode.ALL;
     private boolean selectionMode = false;
+    private boolean rearrangeMode = false;
     private final Set<Tab> selectedTabs = new LinkedHashSet<>();
     private final Map<Tab, View> renderedCardViews = new HashMap<>();
     private Object selectionBackCallback;
@@ -250,6 +250,7 @@ public final class TabSwitcher {
         if (dialog != null && dialog.isShowing()) return;
 
         selectionMode = false;
+        rearrangeMode = false;
         selectedTabs.clear();
         filterMode = FilterMode.ALL;
         draggingTab = null;
@@ -261,6 +262,8 @@ public final class TabSwitcher {
             public void onBackPressed() {
                 if (selectionMode) {
                     exitSelectionMode();
+                } else if (rearrangeMode) {
+                    exitRearrangeMode();
                 } else {
                     super.onBackPressed();
                 }
@@ -317,6 +320,7 @@ public final class TabSwitcher {
 
         d.findViewById(R.id.ts_back).setOnClickListener(v -> {
             if (selectionMode) exitSelectionMode();
+            else if (rearrangeMode) exitRearrangeMode();
             else d.dismiss();
         });
         if (closeAllBtn != null) {
@@ -325,6 +329,7 @@ public final class TabSwitcher {
         if (groupModeBtn != null) {
             groupModeBtn.setOnClickListener(v -> {
                 if (selectionMode) exitSelectionMode();
+                else if (rearrangeMode) exitRearrangeMode();
                 else enterSelectionMode(null);
             });
         }
@@ -409,6 +414,7 @@ public final class TabSwitcher {
                 activeCardView = null;
                 lastLayoutContentWidth = -1;
                 selectionMode = false;
+                rearrangeMode = false;
                 draggingTab = null;
                 pendingDragRefresh = false;
                 pendingUndo = null;
@@ -528,6 +534,9 @@ public final class TabSwitcher {
             selectedTabs.clear();
         }
         final int total = tabManager.count();
+        if (rearrangeMode && total <= 1) {
+            rearrangeMode = false;
+        }
         final int incognito = privateTabCount();
         final int normal = total - incognito;
         if (filterMode == FilterMode.NORMAL && normal == 0) filterMode = FilterMode.ALL;
@@ -537,6 +546,8 @@ public final class TabSwitcher {
             if (selectionMode) {
                 titleText.setText(activity.getString(
                         R.string.tab_switcher_selected_count, selectedTabs.size()));
+            } else if (rearrangeMode) {
+                titleText.setText(R.string.tab_switcher_rearrange_title);
             } else {
                 final int groupCount = groupsEnabled ? tabManager.getGroups().size() : 0;
                 final StringBuilder sb = new StringBuilder();
@@ -552,18 +563,25 @@ public final class TabSwitcher {
             }
         }
         if (groupModeBtn != null) {
-            groupModeBtn.setVisibility(groupsEnabled ? View.VISIBLE : View.GONE);
+            groupModeBtn.setVisibility(
+                    (selectionMode || rearrangeMode || groupsEnabled) ? View.VISIBLE : View.GONE);
             groupModeBtn.setText(selectionMode
                     ? activity.getString(R.string.action_cancel)
-                    : activity.getString(R.string.tab_switcher_group_action));
+                    : (rearrangeMode
+                    ? activity.getString(R.string.action_done)
+                    : activity.getString(R.string.tab_switcher_group_action)));
             groupModeBtn.setBackgroundResource(
-                    selectionMode ? R.drawable.bg_chip_selected : R.drawable.bg_glass_button);
+                    (selectionMode || rearrangeMode)
+                            ? R.drawable.bg_chip_selected : R.drawable.bg_glass_button);
         }
         if (moreBtn != null) {
-            moreBtn.setVisibility(groupsEnabled && !selectionMode ? View.VISIBLE : View.GONE);
+            moreBtn.setVisibility(
+                    !selectionMode && !rearrangeMode && (groupsEnabled || total > 1)
+                            ? View.VISIBLE : View.GONE);
         }
         if (closeAllBtn != null) {
-            closeAllBtn.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+            closeAllBtn.setVisibility(
+                    (!selectionMode && !rearrangeMode) ? View.VISIBLE : View.GONE);
         }
         final boolean showModeBar = !selectionMode && normal > 0 && incognito > 0;
         if (modeBar != null) {
@@ -589,7 +607,17 @@ public final class TabSwitcher {
             }
         }
         if (newTabFab != null) {
-            newTabFab.setVisibility((selectionMode || draggingTab != null) ? View.GONE : View.VISIBLE);
+            newTabFab.setVisibility(
+                    (selectionMode || rearrangeMode || draggingTab != null) ? View.GONE : View.VISIBLE);
+        }
+        if (dragBar != null && draggingTab == null) {
+            if (rearrangeMode && !selectionMode) {
+                dragBar.setBackgroundResource(R.drawable.bg_glass_dialog);
+                if (dragHint != null) dragHint.setText(R.string.tab_switcher_rearrange_hint);
+                dragBar.setVisibility(View.VISIBLE);
+            } else {
+                dragBar.setVisibility(View.GONE);
+            }
         }
         if (selectionBar != null) {
             selectionBar.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
@@ -659,6 +687,8 @@ public final class TabSwitcher {
             final android.window.OnBackInvokedCallback cb = () -> {
                 if (selectionMode) {
                     exitSelectionMode();
+                } else if (rearrangeMode) {
+                    exitRearrangeMode();
                 } else if (dialog != null) {
                     dialog.dismiss();
                 }
@@ -686,6 +716,7 @@ public final class TabSwitcher {
     private void enterSelectionMode(Tab initialSelection) {
         if (!isGroupsEnabled()) return;
         hideUndoBanner();
+        rearrangeMode = false;
         selectionMode = true;
         selectedTabs.clear();
         if (initialSelection != null) selectedTabs.add(initialSelection);
@@ -697,6 +728,36 @@ public final class TabSwitcher {
     private void exitSelectionMode() {
         selectionMode = false;
         selectedTabs.clear();
+        updateChromeState();
+        rebuildContent();
+    }
+
+    private void enterRearrangeMode() {
+        if (selectionMode) return;
+        if (tabManager.count() <= 1) {
+            Toast.makeText(activity, R.string.tab_switcher_rearrange_need_two, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Boolean privFilter = activePrivateFilter();
+        if (privFilter != null) {
+            int visibleCount = 0;
+            for (Tab t : tabManager.getTabs()) {
+                if (t != null && t.isPrivate == privFilter) visibleCount++;
+            }
+            if (visibleCount <= 1) {
+                filterMode = FilterMode.ALL;
+            }
+        }
+        hideUndoBanner();
+        rearrangeMode = true;
+        registerSelectionBackCallback();
+        updateChromeState();
+        rebuildContent();
+    }
+
+    private void exitRearrangeMode() {
+        if (!rearrangeMode) return;
+        rearrangeMode = false;
         updateChromeState();
         rebuildContent();
     }
@@ -836,7 +897,7 @@ public final class TabSwitcher {
         final boolean groupsEnabled = isGroupsEnabled();
 
         if (!groupsEnabled) {
-            renderFlatChunk(contentContainer, allTabs, availW, true);
+            renderFlatChunk(contentContainer, allTabs, availW, !selectionMode && !rearrangeMode);
             finishScrollAfterRebuild(savedScrollY);
             return;
         }
@@ -867,11 +928,11 @@ public final class TabSwitcher {
             }
         }
 
-        // Trailing ungrouped tabs + the "+ New tab" card (only added when not in selection mode).
-        if (!pendingUngrouped.isEmpty() || !selectionMode) {
+        // Trailing ungrouped tabs + the "+ New tab" card (only added when not in selection/rearrange mode).
+        if (!pendingUngrouped.isEmpty() || (!selectionMode && !rearrangeMode)) {
             final LinearLayout wrapper = new LinearLayout(activity);
             wrapper.setOrientation(LinearLayout.VERTICAL);
-            renderFlatChunk(wrapper, pendingUngrouped, availW, !selectionMode);
+            renderFlatChunk(wrapper, pendingUngrouped, availW, !selectionMode && !rearrangeMode);
             final LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (!firstSection) wlp.topMargin = dp(12);
@@ -1014,7 +1075,7 @@ public final class TabSwitcher {
         header.addView(toggleArea, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        if (!selectionMode) {
+        if (!selectionMode && !rearrangeMode) {
             final android.widget.ImageButton addBtn = new android.widget.ImageButton(activity);
             addBtn.setImageResource(R.drawable.ic_add);
             addBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -1196,6 +1257,7 @@ public final class TabSwitcher {
         final TextView domain = v.findViewById(R.id.card_domain);
         final TextView activeBadge = v.findViewById(R.id.card_active_badge);
         final View closeBtn = v.findViewById(R.id.card_close);
+        final ImageView dragHandle = v.findViewById(R.id.card_drag_handle);
         final ImageView selectCheck = v.findViewById(R.id.card_select_check);
 
         final GradientDrawable dot = new GradientDrawable();
@@ -1273,8 +1335,31 @@ public final class TabSwitcher {
             activeBadge.setVisibility(isActive ? View.VISIBLE : View.GONE);
         }
 
-        closeBtn.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+        closeBtn.setVisibility((selectionMode || rearrangeMode) ? View.GONE : View.VISIBLE);
         closeBtn.setOnClickListener(x -> closeWithAnimation(v, t));
+
+        if (dragHandle != null) {
+            dragHandle.setVisibility((rearrangeMode && !selectionMode) ? View.VISIBLE : View.GONE);
+            if (rearrangeMode && !selectionMode) {
+                dragHandle.setOnTouchListener((hv, he) -> {
+                    switch (he.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN: {
+                            final ViewParent vp = v.getParent();
+                            if (vp != null) vp.requestDisallowInterceptTouchEvent(true);
+                            startCardDrag(v, t);
+                            return true;
+                        }
+                        case MotionEvent.ACTION_UP:
+                            hv.performClick();
+                            return true;
+                        default:
+                            return false;
+                    }
+                });
+            } else {
+                dragHandle.setOnTouchListener(null);
+            }
+        }
 
         if (selectCheck != null) {
             selectCheck.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
@@ -1286,12 +1371,14 @@ public final class TabSwitcher {
         v.setOnClickListener(x -> {
             if (selectionMode) {
                 toggleTabSelection(t);
+            } else if (rearrangeMode) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             } else {
                 select(t);
             }
         });
         v.setOnTouchListener(new SwipeToClose(touchSlop, t));
-        if (isGroupsEnabled() && !selectionMode) {
+        if (!selectionMode) {
             attachCardDragTarget(v, t);
         } else {
             v.setOnDragListener(null);
@@ -1363,12 +1450,20 @@ public final class TabSwitcher {
     }
 
     private void openTabCardActions(Tab t) {
-        if (!isGroupsEnabled() || selectionMode || t == null) return;
+        final boolean groupsEnabled = isGroupsEnabled();
+        final boolean canRearrange = tabManager.count() > 1;
+        if ((!groupsEnabled && !canRearrange) || selectionMode || rearrangeMode || t == null) return;
         showSubDialog(TabGroupDialogs.showTabCardGroupActions(
                 activity,
                 t,
                 tabManager,
+                groupsEnabled,
+                canRearrange,
                 new TabGroupDialogs.TabGroupActionCallbacks() {
+                    @Override public void onRearrangeTabs() {
+                        enterRearrangeMode();
+                    }
+
                     @Override public void onCreateNewGroupWithTab() {
                         final List<Tab> one = new ArrayList<>();
                         one.add(t);
@@ -1480,38 +1575,59 @@ public final class TabSwitcher {
     }
 
     private void openSwitcherMoreMenu() {
-        if (!isGroupsEnabled() || selectionMode) return;
+        final boolean groupsEnabled = isGroupsEnabled();
+        final boolean canRearrange = tabManager.count() > 1;
+        if (selectionMode || rearrangeMode || (!groupsEnabled && !canRearrange)) return;
         final Boolean privFilter = activePrivateFilter();
-        final List<TabGroup> scopedGroups = privFilter == null
-                ? tabManager.getGroups() : tabManager.getGroups(privFilter);
-        final boolean anyExpanded = tabManager.areAnyGroupsExpanded(privFilter);
+        final List<TabGroup> scopedGroups = groupsEnabled
+                ? (privFilter == null ? tabManager.getGroups() : tabManager.getGroups(privFilter))
+                : new ArrayList<>();
+        final boolean anyExpanded = groupsEnabled && tabManager.areAnyGroupsExpanded(privFilter);
 
         final LinearLayout content = BrowserDialogs.glassContent(activity);
         content.addView(BrowserDialogs.glassTitle(activity,
-                activity.getString(R.string.settings_tab_groups_title)));
+                activity.getString(groupsEnabled
+                        ? R.string.settings_tab_groups_title : R.string.tab_switcher_title)));
 
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.84f);
 
-        final TextView groupBySiteBtn = BrowserDialogs.glassButton(
-                activity, activity.getString(R.string.tab_switcher_group_by_site), BrowserDialogs.BTN_PRIMARY);
-        final LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        glp.topMargin = dp(12);
-        groupBySiteBtn.setOnClickListener(v -> {
-            d.dismiss();
-            final int created = tabManager.groupTabsBySite(privFilter);
-            if (created > 0) {
-                host.tabsEdited();
-                refresh();
-                Toast.makeText(activity,
-                        activity.getString(R.string.tab_switcher_grouped_by_site_toast, created),
-                        Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(activity, R.string.tab_switcher_grouped_by_site_none,
-                        Toast.LENGTH_SHORT).show();
-            }
-        });
-        content.addView(groupBySiteBtn, glp);
+        if (canRearrange) {
+            final TextView rearrangeBtn = BrowserDialogs.glassButton(
+                    activity, activity.getString(R.string.tab_switcher_rearrange), BrowserDialogs.BTN_PRIMARY);
+            final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+            rlp.topMargin = dp(12);
+            rearrangeBtn.setOnClickListener(v -> {
+                d.dismiss();
+                enterRearrangeMode();
+            });
+            content.addView(rearrangeBtn, rlp);
+        }
+
+        if (groupsEnabled) {
+            final TextView groupBySiteBtn = BrowserDialogs.glassButton(
+                    activity,
+                    activity.getString(R.string.tab_switcher_group_by_site),
+                    canRearrange ? BrowserDialogs.BTN_NEUTRAL : BrowserDialogs.BTN_PRIMARY);
+            final LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+            glp.topMargin = dp(canRearrange ? 8 : 12);
+            groupBySiteBtn.setOnClickListener(v -> {
+                d.dismiss();
+                final int created = tabManager.groupTabsBySite(privFilter);
+                if (created > 0) {
+                    host.tabsEdited();
+                    refresh();
+                    Toast.makeText(activity,
+                            activity.getString(R.string.tab_switcher_grouped_by_site_toast, created),
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(activity, R.string.tab_switcher_grouped_by_site_none,
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+            content.addView(groupBySiteBtn, glp);
+        }
 
         if (!scopedGroups.isEmpty()) {
             final TextView toggleAllBtn = BrowserDialogs.glassButton(
@@ -1568,12 +1684,118 @@ public final class TabSwitcher {
         refresh();
     }
 
+    private enum CardDropAction {
+        NONE, REORDER_TAB, REORDER_GROUP, MOVE_PAST_GROUP, ADD_TO_GROUP
+    }
+
+    private CardDropAction classifyCardDrop(Tab dragged, Tab targetTab) {
+        if (dragged == null || targetTab == null || dragged == targetTab) return CardDropAction.NONE;
+        final TabGroup draggedGroup = tabManager.getGroupForTab(dragged);
+        final TabGroup targetGroup = tabManager.getGroupForTab(targetTab);
+        if (draggedGroup != null && targetGroup != null && draggedGroup.id.equals(targetGroup.id)) {
+            return CardDropAction.REORDER_TAB;
+        }
+        if (targetGroup == null) {
+            if (rearrangeMode && draggedGroup != null) {
+                return CardDropAction.REORDER_GROUP;
+            }
+            return CardDropAction.REORDER_TAB;
+        }
+        if (rearrangeMode) {
+            return draggedGroup != null
+                    ? CardDropAction.REORDER_GROUP : CardDropAction.MOVE_PAST_GROUP;
+        }
+        return isGroupsEnabled() ? CardDropAction.ADD_TO_GROUP : CardDropAction.REORDER_TAB;
+    }
+
+    private boolean executeCardDrop(Tab dragged, Tab targetTab) {
+        final CardDropAction action = classifyCardDrop(dragged, targetTab);
+        switch (action) {
+            case REORDER_TAB:
+                if (!tabManager.reorderTab(dragged, targetTab)) return false;
+                host.tabsEdited();
+                pendingDragRefresh = true;
+                return true;
+            case REORDER_GROUP: {
+                final TabGroup dg = tabManager.getGroupForTab(dragged);
+                final TabGroup tg = tabManager.getGroupForTab(targetTab);
+                if (dg == null) return false;
+                final boolean moved = tg != null
+                        ? tabManager.reorderGroup(dg.id, tg.id)
+                        : tabManager.moveGroupToTab(dg.id, targetTab);
+                if (!moved) return false;
+                host.tabsEdited();
+                pendingDragRefresh = true;
+                return true;
+            }
+            case MOVE_PAST_GROUP: {
+                final TabGroup tg = tabManager.getGroupForTab(targetTab);
+                if (tg == null || !tabManager.moveTabPastGroup(dragged, tg.id)) return false;
+                host.tabsEdited();
+                pendingDragRefresh = true;
+                return true;
+            }
+            case ADD_TO_GROUP:
+                if (dragged.isPrivate != targetTab.isPrivate) {
+                    Toast.makeText(activity, R.string.tab_group_mix_blocked, Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+                if (targetTab.groupId == null
+                        || !tabManager.addTabToGroup(dragged, targetTab.groupId, targetTab)) {
+                    return false;
+                }
+                host.tabsEdited();
+                pendingDragRefresh = true;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private Tab findNearestDropCard(View sourceView, float localX, float localY,
+                                    Tab dragged, String requiredGroupId) {
+        if (sourceView == null || renderedCardViews.isEmpty()) return null;
+        final int[] srcLoc = new int[2];
+        final int[] cardLoc = new int[2];
+        sourceView.getLocationInWindow(srcLoc);
+        final float dropX = srcLoc[0] + localX;
+        final float dropY = srcLoc[1] + localY;
+        final float maxDistSq = (float) dp(56) * dp(56);
+        Tab best = null;
+        float bestDistSq = Float.MAX_VALUE;
+        for (Map.Entry<Tab, View> entry : renderedCardViews.entrySet()) {
+            final Tab candidate = entry.getKey();
+            final View card = entry.getValue();
+            if (candidate == null || candidate == dragged || card == null || !card.isAttachedToWindow()) {
+                continue;
+            }
+            if (requiredGroupId != null && !requiredGroupId.equals(candidate.groupId)) {
+                continue;
+            }
+            card.getLocationInWindow(cardLoc);
+            final float left = cardLoc[0];
+            final float top = cardLoc[1];
+            final float right = left + card.getWidth();
+            final float bottom = top + card.getHeight();
+            final float cx = Math.max(left, Math.min(dropX, right));
+            final float cy = Math.max(top, Math.min(dropY, bottom));
+            final float dx = dropX - cx;
+            final float dy = dropY - cy;
+            final float distSq = dx * dx + dy * dy;
+            if (distSq <= maxDistSq && distSq < bestDistSq) {
+                bestDistSq = distSq;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
     private void setupDragDropReceivers(View root) {
         if (root != null) {
             root.setOnDragListener((v, event) -> {
                 final int action = event.getAction();
                 if (action == DragEvent.ACTION_DRAG_STARTED) {
-                    return isGroupsEnabled() && !selectionMode && event.getLocalState() instanceof Tab;
+                    return !selectionMode && event.getLocalState() instanceof Tab;
                 }
                 if (action == DragEvent.ACTION_DRAG_ENDED) {
                     final Tab finished = draggingTab;
@@ -1583,7 +1805,7 @@ public final class TabSwitcher {
                     if (needsRefresh) {
                         refresh();
                     }
-                    if (!event.getResult() && !movedOutside && finished != null) {
+                    if (!event.getResult() && !movedOutside && finished != null && !rearrangeMode) {
                         openTabCardActions(finished);
                     }
                     return true;
@@ -1593,15 +1815,28 @@ public final class TabSwitcher {
         }
         if (scrollView != null) {
             scrollView.setOnDragListener((v, event) -> {
+                final Object local = event.getLocalState();
+                if (!(local instanceof Tab)) return false;
+                final Tab dragged = (Tab) local;
                 switch (event.getAction()) {
                     case DragEvent.ACTION_DRAG_STARTED:
-                        return isGroupsEnabled() && !selectionMode && event.getLocalState() instanceof Tab;
+                        return !selectionMode;
                     case DragEvent.ACTION_DRAG_LOCATION:
                         updateDragAutoScroll(v, event.getY());
                         return true;
                     case DragEvent.ACTION_DRAG_EXITED:
                         stopDragAutoScroll();
                         return true;
+                    case DragEvent.ACTION_DROP: {
+                        stopDragAutoScroll();
+                        final Tab nearest = findNearestDropCard(
+                                v, event.getX(), event.getY(), dragged, null);
+                        if (nearest != null && executeCardDrop(dragged, nearest)) {
+                            dragMovedOutsideOrigin = true;
+                            return true;
+                        }
+                        return false;
+                    }
                     default:
                         return false;
                 }
@@ -1612,25 +1847,26 @@ public final class TabSwitcher {
                 final Object local = event.getLocalState();
                 if (!(local instanceof Tab)) return false;
                 final Tab dragged = (Tab) local;
-                final boolean grouped = dragged.groupId != null && tabManager.getGroupForTab(dragged) != null;
+                final boolean canUngroup = !rearrangeMode && isGroupsEnabled()
+                        && dragged.groupId != null && tabManager.getGroupForTab(dragged) != null;
                 switch (event.getAction()) {
                     case DragEvent.ACTION_DRAG_STARTED:
-                        return isGroupsEnabled() && !selectionMode;
+                        return !selectionMode;
                     case DragEvent.ACTION_DRAG_ENTERED:
-                        if (grouped) {
+                        if (canUngroup) {
                             dragMovedOutsideOrigin = true;
                             v.setBackgroundResource(R.drawable.bg_glass_button_red);
                         }
-                        return grouped;
+                        return canUngroup;
                     case DragEvent.ACTION_DRAG_LOCATION:
                         stopDragAutoScroll();
-                        return grouped;
+                        return canUngroup;
                     case DragEvent.ACTION_DRAG_EXITED:
                         v.setBackgroundResource(R.drawable.bg_glass_dialog);
                         return true;
                     case DragEvent.ACTION_DROP:
                         v.setBackgroundResource(R.drawable.bg_glass_dialog);
-                        if (!grouped) return false;
+                        if (!canUngroup) return false;
                         tabManager.removeTabFromGroup(dragged);
                         host.tabsEdited();
                         pendingDragRefresh = true;
@@ -1652,12 +1888,25 @@ public final class TabSwitcher {
             final Tab dragged = (Tab) local;
             switch (event.getAction()) {
                 case DragEvent.ACTION_DRAG_STARTED:
-                    return isGroupsEnabled() && !selectionMode;
+                    return !selectionMode;
                 case DragEvent.ACTION_DRAG_ENTERED:
                     if (dragged != targetTab) {
                         dragMovedOutsideOrigin = true;
-                        if (dragged.isPrivate == targetTab.isPrivate) {
-                            v.animate().scaleX(1.03f).scaleY(1.03f).setDuration(80).start();
+                        final CardDropAction action = classifyCardDrop(dragged, targetTab);
+                        if (action == CardDropAction.ADD_TO_GROUP) {
+                            if (dragged.isPrivate == targetTab.isPrivate) {
+                                v.animate().translationX(0f).scaleX(1.03f).scaleY(1.03f)
+                                        .setDuration(90).start();
+                                v.setForeground(activity.getDrawable(R.drawable.bg_tab_card_border_active));
+                            }
+                        } else if (action != CardDropAction.NONE) {
+                            final List<Tab> all = tabManager.getTabs();
+                            final int fromIdx = all.indexOf(dragged);
+                            final int toIdx = all.indexOf(targetTab);
+                            final float shiftX = (fromIdx >= 0 && toIdx >= 0 && fromIdx < toIdx)
+                                    ? -dp(8) : dp(8);
+                            v.animate().translationX(shiftX).scaleX(0.97f).scaleY(0.97f)
+                                    .setDuration(90).start();
                             v.setForeground(activity.getDrawable(R.drawable.bg_tab_card_border_active));
                         }
                     }
@@ -1679,32 +1928,16 @@ public final class TabSwitcher {
                     return true;
                 case DragEvent.ACTION_DRAG_EXITED:
                 case DragEvent.ACTION_DRAG_ENDED:
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(80).start();
+                    v.animate().translationX(0f).scaleX(1f).scaleY(1f).setDuration(90).start();
                     bindCardSelectionVisual(v, targetTab);
                     if (dragged == targetTab) v.setAlpha(1f);
                     return true;
                 case DragEvent.ACTION_DROP:
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(80).start();
+                    v.animate().translationX(0f).scaleX(1f).scaleY(1f).setDuration(90).start();
                     bindCardSelectionVisual(v, targetTab);
                     if (dragged == targetTab) return false;
                     dragMovedOutsideOrigin = true;
-                    if (dragged.isPrivate != targetTab.isPrivate) {
-                        Toast.makeText(activity, R.string.tab_group_mix_blocked, Toast.LENGTH_SHORT).show();
-                        return true;
-                    }
-                    if (targetTab.groupId != null && targetTab.groupId.equals(dragged.groupId)) {
-                        tabManager.reorderTabInGroup(dragged, targetTab);
-                    } else if (targetTab.groupId != null && tabManager.getGroup(targetTab.groupId) != null) {
-                        tabManager.addTabToGroup(dragged, targetTab.groupId);
-                    } else {
-                        tabManager.createGroup(
-                                TabGroup.suggestTitleForPair(targetTab, dragged),
-                                tabManager.nextSuggestedColorIndex(),
-                                Arrays.asList(targetTab, dragged));
-                    }
-                    host.tabsEdited();
-                    pendingDragRefresh = true;
-                    return true;
+                    return executeCardDrop(dragged, targetTab);
                 default:
                     return false;
             }
@@ -1716,16 +1949,17 @@ public final class TabSwitcher {
             final Object local = event.getLocalState();
             if (!(local instanceof Tab)) return false;
             final Tab dragged = (Tab) local;
+            final boolean sameGroup = group.id.equals(dragged.groupId);
             final boolean compatible = dragged.isPrivate == group.isPrivate;
             switch (event.getAction()) {
                 case DragEvent.ACTION_DRAG_STARTED:
-                    return isGroupsEnabled() && !selectionMode;
+                    return !selectionMode && isGroupsEnabled();
                 case DragEvent.ACTION_DRAG_ENTERED:
-                    if (!group.id.equals(dragged.groupId)) {
+                    if (!sameGroup) {
                         dragMovedOutsideOrigin = true;
-                    }
-                    if (compatible && !group.id.equals(dragged.groupId)) {
-                        boxBg.setStroke(Math.max(2, dp(2)), group.fillColor(0xEE));
+                        if (rearrangeMode || compatible) {
+                            boxBg.setStroke(Math.max(2, dp(2)), group.fillColor(0xEE));
+                        }
                     }
                     return true;
                 case DragEvent.ACTION_DRAG_LOCATION:
@@ -1737,16 +1971,36 @@ public final class TabSwitcher {
                     return true;
                 case DragEvent.ACTION_DROP:
                     boxBg.setStroke(Math.max(1, dp(1)), group.fillColor(0x66));
+                    if (sameGroup) {
+                        final Tab nearestMember = findNearestDropCard(
+                                v, event.getX(), event.getY(), dragged, group.id);
+                        if (nearestMember != null && tabManager.reorderTabInGroup(dragged, nearestMember)) {
+                            dragMovedOutsideOrigin = true;
+                            host.tabsEdited();
+                            pendingDragRefresh = true;
+                            return true;
+                        }
+                        return false;
+                    }
+                    dragMovedOutsideOrigin = true;
+                    if (rearrangeMode) {
+                        final TabGroup draggedGroup = tabManager.getGroupForTab(dragged);
+                        final boolean moved = draggedGroup != null
+                                ? tabManager.reorderGroup(draggedGroup.id, group.id)
+                                : tabManager.moveTabPastGroup(dragged, group.id);
+                        if (moved) {
+                            host.tabsEdited();
+                            pendingDragRefresh = true;
+                        }
+                        return moved;
+                    }
                     if (!compatible) {
                         Toast.makeText(activity, R.string.tab_group_mix_blocked, Toast.LENGTH_SHORT).show();
                         return true;
                     }
-                    if (!group.id.equals(dragged.groupId)) {
-                        dragMovedOutsideOrigin = true;
-                        tabManager.addTabToGroup(dragged, group.id);
-                        host.tabsEdited();
-                        pendingDragRefresh = true;
-                    }
+                    tabManager.addTabToGroup(dragged, group.id);
+                    host.tabsEdited();
+                    pendingDragRefresh = true;
                     return true;
                 default:
                     return false;
@@ -1795,9 +2049,13 @@ public final class TabSwitcher {
         if (newTabFab != null) newTabFab.setVisibility(View.GONE);
         if (dragBar != null && dragHint != null) {
             final boolean grouped = tab.groupId != null && tabManager.getGroupForTab(tab) != null;
-            dragHint.setText(grouped
-                    ? R.string.tab_switcher_drag_hint_ungroup
-                    : R.string.tab_switcher_drag_hint_group);
+            if (rearrangeMode || !isGroupsEnabled()) {
+                dragHint.setText(R.string.tab_switcher_drag_hint_reorder);
+            } else {
+                dragHint.setText(grouped
+                        ? R.string.tab_switcher_drag_hint_ungroup
+                        : R.string.tab_switcher_drag_hint_group);
+            }
             dragBar.setBackgroundResource(R.drawable.bg_glass_dialog);
             dragBar.setVisibility(View.VISIBLE);
         }
@@ -1816,10 +2074,15 @@ public final class TabSwitcher {
         }
         if (dragBar != null) {
             dragBar.setBackgroundResource(R.drawable.bg_glass_dialog);
-            dragBar.setVisibility(View.GONE);
+            if (rearrangeMode && !selectionMode) {
+                if (dragHint != null) dragHint.setText(R.string.tab_switcher_rearrange_hint);
+                dragBar.setVisibility(View.VISIBLE);
+            } else {
+                dragBar.setVisibility(View.GONE);
+            }
         }
         if (newTabFab != null) {
-            newTabFab.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+            newTabFab.setVisibility((selectionMode || rearrangeMode) ? View.GONE : View.VISIBLE);
         }
     }
 
@@ -1889,9 +2152,27 @@ public final class TabSwitcher {
                 .withEndAction(() -> closeTab(t)).start();
     }
 
+    private boolean startCardDrag(View cardView, Tab tab) {
+        if (cardView == null || !cardView.isAttachedToWindow() || tab == null || selectionMode) {
+            return false;
+        }
+        if (draggingTab != null) return false;
+        cardView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        beginDragUi(cardView, tab);
+        final boolean started = cardView.startDragAndDrop(
+                ClipData.newPlainText("tab", tab.title == null ? "" : tab.title),
+                new View.DragShadowBuilder(cardView),
+                tab,
+                0);
+        if (!started) {
+            endDragUi();
+        }
+        return started;
+    }
+
     /**
-     * Horizontal swipe closes a tab (outside selection mode), tap selects/toggles, and long-press
-     * opens single-tab group actions cleanly without fighting vertical scrolling.
+     * Horizontal swipe closes a tab (outside selection/rearrange mode), long-press drags to
+     * rearrange (or in rearrange mode horizontal drag immediately rearranges without closing).
      */
     private final class SwipeToClose implements View.OnTouchListener {
         private final int slop;
@@ -1905,20 +2186,14 @@ public final class TabSwitcher {
             @Override
             public void run() {
                 if (activeView == null || !activeView.isAttachedToWindow()) return;
-                if (dragging || selectionMode || !isGroupsEnabled()) return;
+                if (dragging || selectionMode) return;
+                if (!rearrangeMode && !isGroupsEnabled() && tabManager.count() <= 1) return;
                 longPressed = true;
-                activeView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                beginDragUi(activeView, tab);
-                final boolean started = activeView.startDragAndDrop(
-                        ClipData.newPlainText("tab", tab.title == null ? "" : tab.title),
-                        new View.DragShadowBuilder(activeView),
-                        tab,
-                        0);
-                if (!started) {
-                    endDragUi();
+                final View card = activeView;
+                activeView = null;
+                if (!startCardDrag(card, tab) && !rearrangeMode) {
                     openTabCardActions(tab);
                 }
-                activeView = null;
             }
         };
 
@@ -1941,9 +2216,12 @@ public final class TabSwitcher {
                     longPressed = false;
                     activeView = v;
                     cancelLongPressTimer();
-                    if (!selectionMode && isGroupsEnabled()) {
-                        handler.postDelayed(longPressRunnable, longPressTimeoutMs);
+                    if (!selectionMode && (rearrangeMode || isGroupsEnabled() || tabManager.count() > 1)) {
+                        handler.postDelayed(longPressRunnable, Math.min(350L, longPressTimeoutMs));
                     }
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    cancelLongPressTimer();
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     final float dx = e.getRawX() - downX;
@@ -1952,6 +2230,16 @@ public final class TabSwitcher {
                         cancelLongPressTimer();
                     }
                     if (longPressed) return true;
+                    if (rearrangeMode && !selectionMode) {
+                        if (Math.abs(dx) > slop * 0.75f && Math.abs(dx) > Math.abs(dy)) {
+                            longPressed = true;
+                            activeView = null;
+                            final ViewParent p = v.getParent();
+                            if (p != null) p.requestDisallowInterceptTouchEvent(true);
+                            startCardDrag(v, tab);
+                        }
+                        return true;
+                    }
                     if (!selectionMode && !dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
                         dragging = true;
                         final ViewParent p = v.getParent();

@@ -243,5 +243,10 @@
         <receiver
             android:name=".IncognitoActionReceiver"
             android:exported="false" />
+
+        <!-- Receives Android PackageInstaller session callbacks for self-updates. -->
+        <receiver
+            android:name=".AppUpdateInstallReceiver"
+            android:exported="false" />
     </application>
 </manifest>

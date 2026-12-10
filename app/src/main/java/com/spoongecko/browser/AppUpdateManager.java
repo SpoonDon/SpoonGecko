@@ -11,6 +11,7 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
@@ -29,6 +30,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -39,26 +41,29 @@ import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
  * Coordinates automatic & manual GitHub Release update checks, WorkManager
- * scheduling, update notifications, and in-app APK download/install prompts.
+ * scheduling, internal APK update downloads, signature verification, OEM-safe
+ * unknown-apps permission recovery, and automatic PackageInstaller prompts.
  */
 final class AppUpdateManager {
 
@@ -69,10 +74,48 @@ final class AppUpdateManager {
     private static final String PERM_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
     private static final long MAX_UPDATE_APK_BYTES = 512L * 1024 * 1024;
     private static final String STAGED_UPDATE_PREFIX = "update_verified_";
+    private static final String STAGED_PART_PREFIX = "update_downloading_";
+    private static final long INSTALL_CALLBACK_WATCHDOG_MS = 15_000L;
 
     static final String ACTION_SHOW_UPDATE = "com.spoongecko.browser.action.SHOW_APP_UPDATE";
+    static final String ACTION_INSTALL_STATUS = "com.spoongecko.browser.action.APP_UPDATE_INSTALL_STATUS";
     static final int REQ_UNKNOWN_APP_SOURCES = 0x7102;
     static final int REQ_POST_NOTIFICATIONS = 0x7103;
+
+    private enum Phase {
+        IDLE,
+        DOWNLOADING,
+        VERIFYING,
+        AWAITING_PERMISSION,
+        INSTALLING,
+        AWAITING_USER_CONFIRM
+    }
+
+    private static final class ProgressDialogHolder {
+        final Activity activity;
+        final AlertDialog dialog;
+        final TextView titleView;
+        final TextView versionView;
+        final TextView statusView;
+        final ProgressBar progressBar;
+        final TextView statsView;
+        final TextView hideBtn;
+        final TextView cancelBtn;
+
+        ProgressDialogHolder(Activity activity, AlertDialog dialog, TextView titleView,
+                             TextView versionView, TextView statusView, ProgressBar progressBar,
+                             TextView statsView, TextView hideBtn, TextView cancelBtn) {
+            this.activity = activity;
+            this.dialog = dialog;
+            this.titleView = titleView;
+            this.versionView = versionView;
+            this.statusView = statusView;
+            this.progressBar = progressBar;
+            this.statsView = statsView;
+            this.hideBtn = hideBtn;
+            this.cancelBtn = cancelBtn;
+        }
+    }
 
     private static final Object CHECK_LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -83,7 +126,31 @@ final class AppUpdateManager {
     });
 
     private static final Map<Activity, List<Dialog>> ACTIVE_DIALOGS = new WeakHashMap<>();
-    private static DownloadEntry pendingInstallEntry;
+
+    // Self-update pipeline state (UI thread only, except activeCancelFlag)
+    private static Phase currentPhase = Phase.IDLE;
+    private static AppUpdateClient.ReleaseInfo activeRelease;
+    private static String activeInstalledVersion = "";
+    private static AtomicBoolean activeCancelFlag;
+    private static long lastBytesDownloaded = 0L;
+    private static long lastTotalBytes = -1L;
+    private static long lastSpeedBytesPerSec = 0L;
+    private static String lastStatusText = "";
+    private static boolean progressHiddenByUser = false;
+
+    private static File verifiedApkFile;
+    private static String verifiedApkTag;
+    private static Intent pendingConfirmIntent;
+    private static boolean awaitingPermissionFromSettings = false;
+    private static boolean pendingInstallOnResume = false;
+    private static int activePackageSessionId = -1;
+    private static boolean fallbackUsedForCurrentInstall = false;
+
+    private static WeakReference<Activity> foregroundActivityRef = new WeakReference<>(null);
+    private static boolean foregroundActivityResumed = false;
+    private static ProgressDialogHolder progressHolder;
+    private static Runnable installWatchdogRunnable;
+    private static long lastNotifProgressMs = 0L;
 
     static final class CheckOutcome {
         enum Type { UPDATE_AVAILABLE, UP_TO_DATE, NO_RELEASES, ERROR }
@@ -140,6 +207,16 @@ final class AppUpdateManager {
         if (cached == null) return null;
         final String installed = getInstalledVersionName(ctx);
         return AppVersion.isNewer(cached.versionName, installed) ? cached : null;
+    }
+
+    static boolean canRequestPackageInstalls(Context ctx) {
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        try {
+            return ctx.getPackageManager().canRequestPackageInstalls();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -250,7 +327,7 @@ final class AppUpdateManager {
             BrowserSettings.setLastAppUpdateCheckMs(app, System.currentTimeMillis());
 
             if (AppVersion.isNewer(latest.versionName, installedVersion)) {
-                if (isBackground) {
+                if (isBackground && currentPhase == Phase.IDLE) {
                     final String lastNotified = BrowserSettings.getLastNotifiedAppVersion(app);
                     final String skipped = BrowserSettings.getSkippedAppVersion(app);
                     if (!latest.tagName.equals(lastNotified) && !latest.tagName.equals(skipped)) {
@@ -261,6 +338,7 @@ final class AppUpdateManager {
                 }
                 return CheckOutcome.updateAvailable(latest, installedVersion);
             } else {
+                cleanupStagedUpdates(UploadFileProvider.stagedRoot(app), null);
                 cancelNotification(app);
                 return CheckOutcome.upToDate(latest, installedVersion);
             }
@@ -293,9 +371,20 @@ final class AppUpdateManager {
         if (nm == null) return null;
         final NotificationChannel ch = new NotificationChannel(
                 CHANNEL_ID, "App updates", NotificationManager.IMPORTANCE_DEFAULT);
-        ch.setDescription("Notifications when a new SpoonGecko GitHub release is available");
+        ch.setDescription("Notifications when a new SpoonGecko GitHub release is available or downloading");
         nm.createNotificationChannel(ch);
         return nm;
+    }
+
+    private static PendingIntent showUpdateContentIntent(Context ctx) {
+        final Intent intent = new Intent(ctx, MainActivity.class)
+                .setAction(ACTION_SHOW_UPDATE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(
+                ctx, NOTIF_ID, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     static boolean postUpdateNotification(Context ctx, AppUpdateClient.ReleaseInfo release,
@@ -306,26 +395,17 @@ final class AppUpdateManager {
         final NotificationManager nm = ensureChannel(ctx);
         if (nm == null) return false;
 
-        final Intent intent = new Intent(ctx, MainActivity.class)
-                .setAction(ACTION_SHOW_UPDATE)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        final PendingIntent pi = PendingIntent.getActivity(
-                ctx, NOTIF_ID, intent,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-
         final String installedTag = AppVersion.displayTag(installedVersion);
         final String sizePart = release.apkSizeBytes > 0L
                 ? " \u00b7 " + Formatter.formatShortFileSize(ctx, release.apkSizeBytes)
                 : "";
-        final String summary = "Current: " + installedTag + sizePart + " \u00b7 Tap to download";
+        final String summary = "Current: " + installedTag + sizePart + " \u00b7 Tap to update";
 
         final Notification.Builder b = new Notification.Builder(ctx, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_update)
                 .setContentTitle("SpoonGecko " + release.tagName + " available")
                 .setContentText(summary)
-                .setContentIntent(pi)
+                .setContentIntent(showUpdateContentIntent(ctx))
                 .setAutoCancel(true);
 
         final String notes = cleanReleaseNotes(release.body);
@@ -343,6 +423,51 @@ final class AppUpdateManager {
         }
     }
 
+    private static void postDownloadProgressNotification(Context ctx, String tagName,
+                                                         long bytesDone, long totalBytes) {
+        if (ctx == null || !hasNotificationPermission(ctx)) return;
+        final NotificationManager nm = ensureChannel(ctx);
+        if (nm == null) return;
+
+        final boolean determinate = totalBytes > 0L;
+        final int pct = determinate
+                ? (int) Math.max(0L, Math.min(100L, (bytesDone * 100L) / totalBytes))
+                : 0;
+        final String text = determinate
+                ? pct + "% \u00b7 " + Formatter.formatShortFileSize(ctx, bytesDone)
+                + " of " + Formatter.formatShortFileSize(ctx, totalBytes)
+                : (bytesDone > 0L ? Formatter.formatShortFileSize(ctx, bytesDone) : "Starting\u2026");
+
+        final Notification.Builder b = new Notification.Builder(ctx, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_update)
+                .setContentTitle(ctx.getString(R.string.app_update_notif_downloading, tagName))
+                .setContentText(text)
+                .setContentIntent(showUpdateContentIntent(ctx))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setProgress(determinate ? 100 : 0, pct, !determinate);
+        try {
+            nm.notify(NOTIF_ID, b.build());
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static void postReadyToInstallNotification(Context ctx, String tagName) {
+        if (ctx == null || !hasNotificationPermission(ctx)) return;
+        final NotificationManager nm = ensureChannel(ctx);
+        if (nm == null) return;
+
+        final Notification.Builder b = new Notification.Builder(ctx, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_update)
+                .setContentTitle(ctx.getString(R.string.app_update_notif_ready_title, tagName))
+                .setContentText(ctx.getString(R.string.app_update_notif_ready_text))
+                .setContentIntent(showUpdateContentIntent(ctx))
+                .setAutoCancel(true);
+        try {
+            nm.notify(NOTIF_ID, b.build());
+        } catch (RuntimeException ignored) {}
+    }
+
     static void cancelNotification(Context ctx) {
         if (ctx == null) return;
         try {
@@ -352,19 +477,140 @@ final class AppUpdateManager {
     }
 
     // ------------------------------------------------------------------
-    // Update dialog & APK installation flow
+    // Lifecycle hooks & notification tap entrypoint
+    // ------------------------------------------------------------------
+
+    static boolean handleShowUpdateIntent(Activity activity) {
+        if (!isActivityUsable(activity)) return false;
+        foregroundActivityRef = new WeakReference<>(activity);
+        foregroundActivityResumed = true;
+
+        if (pendingConfirmIntent != null) {
+            final Intent confirm = pendingConfirmIntent;
+            pendingConfirmIntent = null;
+            pendingInstallOnResume = false;
+            cancelNotification(activity);
+            launchConfirmIntentOrFallback(activity, confirm);
+            return true;
+        }
+
+        if (currentPhase == Phase.DOWNLOADING || currentPhase == Phase.VERIFYING
+                || currentPhase == Phase.INSTALLING) {
+            progressHiddenByUser = false;
+            showOrUpdateProgressDialog(activity);
+            return true;
+        }
+
+        if ((currentPhase == Phase.AWAITING_PERMISSION || pendingInstallOnResume)
+                && verifiedApkFile != null && verifiedApkFile.isFile()) {
+            pendingInstallOnResume = false;
+            cancelNotification(activity);
+            proceedWithVerifiedApk(activity, verifiedApkFile);
+            return true;
+        }
+        return false;
+    }
+
+    static void onActivityResumed(Activity activity) {
+        if (!isActivityUsable(activity)) return;
+        foregroundActivityRef = new WeakReference<>(activity);
+        foregroundActivityResumed = true;
+
+        if (pendingConfirmIntent != null) {
+            final Intent confirm = pendingConfirmIntent;
+            pendingConfirmIntent = null;
+            pendingInstallOnResume = false;
+            cancelNotification(activity);
+            MAIN.post(() -> {
+                if (isActivityUsable(activity) && foregroundActivityResumed) {
+                    launchConfirmIntentOrFallback(activity, confirm);
+                } else {
+                    pendingConfirmIntent = confirm;
+                }
+            });
+            return;
+        }
+
+        if (awaitingPermissionFromSettings) {
+            awaitingPermissionFromSettings = false;
+            schedulePermissionReturnCheck(activity);
+            return;
+        }
+
+        if (pendingInstallOnResume && verifiedApkFile != null && verifiedApkFile.isFile()) {
+            pendingInstallOnResume = false;
+            cancelNotification(activity);
+            MAIN.post(() -> {
+                if (isActivityUsable(activity) && foregroundActivityResumed
+                        && verifiedApkFile != null && verifiedApkFile.isFile()) {
+                    proceedWithVerifiedApk(activity, verifiedApkFile);
+                }
+            });
+        }
+    }
+
+    static void onActivityPaused(Activity activity) {
+        if (foregroundActivityRef.get() == activity) {
+            foregroundActivityResumed = false;
+        }
+    }
+
+    static boolean handleActivityResult(Activity activity, int requestCode) {
+        if (requestCode != REQ_UNKNOWN_APP_SOURCES) return false;
+        if (isActivityUsable(activity)) {
+            foregroundActivityRef = new WeakReference<>(activity);
+            foregroundActivityResumed = true;
+        }
+        if (awaitingPermissionFromSettings) {
+            awaitingPermissionFromSettings = false;
+            schedulePermissionReturnCheck(activity);
+        }
+        return true;
+    }
+
+    private static void schedulePermissionReturnCheck(Activity activity) {
+        final WeakReference<Activity> ref = new WeakReference<>(activity);
+        MAIN.postDelayed(() -> {
+            final Activity act = ref.get();
+            if (!isActivityUsable(act)) return;
+            final File apk = verifiedApkFile;
+            if (apk == null || !apk.isFile()) return;
+            if (canRequestPackageInstalls(act)) {
+                beginPackageInstall(act, apk);
+            } else {
+                currentPhase = Phase.IDLE;
+                Toast.makeText(act,
+                        act.getString(R.string.app_update_perm_still_denied),
+                        Toast.LENGTH_LONG).show();
+            }
+        }, 150L);
+    }
+
+    // ------------------------------------------------------------------
+    // Update dialog & internal self-update download
     // ------------------------------------------------------------------
 
     static AlertDialog showUpdateDialog(final Activity activity,
                                       final AppUpdateClient.ReleaseInfo release,
                                       final String installedVersion,
                                       final Runnable onStateChanged) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed() || release == null) {
+        if (!isActivityUsable(activity) || release == null) {
             return null;
+        }
+        foregroundActivityRef = new WeakReference<>(activity);
+        foregroundActivityResumed = true;
+
+        if ((currentPhase == Phase.DOWNLOADING || currentPhase == Phase.VERIFYING
+                || currentPhase == Phase.INSTALLING)
+                && activeRelease != null && release.tagName.equals(activeRelease.tagName)) {
+            progressHiddenByUser = false;
+            showOrUpdateProgressDialog(activity);
+            return progressHolder != null ? progressHolder.dialog : null;
         }
 
         final LinearLayout content = dialogContent(activity, 20);
-        content.addView(text(activity, "Update available", 0xFFFFFFFF, 17, true));
+        content.addView(text(activity, activity.getString(R.string.app_update_dialog_title),
+                0xFFFFFFFF, 17, true));
 
         final String installedTag = AppVersion.displayTag(installedVersion);
         final TextView versionLine = text(
@@ -411,14 +657,18 @@ final class AppUpdateManager {
         final AlertDialog[] dialogRef = new AlertDialog[1];
 
         if (release.apkDownloadUrl != null) {
-            final TextView downloadBtn = button(activity, "Download & install", false);
+            final boolean alreadyStaged = isStagedApkReadyOnDisk(activity, release);
+            final String actionLabel = activity.getString(alreadyStaged
+                    ? R.string.app_update_install_ready
+                    : R.string.app_update_download_install);
+            final TextView downloadBtn = primaryButton(activity, actionLabel);
             final LinearLayout.LayoutParams dlp =
                     (LinearLayout.LayoutParams) downloadBtn.getLayoutParams();
             dlp.topMargin = dp(activity, 12);
             downloadBtn.setLayoutParams(dlp);
             downloadBtn.setOnClickListener(v -> {
                 dialogRef[0].dismiss();
-                startApkUpdateDownload(activity, release, onStateChanged);
+                startApkUpdateDownload(activity, release, installedVersion, onStateChanged);
             });
             content.addView(downloadBtn);
         }
@@ -457,8 +707,38 @@ final class AppUpdateManager {
         return dialogRef[0];
     }
 
+    private static boolean isStagedApkReadyOnDisk(Context ctx, AppUpdateClient.ReleaseInfo release) {
+        if (ctx == null || release == null) return false;
+        if (verifiedApkFile != null && verifiedApkFile.isFile()
+                && release.tagName.equals(verifiedApkTag)) {
+            return true;
+        }
+        final File candidate = stagedApkFileForRelease(ctx, release);
+        if (candidate == null || !candidate.isFile() || candidate.length() <= 0L) return false;
+        return release.apkSizeBytes <= 0L || candidate.length() == release.apkSizeBytes;
+    }
+
+    private static File stagedApkFileForRelease(Context ctx, AppUpdateClient.ReleaseInfo release) {
+        if (ctx == null || release == null) return null;
+        final File stagedDir = UploadFileProvider.stagedRoot(ctx);
+        final String safeTag = sanitizeTag(release.tagName);
+        return new File(stagedDir, STAGED_UPDATE_PREFIX + safeTag + ".apk");
+    }
+
+    private static File stagedPartFileForRelease(Context ctx, AppUpdateClient.ReleaseInfo release) {
+        final File stagedDir = UploadFileProvider.stagedRoot(ctx);
+        final String safeTag = sanitizeTag(release.tagName);
+        return new File(stagedDir, STAGED_PART_PREFIX + safeTag + ".apk.part");
+    }
+
+    private static String sanitizeTag(String tag) {
+        if (tag == null || tag.trim().isEmpty()) return "latest";
+        return tag.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
+
     private static void startApkUpdateDownload(final Activity activity,
                                                final AppUpdateClient.ReleaseInfo release,
+                                               final String installedVersion,
                                                final Runnable onStateChanged) {
         if (release == null || release.apkDownloadUrl == null) {
             openReleasePage(activity, release != null ? release.htmlUrl : AppUpdateClient.GITHUB_RELEASES_PAGE_URL);
@@ -471,67 +751,613 @@ final class AppUpdateManager {
         requestNotificationPermissionIfNeeded(activity, true);
         if (onStateChanged != null) onStateChanged.run();
 
-        final String fileName = (release.apkFileName != null && !release.apkFileName.isEmpty())
-                ? release.apkFileName
-                : ("SpoonGecko-" + release.tagName + ".apk");
-        final DownloadRequest req = new DownloadRequest(
-                release.apkDownloadUrl,
-                release.htmlUrl,
-                "application/vnd.android.package-archive",
-                null,
-                fileName,
-                null,
-                null,
-                null,
-                false,
-                release.apkSizeBytes,
-                null,
-                null);
+        foregroundActivityRef = new WeakReference<>(activity);
+        foregroundActivityResumed = true;
+        activeRelease = release;
+        activeInstalledVersion = installedVersion == null || installedVersion.trim().isEmpty()
+                ? getInstalledVersionName(activity) : installedVersion.trim();
+        progressHiddenByUser = false;
+        pendingConfirmIntent = null;
+        pendingInstallOnResume = false;
+        awaitingPermissionFromSettings = false;
+        fallbackUsedForCurrentInstall = false;
+        lastBytesDownloaded = 0L;
+        lastTotalBytes = release.apkSizeBytes;
+        lastSpeedBytesPerSec = 0L;
+        lastNotifProgressMs = 0L;
 
-        final WeakReference<Activity> activityRef = new WeakReference<>(activity);
-        final DownloadEngine engine = DownloadEngine.get(activity);
-        engine.enqueue(ExtensionManager.ensureRuntime(activity), req, new DownloadEngine.DownloadObserver() {
-            private boolean installPrompted = false;
+        final Context appCtx = activity.getApplicationContext();
+        final File finalApk = stagedApkFileForRelease(appCtx, release);
+        final File partFile = stagedPartFileForRelease(appCtx, release);
 
-            @Override
-            public void onUpdated(DownloadEntry snapshot) {
-                if (installPrompted || snapshot == null) return;
-                if (snapshot.status == DownloadEntry.Status.COMPLETED) {
-                    installPrompted = true;
-                    final Activity act = activityRef.get();
-                    if (act != null && !act.isFinishing() && !act.isDestroyed()) {
-                        promptOrInstallApk(act, snapshot);
+        // Reuse an already-downloaded & intact APK if present for this exact release.
+        if (finalApk != null && finalApk.isFile() && finalApk.length() > 0L
+                && (release.apkSizeBytes <= 0L || finalApk.length() == release.apkSizeBytes)) {
+            currentPhase = Phase.VERIFYING;
+            lastStatusText = activity.getString(R.string.app_update_status_verifying);
+            showOrUpdateProgressDialog(activity);
+            EXECUTOR.execute(() -> {
+                final boolean valid = verifyApkMatchesInstalledApp(appCtx, finalApk);
+                MAIN.post(() -> {
+                    if (valid) {
+                        onApkVerified(appCtx, release, finalApk);
+                    } else {
+                        // Corrupt or mismatched cache: delete and download fresh.
+                        //noinspection ResultOfMethodCallIgnored
+                        finalApk.delete();
+                        beginInternalHttpDownload(appCtx, release, finalApk, partFile);
                     }
+                });
+            });
+            return;
+        }
+
+        beginInternalHttpDownload(appCtx, release, finalApk, partFile);
+    }
+
+    private static void beginInternalHttpDownload(Context appCtx,
+                                                  AppUpdateClient.ReleaseInfo release,
+                                                  File finalApk,
+                                                  File partFile) {
+        if (activeCancelFlag != null) {
+            activeCancelFlag.set(true);
+        }
+        final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        activeCancelFlag = cancelFlag;
+        currentPhase = Phase.DOWNLOADING;
+        lastBytesDownloaded = 0L;
+        lastTotalBytes = release.apkSizeBytes;
+        lastSpeedBytesPerSec = 0L;
+        lastStatusText = appCtx.getString(R.string.app_update_status_connecting);
+
+        final Activity fg = getUsableForegroundActivity();
+        if (fg != null && !progressHiddenByUser) {
+            showOrUpdateProgressDialog(fg);
+        }
+
+        EXECUTOR.execute(() -> {
+            final File stagedDir = UploadFileProvider.stagedRoot(appCtx);
+            cleanupStagedUpdates(stagedDir, null);
+
+            final AppUpdateClient.ApkDownloadResult dlResult = AppUpdateClient.downloadApkToFile(
+                    release.apkDownloadUrl,
+                    release.apkSizeBytes,
+                    MAX_UPDATE_APK_BYTES,
+                    activeInstalledVersion,
+                    partFile,
+                    cancelFlag,
+                    (bytesDone, totalBytes, speedBps) -> MAIN.post(() -> {
+                        if (cancelFlag.get() || activeCancelFlag != cancelFlag) return;
+                        currentPhase = Phase.DOWNLOADING;
+                        lastBytesDownloaded = bytesDone;
+                        lastTotalBytes = totalBytes;
+                        lastSpeedBytesPerSec = speedBps;
+                        lastStatusText = appCtx.getString(R.string.app_update_status_downloading);
+                        updateProgressUiIfShowing();
+                        final long now = android.os.SystemClock.elapsedRealtime();
+                        if (now - lastNotifProgressMs >= 650L) {
+                            lastNotifProgressMs = now;
+                            postDownloadProgressNotification(appCtx, release.tagName, bytesDone, totalBytes);
+                        }
+                    }));
+
+            if (!dlResult.success) {
+                //noinspection ResultOfMethodCallIgnored
+                if (partFile != null) partFile.delete();
+                MAIN.post(() -> {
+                    if (activeCancelFlag != cancelFlag) return;
+                    cancelNotification(appCtx);
+                    currentPhase = Phase.IDLE;
+                    dismissProgressDialog();
+                    if (!dlResult.cancelled) {
+                        final Activity act = getUsableForegroundActivity();
+                        if (act != null) {
+                            final String msg = dlResult.errorMessage != null && !dlResult.errorMessage.isEmpty()
+                                    ? dlResult.errorMessage : "Update download failed";
+                            Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+                return;
+            }
+
+            MAIN.post(() -> {
+                if (cancelFlag.get() || activeCancelFlag != cancelFlag) return;
+                currentPhase = Phase.VERIFYING;
+                lastStatusText = appCtx.getString(R.string.app_update_status_verifying);
+                updateProgressUiIfShowing();
+            });
+
+            final boolean verified = !cancelFlag.get()
+                    && verifyApkMatchesInstalledApp(appCtx, partFile)
+                    && promotePartToFinalApk(partFile, finalApk);
+
+            if (!verified) {
+                //noinspection ResultOfMethodCallIgnored
+                if (partFile != null) partFile.delete();
+                //noinspection ResultOfMethodCallIgnored
+                if (finalApk != null) finalApk.delete();
+                MAIN.post(() -> {
+                    if (activeCancelFlag != cancelFlag) return;
+                    cancelNotification(appCtx);
+                    currentPhase = Phase.IDLE;
+                    dismissProgressDialog();
+                    if (!cancelFlag.get()) {
+                        final Activity act = getUsableForegroundActivity();
+                        if (act != null) {
+                            Toast.makeText(act,
+                                    act.getString(R.string.app_update_verify_failed),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+                return;
+            }
+
+            cleanupStagedUpdates(stagedDir, finalApk);
+            MAIN.post(() -> {
+                if (cancelFlag.get() || activeCancelFlag != cancelFlag) return;
+                onApkVerified(appCtx, release, finalApk);
+            });
+        });
+    }
+
+    private static boolean promotePartToFinalApk(File partFile, File finalApk) {
+        if (partFile == null || finalApk == null || !partFile.isFile()) return false;
+        if (finalApk.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            finalApk.delete();
+        }
+        return partFile.renameTo(finalApk) && finalApk.isFile() && finalApk.length() > 0L;
+    }
+
+    private static void onApkVerified(Context appCtx, AppUpdateClient.ReleaseInfo release, File apkFile) {
+        verifiedApkFile = apkFile;
+        verifiedApkTag = release != null ? release.tagName : "";
+
+        final Activity fg = getUsableForegroundActivity();
+        if (fg != null && foregroundActivityResumed) {
+            cancelNotification(appCtx);
+            proceedWithVerifiedApk(fg, apkFile);
+        } else {
+            // App is backgrounded right now: hold until user resumes or taps notification.
+            currentPhase = Phase.AWAITING_USER_CONFIRM;
+            pendingInstallOnResume = true;
+            dismissProgressDialog();
+            postReadyToInstallNotification(appCtx, verifiedApkTag);
+        }
+    }
+
+    private static void proceedWithVerifiedApk(Activity activity, File apkFile) {
+        if (!isActivityUsable(activity) || apkFile == null || !apkFile.isFile()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canRequestPackageInstalls(activity)) {
+            currentPhase = Phase.AWAITING_PERMISSION;
+            dismissProgressDialog();
+            showAllowUnknownAppsDialog(activity, apkFile);
+            return;
+        }
+        beginPackageInstall(activity, apkFile);
+    }
+
+    // ------------------------------------------------------------------
+    // Progress dialog UI
+    // ------------------------------------------------------------------
+
+    private static void showOrUpdateProgressDialog(Activity activity) {
+        if (!isActivityUsable(activity)) return;
+        if (progressHolder != null) {
+            if (progressHolder.activity == activity && progressHolder.dialog.isShowing()) {
+                updateProgressUiIfShowing();
+                return;
+            }
+            dismissProgressDialog();
+        }
+
+        final LinearLayout content = dialogContent(activity, 20);
+        final TextView titleView = text(
+                activity, activity.getString(R.string.app_update_downloading_title),
+                0xFFFFFFFF, 17, true);
+        content.addView(titleView);
+
+        final String targetTag = activeRelease != null ? activeRelease.tagName : "";
+        final String installedTag = AppVersion.displayTag(activeInstalledVersion);
+        final String verText = installedTag.isEmpty()
+                ? "SpoonGecko " + targetTag
+                : "SpoonGecko " + installedTag + "  \u2192  " + targetTag;
+        final TextView versionView = text(activity, verText, 0xFF64B5FF, 13, true);
+        versionView.setPadding(0, dp(activity, 4), 0, 0);
+        content.addView(versionView);
+
+        final TextView statusView = text(activity,
+                lastStatusText.isEmpty() ? activity.getString(R.string.app_update_status_connecting) : lastStatusText,
+                0xCCFFFFFF, 13, false);
+        statusView.setPadding(0, dp(activity, 12), 0, dp(activity, 6));
+        content.addView(statusView);
+
+        final ProgressBar bar = new ProgressBar(
+                activity, null, 0, android.R.style.Widget_Material_ProgressBar_Horizontal);
+        bar.setMax(1000);
+        bar.setProgressDrawable(activity.getDrawable(R.drawable.bg_glass_progress));
+        bar.setIndeterminate(true);
+        final LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 6));
+        content.addView(bar, barLp);
+
+        final TextView statsView = text(activity, "", 0x99FFFFFF, 12, false);
+        statsView.setPadding(0, dp(activity, 6), 0, dp(activity, 10));
+        content.addView(statsView);
+
+        final LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView hideBtn = button(activity, activity.getString(R.string.app_update_btn_hide), false);
+        final LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
+        hLp.setMarginEnd(dp(activity, 4));
+        btnRow.addView(hideBtn, hLp);
+
+        final TextView cancelBtn = button(activity, activity.getString(R.string.action_cancel), true);
+        final LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
+        cLp.setMarginStart(dp(activity, 4));
+        btnRow.addView(cancelBtn, cLp);
+        content.addView(btnRow);
+
+        final AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setView(DialogFit.wrapGlassScroll(activity, content))
+                .create();
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setCancelable(true);
+        dialog.setOnCancelListener(d -> progressHiddenByUser = true);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+
+        final List<Dialog> list = ACTIVE_DIALOGS.computeIfAbsent(activity, k -> new ArrayList<>());
+        list.add(dialog);
+        dialog.setOnDismissListener(d -> {
+            final List<Dialog> tracked = ACTIVE_DIALOGS.get(activity);
+            if (tracked != null) tracked.remove(dialog);
+            if (progressHolder != null && progressHolder.dialog == dialog) {
+                progressHolder = null;
+            }
+        });
+
+        hideBtn.setOnClickListener(v -> {
+            progressHiddenByUser = true;
+            dialog.dismiss();
+        });
+        cancelBtn.setOnClickListener(v -> {
+            if (activeCancelFlag != null) activeCancelFlag.set(true);
+            currentPhase = Phase.IDLE;
+            progressHiddenByUser = false;
+            cancelNotification(activity);
+            dialog.dismiss();
+        });
+
+        progressHolder = new ProgressDialogHolder(
+                activity, dialog, titleView, versionView, statusView, bar, statsView, hideBtn, cancelBtn);
+        DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, null);
+        dialog.show();
+        updateProgressUiIfShowing();
+    }
+
+    private static void updateProgressUiIfShowing() {
+        final ProgressDialogHolder h = progressHolder;
+        if (h == null || !h.dialog.isShowing() || !isActivityUsable(h.activity)) return;
+
+        h.statusView.setText(lastStatusText);
+        if (currentPhase == Phase.DOWNLOADING) {
+            final boolean determinate = lastTotalBytes > 0L;
+            h.progressBar.setIndeterminate(!determinate);
+            if (determinate) {
+                final int promille = (int) Math.max(0L, Math.min(1000L, (lastBytesDownloaded * 1000L) / lastTotalBytes));
+                final int pct = promille / 10;
+                h.progressBar.setProgress(promille);
+                final StringBuilder stats = new StringBuilder();
+                stats.append(pct).append("% \u00b7 ")
+                        .append(Formatter.formatShortFileSize(h.activity, lastBytesDownloaded))
+                        .append(" of ")
+                        .append(Formatter.formatShortFileSize(h.activity, lastTotalBytes));
+                if (lastSpeedBytesPerSec > 0L) {
+                    stats.append(" \u00b7 ")
+                            .append(Formatter.formatShortFileSize(h.activity, lastSpeedBytesPerSec))
+                            .append("/s");
+                }
+                h.statsView.setText(stats.toString());
+            } else {
+                final StringBuilder stats = new StringBuilder();
+                if (lastBytesDownloaded > 0L) {
+                    stats.append(Formatter.formatShortFileSize(h.activity, lastBytesDownloaded));
+                    if (lastSpeedBytesPerSec > 0L) {
+                        stats.append(" \u00b7 ")
+                                .append(Formatter.formatShortFileSize(h.activity, lastSpeedBytesPerSec))
+                                .append("/s");
+                    }
+                }
+                h.statsView.setText(stats.toString());
+            }
+            h.cancelBtn.setVisibility(View.VISIBLE);
+        } else {
+            h.progressBar.setIndeterminate(true);
+            h.statsView.setText(lastTotalBytes > 0L
+                    ? Formatter.formatShortFileSize(h.activity, lastTotalBytes) : "");
+            h.cancelBtn.setVisibility(currentPhase == Phase.VERIFYING ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private static void dismissProgressDialog() {
+        final ProgressDialogHolder h = progressHolder;
+        progressHolder = null;
+        if (h != null) {
+            try {
+                if (h.dialog.isShowing()) h.dialog.dismiss();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // PackageInstaller auto-install + fallback
+    // ------------------------------------------------------------------
+
+    private static void beginPackageInstall(final Activity activity, final File apkFile) {
+        if (!isActivityUsable(activity) || apkFile == null || !apkFile.isFile()) return;
+        final Context appCtx = activity.getApplicationContext();
+
+        currentPhase = Phase.INSTALLING;
+        lastStatusText = activity.getString(R.string.app_update_status_installing);
+        fallbackUsedForCurrentInstall = false;
+        if (!progressHiddenByUser) {
+            showOrUpdateProgressDialog(activity);
+        }
+
+        EXECUTOR.execute(() -> {
+            final boolean verifyStillValid = verifyApkMatchesInstalledApp(appCtx, apkFile);
+            if (!verifyStillValid) {
+                //noinspection ResultOfMethodCallIgnored
+                apkFile.delete();
+                MAIN.post(() -> {
+                    currentPhase = Phase.IDLE;
+                    verifiedApkFile = null;
+                    dismissProgressDialog();
+                    final Activity act = getUsableForegroundActivity();
+                    if (act != null) {
+                        Toast.makeText(act,
+                                act.getString(R.string.app_update_verify_failed),
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+                return;
+            }
+
+            try {
+                commitPackageInstallerSession(appCtx, apkFile);
+                MAIN.post(() -> armInstallCallbackWatchdog(appCtx, apkFile));
+            } catch (SecurityException se) {
+                Log.w(TAG, "PackageInstaller permission denied", se);
+                MAIN.post(() -> {
+                    dismissProgressDialog();
+                    final Activity act = getUsableForegroundActivity();
+                    if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                            && !canRequestPackageInstalls(act)) {
+                        currentPhase = Phase.AWAITING_PERMISSION;
+                        showAllowUnknownAppsDialog(act, apkFile);
+                    } else {
+                        currentPhase = Phase.IDLE;
+                        if (act != null) openVerifiedStagedApk(act, apkFile);
+                    }
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "PackageInstaller session failed, falling back to VIEW intent", e);
+                MAIN.post(() -> {
+                    currentPhase = Phase.IDLE;
+                    dismissProgressDialog();
+                    final Activity act = getUsableForegroundActivity();
+                    if (act != null) {
+                        openVerifiedStagedApk(act, apkFile);
+                    }
+                });
+            }
+        });
+    }
+
+    private static void commitPackageInstallerSession(Context appCtx, File apkFile) throws IOException {
+        final PackageInstaller pi = appCtx.getPackageManager().getPackageInstaller();
+        try {
+            for (PackageInstaller.SessionInfo info : pi.getMySessions()) {
+                if (info != null) {
+                    try {
+                        pi.abandonSession(info.getSessionId());
+                    } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {}
+
+        final PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(appCtx.getPackageName());
+        if (apkFile.length() > 0L) {
+            params.setSize(apkFile.length());
+        }
+
+        final int sessionId = pi.createSession(params);
+        activePackageSessionId = sessionId;
+        PackageInstaller.Session session = null;
+        try {
+            session = pi.openSession(sessionId);
+            try (InputStream in = new FileInputStream(apkFile);
+                 OutputStream out = session.openWrite("base.apk", 0L, apkFile.length())) {
+                final byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                session.fsync(out);
+            }
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                piFlags |= PendingIntent.FLAG_MUTABLE;
+            }
+            final Intent statusIntent = new Intent(appCtx, AppUpdateInstallReceiver.class)
+                    .setAction(ACTION_INSTALL_STATUS)
+                    .setPackage(appCtx.getPackageName());
+            final PendingIntent callback = PendingIntent.getBroadcast(
+                    appCtx, sessionId, statusIntent, piFlags);
+            session.commit(callback.getIntentSender());
+            session.close();
+            session = null;
+        } catch (Exception e) {
+            if (session != null) {
+                try { session.abandon(); } catch (Exception ignored) {}
+                try { session.close(); } catch (Exception ignored) {}
+            } else {
+                try { pi.abandonSession(sessionId); } catch (Exception ignored) {}
+            }
+            activePackageSessionId = -1;
+            throw e;
+        }
+    }
+
+    private static void armInstallCallbackWatchdog(Context appCtx, File apkFile) {
+        cancelInstallCallbackWatchdog();
+        installWatchdogRunnable = () -> {
+            installWatchdogRunnable = null;
+            if (currentPhase != Phase.INSTALLING) return;
+            currentPhase = Phase.IDLE;
+            activePackageSessionId = -1;
+            dismissProgressDialog();
+            final Activity act = getUsableForegroundActivity();
+            if (act != null && foregroundActivityResumed && apkFile != null && apkFile.isFile()) {
+                openVerifiedStagedApk(act, apkFile);
+            } else if (apkFile != null && apkFile.isFile()) {
+                pendingInstallOnResume = true;
+                postReadyToInstallNotification(appCtx, verifiedApkTag != null ? verifiedApkTag : "");
+            }
+        };
+        MAIN.postDelayed(installWatchdogRunnable, INSTALL_CALLBACK_WATCHDOG_MS);
+    }
+
+    private static void cancelInstallCallbackWatchdog() {
+        if (installWatchdogRunnable != null) {
+            MAIN.removeCallbacks(installWatchdogRunnable);
+            installWatchdogRunnable = null;
+        }
+    }
+
+    static void onPackageInstallerStatus(Context context, int sessionId, int status,
+                                         String message, Intent confirmIntent) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        MAIN.post(() -> {
+            if (activePackageSessionId != -1 && sessionId != -1 && sessionId != activePackageSessionId) {
+                return;
+            }
+            cancelInstallCallbackWatchdog();
+
+            switch (status) {
+                case PackageInstaller.STATUS_PENDING_USER_ACTION: {
+                    currentPhase = Phase.IDLE;
+                    dismissProgressDialog();
+                    cancelNotification(appCtx);
+                    if (confirmIntent == null) {
+                        final Activity act = getUsableForegroundActivity();
+                        if (act != null && verifiedApkFile != null && verifiedApkFile.isFile()) {
+                            openVerifiedStagedApk(act, verifiedApkFile);
+                        }
+                        return;
+                    }
+                    final Activity act = getUsableForegroundActivity();
+                    if (act != null && foregroundActivityResumed) {
+                        launchConfirmIntentOrFallback(act, confirmIntent);
+                    } else {
+                        currentPhase = Phase.AWAITING_USER_CONFIRM;
+                        pendingConfirmIntent = confirmIntent;
+                        postReadyToInstallNotification(appCtx,
+                                verifiedApkTag != null ? verifiedApkTag : "");
+                    }
+                    break;
+                }
+                case PackageInstaller.STATUS_SUCCESS: {
+                    activePackageSessionId = -1;
+                    currentPhase = Phase.IDLE;
+                    pendingConfirmIntent = null;
+                    pendingInstallOnResume = false;
+                    dismissProgressDialog();
+                    cancelNotification(appCtx);
+                    cleanupStagedUpdates(UploadFileProvider.stagedRoot(appCtx), null);
+                    verifiedApkFile = null;
+                    final Activity act = getUsableForegroundActivity();
+                    if (act != null) {
+                        Toast.makeText(act, "SpoonGecko updated", Toast.LENGTH_SHORT).show();
+                    }
+                    break;
+                }
+                case PackageInstaller.STATUS_FAILURE_ABORTED: {
+                    activePackageSessionId = -1;
+                    currentPhase = Phase.IDLE;
+                    dismissProgressDialog();
+                    break;
+                }
+                default: {
+                    activePackageSessionId = -1;
+                    currentPhase = Phase.IDLE;
+                    dismissProgressDialog();
+                    Log.w(TAG, "PackageInstaller status " + status + ": " + message);
+                    final Activity act = getUsableForegroundActivity();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                            && !canRequestPackageInstalls(appCtx)
+                            && verifiedApkFile != null && verifiedApkFile.isFile()) {
+                        if (act != null && foregroundActivityResumed) {
+                            currentPhase = Phase.AWAITING_PERMISSION;
+                            showAllowUnknownAppsDialog(act, verifiedApkFile);
+                        } else {
+                            pendingInstallOnResume = true;
+                            postReadyToInstallNotification(appCtx,
+                                    verifiedApkTag != null ? verifiedApkTag : "");
+                        }
+                        return;
+                    }
+                    if (status == PackageInstaller.STATUS_FAILURE_CONFLICT
+                            || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                            || status == PackageInstaller.STATUS_FAILURE_STORAGE) {
+                        if (act != null) {
+                            final String detail = message != null && !message.trim().isEmpty()
+                                    ? message.trim() : act.getString(R.string.app_update_install_failed);
+                            Toast.makeText(act, detail, Toast.LENGTH_LONG).show();
+                        }
+                        return;
+                    }
+                    if (!fallbackUsedForCurrentInstall && act != null && foregroundActivityResumed
+                            && verifiedApkFile != null && verifiedApkFile.isFile()) {
+                        fallbackUsedForCurrentInstall = true;
+                        openVerifiedStagedApk(act, verifiedApkFile);
+                    } else if (act != null) {
+                        Toast.makeText(act,
+                                act.getString(R.string.app_update_install_failed),
+                                Toast.LENGTH_LONG).show();
+                    }
+                    break;
                 }
             }
         });
     }
 
-    static void promptOrInstallApk(final Activity activity, final DownloadEntry entry) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed() || entry == null) {
-            return;
-        }
-        final DownloadEngine engine = DownloadEngine.get(activity);
-        if (!engine.isBackedFilePresent(entry)) return;
-
-        verifyApkAsync(activity, entry, stagedApk -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    && !DownloadEngine.canRequestPackageInstalls(activity)) {
-                showAllowUnknownAppsDialog(activity, entry);
-                return;
+    private static void launchConfirmIntentOrFallback(Activity activity, Intent confirmIntent) {
+        if (!isActivityUsable(activity)) return;
+        try {
+            activity.startActivity(confirmIntent);
+        } catch (Exception e) {
+            Log.w(TAG, "could not start PackageInstaller confirmation activity", e);
+            if (verifiedApkFile != null && verifiedApkFile.isFile()) {
+                openVerifiedStagedApk(activity, verifiedApkFile);
+            } else {
+                Toast.makeText(activity,
+                        activity.getString(R.string.app_update_install_failed),
+                        Toast.LENGTH_SHORT).show();
             }
-            openVerifiedStagedApk(activity, stagedApk);
-        });
-    }
-
-    private static void verifyAndOpenApk(final Activity activity, final DownloadEntry entry) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed() || entry == null) {
-            return;
         }
-        verifyApkAsync(activity, entry, stagedApk -> openVerifiedStagedApk(activity, stagedApk));
     }
 
     private static void openVerifiedStagedApk(Activity activity, File stagedApk) {
+        if (!isActivityUsable(activity) || stagedApk == null || !stagedApk.isFile()) return;
         try {
             final Uri uri = UploadFileProvider.uriForStagedFile(activity, stagedApk);
             final Intent install = new Intent(Intent.ACTION_VIEW)
@@ -541,107 +1367,61 @@ final class AppUpdateManager {
             activity.startActivity(install);
         } catch (Exception e) {
             Log.w(TAG, "could not open verified update APK", e);
-            Toast.makeText(activity, "Could not launch update installer", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity,
+                    activity.getString(R.string.app_update_install_failed),
+                    Toast.LENGTH_SHORT).show();
         }
     }
 
-    private interface VerifiedApkCallback {
-        void onVerified(File stagedApk);
-    }
+    // ------------------------------------------------------------------
+    // APK package & signature verification
+    // ------------------------------------------------------------------
 
-    private static void verifyApkAsync(final Activity activity, final DownloadEntry entry,
-                                       final VerifiedApkCallback onVerified) {
-        final WeakReference<Activity> actRef = new WeakReference<>(activity);
-        final Context appCtx = activity.getApplicationContext();
-        EXECUTOR.execute(() -> {
-            final File stagedApk = stageAndVerifyApkMatchesAppSignature(appCtx, entry);
-            MAIN.post(() -> {
-                final Activity act = actRef.get();
-                if (act == null || act.isFinishing() || act.isDestroyed()) return;
-                if (stagedApk == null) {
-                    Toast.makeText(act,
-                            "Update verification failed: untrusted or mismatched APK",
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
-                onVerified.onVerified(stagedApk);
-            });
-        });
-    }
-
-    private static File stageAndVerifyApkMatchesAppSignature(Context appCtx, DownloadEntry entry) {
-        File stagedCopy = null;
-        boolean verified = false;
+    private static boolean verifyApkMatchesInstalledApp(Context appCtx, File apkFile) {
+        if (appCtx == null || apkFile == null || !apkFile.isFile()) return false;
+        if (apkFile.length() <= 0L || apkFile.length() > MAX_UPDATE_APK_BYTES) return false;
         try {
-            final File stagedDir = UploadFileProvider.stagedRoot(appCtx);
-            if (!stagedDir.isDirectory() && !stagedDir.mkdirs()) return null;
-            cleanupOldStagedUpdates(stagedDir);
-
-            stagedCopy = File.createTempFile(STAGED_UPDATE_PREFIX, ".apk", stagedDir);
-            if (entry.localPath != null && !entry.localPath.isEmpty()) {
-                final File local = new File(entry.localPath).getCanonicalFile();
-                if (!local.isFile() || !local.canRead()) return null;
-                try (InputStream in = new java.io.FileInputStream(local);
-                     FileOutputStream out = new FileOutputStream(stagedCopy)) {
-                    copyBoundedApk(in, out);
-                }
-            } else if (entry.contentUri != null && !entry.contentUri.isEmpty()) {
-                final Uri uri = Uri.parse(entry.contentUri);
-                try (InputStream in = appCtx.getContentResolver().openInputStream(uri);
-                     FileOutputStream out = new FileOutputStream(stagedCopy)) {
-                    if (in == null) return null;
-                    copyBoundedApk(in, out);
-                }
-            } else {
-                return null;
-            }
-
             final PackageManager pm = appCtx.getPackageManager();
             final String expectedPkg = appCtx.getPackageName();
             final Set<String> installedDigests = installedCertDigests(pm, expectedPkg);
-            if (installedDigests.isEmpty()) return null;
+            if (installedDigests.isEmpty()) return false;
 
-            final PackageInfo archiveInfo = archivePackageInfo(pm, stagedCopy.getAbsolutePath());
+            final PackageInfo archiveInfo = archivePackageInfo(pm, apkFile.getAbsolutePath());
             if (archiveInfo == null || !expectedPkg.equals(archiveInfo.packageName)) {
-                return null;
+                return false;
             }
             final Set<String> archiveDigests = extractCertDigests(archiveInfo);
-            verified = !archiveDigests.isEmpty() && installedDigests.equals(archiveDigests);
-            return verified ? stagedCopy : null;
+            return !archiveDigests.isEmpty() && installedDigests.equals(archiveDigests);
         } catch (Exception e) {
             Log.w(TAG, "update APK signature check failed", e);
-            return null;
-        } finally {
-            if (!verified && stagedCopy != null) {
-                //noinspection ResultOfMethodCallIgnored
-                stagedCopy.delete();
-            }
+            return false;
         }
     }
 
-    private static void copyBoundedApk(InputStream in, FileOutputStream out) throws java.io.IOException {
-        final byte[] buf = new byte[16384];
-        long total = 0L;
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            total += n;
-            if (total > MAX_UPDATE_APK_BYTES) {
-                throw new java.io.IOException("Update APK exceeds maximum allowed size");
-            }
-            out.write(buf, 0, n);
-        }
-        out.flush();
-    }
-
-    private static void cleanupOldStagedUpdates(File stagedDir) {
+    private static void cleanupStagedUpdates(File stagedDir, File keepFile) {
+        if (stagedDir == null || !stagedDir.isDirectory()) return;
         final File[] files = stagedDir.listFiles();
         if (files == null) return;
+        String keepCanonical = null;
+        if (keepFile != null) {
+            try {
+                keepCanonical = keepFile.getCanonicalPath();
+            } catch (IOException ignored) {}
+        }
         for (File f : files) {
-            if (f != null && f.isFile() && f.getName().startsWith(STAGED_UPDATE_PREFIX)
-                    && f.getName().endsWith(".apk")) {
-                //noinspection ResultOfMethodCallIgnored
-                f.delete();
+            if (f == null || !f.isFile()) continue;
+            final String name = f.getName();
+            final boolean isUpdateArtifact =
+                    (name.startsWith(STAGED_UPDATE_PREFIX) && name.endsWith(".apk"))
+                    || (name.startsWith(STAGED_PART_PREFIX) && name.endsWith(".apk.part"));
+            if (!isUpdateArtifact) continue;
+            if (keepCanonical != null) {
+                try {
+                    if (keepCanonical.equals(f.getCanonicalPath())) continue;
+                } catch (IOException ignored) {}
             }
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
         }
     }
 
@@ -718,57 +1498,106 @@ final class AppUpdateManager {
         }
     }
 
-    private static void showAllowUnknownAppsDialog(final Activity activity, final DownloadEntry entry) {
+    // ------------------------------------------------------------------
+    // OEM-resilient "Install unknown apps" permission flow
+    // ------------------------------------------------------------------
+
+    private static void showAllowUnknownAppsDialog(final Activity activity, final File stagedApk) {
+        if (!isActivityUsable(activity) || stagedApk == null || !stagedApk.isFile()) return;
+        verifiedApkFile = stagedApk;
+
         final LinearLayout content = dialogContent(activity, 20);
-        content.addView(text(activity, "Allow app installs?", 0xFFFFFFFF, 17, true));
+        content.addView(text(activity, activity.getString(R.string.app_update_perm_title),
+                0xFFFFFFFF, 17, true));
 
         final TextView msg = text(
                 activity,
-                "To install the SpoonGecko update APK, allow SpoonGecko under \"Install unknown apps\" in Android Settings.",
+                activity.getString(R.string.app_update_perm_message),
                 0xCCFFFFFF, 13, false);
-        msg.setPadding(0, dp(activity, 6), 0, dp(activity, 8));
+        msg.setPadding(0, dp(activity, 6), 0, dp(activity, 6));
         content.addView(msg);
+
+        final String oemHint = oemInstallHint(activity);
+        if (oemHint != null) {
+            final TextView hintView = text(activity, oemHint, 0xFF64B5FF, 12, false);
+            hintView.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
+            hintView.setBackgroundResource(R.drawable.bg_glass_input);
+            final LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hlp.bottomMargin = dp(activity, 6);
+            content.addView(hintView, hlp);
+        }
 
         final AlertDialog[] dialogRef = new AlertDialog[1];
 
-        final TextView settingsBtn = button(activity, "Open Settings", false);
+        final TextView settingsBtn = primaryButton(
+                activity, activity.getString(R.string.app_update_perm_open_settings));
         settingsBtn.setOnClickListener(v -> {
             dialogRef[0].dismiss();
-            pendingInstallEntry = entry;
-            try {
-                final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.fromParts("package", activity.getPackageName(), null));
-                activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
-            } catch (Exception e) {
-                pendingInstallEntry = null;
-                verifyAndOpenApk(activity, entry);
+            awaitingPermissionFromSettings = true;
+            if (!openUnknownAppSourcesSettings(activity)) {
+                awaitingPermissionFromSettings = false;
+                openVerifiedStagedApk(activity, stagedApk);
             }
         });
         content.addView(settingsBtn);
 
-        final TextView tryBtn = button(activity, "Open APK anyway", false);
+        final TextView tryBtn = button(
+                activity, activity.getString(R.string.app_update_perm_try_installer), false);
         tryBtn.setOnClickListener(v -> {
+            awaitingPermissionFromSettings = false;
+            currentPhase = Phase.IDLE;
             dialogRef[0].dismiss();
-            verifyAndOpenApk(activity, entry);
+            openVerifiedStagedApk(activity, stagedApk);
         });
         content.addView(tryBtn);
 
         final TextView cancelBtn = button(activity, "Later", false);
-        cancelBtn.setOnClickListener(v -> dialogRef[0].dismiss());
+        cancelBtn.setOnClickListener(v -> {
+            awaitingPermissionFromSettings = false;
+            currentPhase = Phase.IDLE;
+            dialogRef[0].dismiss();
+        });
         content.addView(cancelBtn);
 
         dialogRef[0] = showGlassDialog(activity, content);
     }
 
-    static boolean handleActivityResult(Activity activity, int requestCode) {
-        if (requestCode != REQ_UNKNOWN_APP_SOURCES) return false;
-        final DownloadEntry entry = pendingInstallEntry;
-        pendingInstallEntry = null;
-        if (entry != null && activity != null && !activity.isFinishing() && !activity.isDestroyed()
-                && DownloadEngine.canRequestPackageInstalls(activity)) {
-            verifyAndOpenApk(activity, entry);
+    private static boolean openUnknownAppSourcesSettings(Activity activity) {
+        final String pkg = activity.getPackageName();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", pkg, null));
+                activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
+                return true;
+            } catch (Exception ignored) {}
+            try {
+                final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
+                return true;
+            } catch (Exception ignored) {}
         }
-        return true;
+        try {
+            final Intent appInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", pkg, null));
+            activity.startActivityForResult(appInfo, REQ_UNKNOWN_APP_SOURCES);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static String oemInstallHint(Context ctx) {
+        final String mfr = Build.MANUFACTURER == null
+                ? "" : Build.MANUFACTURER.trim().toLowerCase(Locale.ROOT);
+        if (mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco")) {
+            return ctx.getString(R.string.app_update_perm_oem_miui);
+        }
+        if (mfr.contains("oppo") || mfr.contains("realme") || mfr.contains("oneplus")) {
+            return ctx.getString(R.string.app_update_perm_oem_oppo);
+        }
+        return null;
     }
 
     static void openReleasePage(Activity activity, String url) {
@@ -839,6 +1668,15 @@ final class AppUpdateManager {
         return t > 0 ? trimmed.substring(0, t) : trimmed;
     }
 
+    private static boolean isActivityUsable(Activity activity) {
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    private static Activity getUsableForegroundActivity() {
+        final Activity a = foregroundActivityRef.get();
+        return isActivityUsable(a) ? a : null;
+    }
+
     private static LinearLayout dialogContent(Activity activity, int padDp) {
         final LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -856,6 +1694,19 @@ final class AppUpdateManager {
         return t;
     }
 
+    private static TextView primaryButton(Activity activity, String label) {
+        final TextView b = text(activity, label, 0xFFFFFFFF, 13.5f, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackgroundResource(R.drawable.bg_chip_selected);
+        b.setClickable(true);
+        b.setFocusable(true);
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 48));
+        lp.topMargin = dp(activity, 6);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
     private static TextView button(Activity activity, String label, boolean red) {
         final TextView b = text(activity, label, red ? 0xFFFF5E54 : 0xF5FFFFFF, 13, true);
         b.setGravity(Gravity.CENTER);
@@ -871,6 +1722,13 @@ final class AppUpdateManager {
 
     static void dismissDialogs(Activity activity) {
         if (activity == null) return;
+        if (foregroundActivityRef.get() == activity) {
+            foregroundActivityRef.clear();
+            foregroundActivityResumed = false;
+        }
+        if (progressHolder != null && progressHolder.activity == activity) {
+            progressHolder = null;
+        }
         final List<Dialog> list = ACTIVE_DIALOGS.remove(activity);
         if (list == null) return;
         for (Dialog d : new ArrayList<>(list)) {

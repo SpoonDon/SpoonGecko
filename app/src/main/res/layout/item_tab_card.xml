@@ -81,6 +81,17 @@
                 android:contentDescription="@string/cd_close_tab" />
 
             <ImageView
+                android:id="@+id/card_drag_handle"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="13dp"
+                android:src="@drawable/ic_drag_handle"
+                android:scaleType="centerInside"
+                android:alpha="0.8"
+                android:visibility="gone"
+                android:contentDescription="@string/cd_drag_tab" />
+
+            <ImageView
                 android:id="@+id/card_select_check"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
