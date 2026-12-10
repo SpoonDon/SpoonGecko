@@ -115,7 +115,7 @@ public final class BrowserDelegates {
             @Override
             public void onScrollChanged(GeckoSession session, int scrollX, int scrollY) {
                 tab.scrollY = scrollY;
-                if (scrollY <= 6) {
+                if (scrollY <= 24) {
                     disarmedTop[0] = false;
                     return;
                 }

@@ -538,7 +538,7 @@ public class MainActivity extends Activity
                         && !screen.isHomePanelVisible()
                         && fullScreenTab == null
                         && canReloadTab(t)
-                        && t.scrollY <= 6;
+                        && t.scrollY <= 24;
             });
             pullRefresh.setOnRefreshListener(() -> {
                 final Tab t = tabManager == null ? null : tabManager.getActiveTab();
@@ -2377,7 +2377,7 @@ public class MainActivity extends Activity
     }
 
     @Override public void onTabScrollChanged(Tab tab, int scrollX, int scrollY) {
-        if (pullRefresh != null && tab == tabManager.getActiveTab() && scrollY > 6) {
+        if (pullRefresh != null && tab == tabManager.getActiveTab() && scrollY > 24) {
             pullRefresh.onPageScrolledAwayFromTop();
         }
     }
@@ -3091,6 +3091,7 @@ public class MainActivity extends Activity
         tab.reloadOnOpen = failedOnKill != null
                 ? failedOnKill
                 : (tab.latestState == null && tab.url != null && !tab.url.isEmpty() ? tab.url : null);
+        if (tab.reloadOnOpen != null) tab.scrollY = 0;
         DesktopMode.apply(tab.session, tab.desktopMode);   // before the session opens
         attachDelegates(tab);
         tabManager.notifyTabsChanged();    // the tab switcher and the media bookkeeping follow
