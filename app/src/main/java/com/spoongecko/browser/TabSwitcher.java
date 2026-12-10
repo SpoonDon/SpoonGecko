@@ -275,7 +275,29 @@ public final class TabSwitcher {
     // Window
     // ------------------------------------------------------------------
 
+    private Dialog createSwitcherDialog() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        }
+        return createLegacyBackSwitcherDialog();
+    }
+
     @SuppressWarnings("deprecation")
+    private Dialog createLegacyBackSwitcherDialog() {
+        return new Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+            @Override
+            public void onBackPressed() {
+                if (selectionMode) {
+                    exitSelectionMode();
+                } else if (rearrangeMode) {
+                    exitRearrangeMode();
+                } else {
+                    super.onBackPressed();
+                }
+            }
+        };
+    }
+
     private void show() {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (dialog != null && dialog.isShowing()) return;
@@ -288,18 +310,7 @@ public final class TabSwitcher {
         pendingDragRefresh = false;
         pendingUndo = null;
 
-        final Dialog d = new Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
-            @Override
-            public void onBackPressed() {
-                if (selectionMode) {
-                    exitSelectionMode();
-                } else if (rearrangeMode) {
-                    exitRearrangeMode();
-                } else {
-                    super.onBackPressed();
-                }
-            }
-        };
+        final Dialog d = createSwitcherDialog();
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         d.setContentView(R.layout.dialog_tab_switcher);
 

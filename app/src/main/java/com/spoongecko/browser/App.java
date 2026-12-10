@@ -53,15 +53,9 @@ public class App extends Application {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             FaviconStore.get(this).trimMemory();
         }
-    }
-
-    @Override
-    public void onLowMemory() {
-        super.onLowMemory();
-        FaviconStore.get(this).trimMemory();
     }
 
     private static void writeCrash(Context c, Thread thread, Throwable throwable) {
