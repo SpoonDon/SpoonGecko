@@ -61,6 +61,10 @@ public class Tab {
     public String failedUrl;
     /** Latest URI explicitly requested on this tab while a load is pending. */
     public String pendingLoadUrl;
+    /** True while this tab is actively loading a page. */
+    public boolean isLoading = false;
+    /** Latest load progress (0-100) reported for this tab. */
+    public int loadProgress = 0;
     /** Last reported vertical scroll offset (px) from GeckoSession.ScrollDelegate. */
     public volatile int scrollY = 0;
     /**

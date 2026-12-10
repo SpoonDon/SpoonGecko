@@ -145,6 +145,8 @@ public final class BrowserDelegates {
                 tab.failedUrl = null;
                 tab.scrollY = 0;
                 tab.hasLoadError = false;
+                tab.isLoading = true;
+                tab.loadProgress = 0;
                 disarmedTop[0] = false;
                 lastProgress[0] = 0;
                 activity.runOnUiThread(() -> host.onPageStarted(tab, url));
@@ -156,6 +158,8 @@ public final class BrowserDelegates {
             public void onProgressChange(GeckoSession sess, int progress) {
                 if (progress == lastProgress[0]) return;
                 lastProgress[0] = progress;
+                tab.loadProgress = progress;
+                tab.isLoading = progress < 100;
                 if (tab == host.getTabManager().getActiveTab()) {
                     activity.runOnUiThread(() -> host.setLoadProgress(progress));
                 }
@@ -175,6 +179,8 @@ public final class BrowserDelegates {
                             tab.url, tab.title, System.currentTimeMillis());
                 }
                 lastProgress[0] = -1;
+                tab.isLoading = false;
+                tab.loadProgress = success ? 100 : 0;
                 if (success && !tab.hasLoadError) {
                     tab.deaths = 0;
                     tab.lastDeathAt = 0L;
@@ -190,7 +196,9 @@ public final class BrowserDelegates {
                 }
                 final String loadedUrl = (success && !tab.hasLoadError) ? tab.url : null;
                 activity.runOnUiThread(() -> {
-                    host.setProgressBarVisible(false);
+                    if (tab == host.getTabManager().getActiveTab()) {
+                        host.setProgressBarVisible(false);
+                    }
                     if (loadedUrl != null && !loadedUrl.isEmpty()) {
                         host.onPageFaviconFallback(tab, loadedUrl);
                     }
@@ -251,10 +259,15 @@ public final class BrowserDelegates {
             @Override
             public void onExternalResponse(GeckoSession sess, WebResponse response) {
                 tab.pendingLoadUrl = null;
+                tab.isLoading = false;
+                tab.loadProgress = 0;
                 final String uri = response.uri;
                 final String mime = header(response, "content-type");
                 final String disposition = header(response, "content-disposition");
                 activity.runOnUiThread(() -> {
+                    if (tab == host.getTabManager().getActiveTab()) {
+                        host.setProgressBarVisible(false);
+                    }
                     // [DOWNLOAD] The page's own response is read directly, so cookies, POST results
                     // and blob: files all work. The old URL-only request is just the fallback.
                     if (!host.onDownloadResponse(tab, response)) host.downloadFile(uri, mime, disposition);
@@ -388,6 +401,7 @@ public final class BrowserDelegates {
                 final String scheme = uriScheme(uri);
                 if (scheme == null) {
                     tab.pendingLoadUrl = null;
+                    tab.isLoading = false;
                     activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                     return GeckoResult.deny();
                 }
@@ -399,12 +413,14 @@ public final class BrowserDelegates {
                             final String triggerScheme = uriScheme(request.triggerUri);
                             if (!"file".equals(triggerScheme)) {
                                 tab.pendingLoadUrl = null;
+                                tab.isLoading = false;
                                 activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                                 return GeckoResult.deny();
                             }
                         }
                         if (isRestrictedFileUri(activity, uri)) {
                             tab.pendingLoadUrl = null;
+                            tab.isLoading = false;
                             activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                             return GeckoResult.deny();
                         }
@@ -498,8 +514,14 @@ public final class BrowserDelegates {
                     if (DownloadPolicy.shouldInterceptNavigation(activity, uri,
                             pageInitiatedNav && effectiveTriggerUri != null)) {
                         tab.pendingLoadUrl = null;
+                        tab.isLoading = false;
                         final String referrer = effectiveTriggerUri;
-                        activity.runOnUiThread(() -> host.onDownloadLink(uri, referrer));
+                        activity.runOnUiThread(() -> {
+                            if (tab == host.getTabManager().getActiveTab()) {
+                                host.setProgressBarVisible(false);
+                            }
+                            host.onDownloadLink(uri, referrer);
+                        });
                         return GeckoResult.deny();
                     }
                     if (ExternalAppOpener.isHttpOrHttps(scheme)
@@ -521,13 +543,15 @@ public final class BrowserDelegates {
                         if (targetHost != null && !sameSiteAsTrigger && !authFlow
                                 && !bypassedForTab && !redirectBypassActive) {
                             final Uri parsedWebUri = ExternalAppOpener.parseSafeExternalUri(uri);
-                            final List<ExternalAppOpener.TargetApp> specializedApps = parsedWebUri != null
-                                    ? ExternalAppOpener.querySpecializedApps(activity, parsedWebUri)
-                                    : null;
-                            if (specializedApps != null && !specializedApps.isEmpty()) {
+                            if (parsedWebUri != null) {
                                 final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
-                                activity.runOnUiThread(() ->
-                                        host.handleExternalAppNavigation(tab, uri, specializedApps, decision));
+                                ExternalAppOpener.querySpecializedAppsAsync(activity, parsedWebUri, specializedApps -> {
+                                    if (specializedApps != null && !specializedApps.isEmpty()) {
+                                        host.handleExternalAppNavigation(tab, uri, specializedApps, decision);
+                                    } else {
+                                        decision.complete(AllowOrDeny.ALLOW);
+                                    }
+                                });
                                 return decision;
                             }
                         }
@@ -535,7 +559,13 @@ public final class BrowserDelegates {
                     return null;   // null == ALLOW (unhandled)
                 }
                 tab.pendingLoadUrl = null;
-                activity.runOnUiThread(() -> host.openExternalUriForTab(tab, uri));
+                tab.isLoading = false;
+                activity.runOnUiThread(() -> {
+                    if (tab == host.getTabManager().getActiveTab()) {
+                        host.setProgressBarVisible(false);
+                    }
+                    host.openExternalUriForTab(tab, uri);
+                });
                 return GeckoResult.deny();
             }
 
@@ -548,6 +578,8 @@ public final class BrowserDelegates {
             public GeckoResult<String> onLoadError(
                     GeckoSession sess, String uri, WebRequestError error) {
                 tab.hasLoadError = true;
+                tab.isLoading = false;
+                tab.loadProgress = 0;
                 final String rawUri = sanitizeFailedUri(uri);
                 final String pendingFallback = sanitizeFailedUri(tab.pendingLoadUrl);
                 final String failedTarget = rawUri != null ? rawUri : pendingFallback;

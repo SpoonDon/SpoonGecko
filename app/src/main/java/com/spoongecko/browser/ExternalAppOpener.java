@@ -14,6 +14,8 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
@@ -35,6 +37,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -59,6 +65,20 @@ final class ExternalAppOpener {
     }
 
     private static volatile BrowserCacheSnapshot browserCacheSnapshot;
+    private static volatile boolean warmingBrowserCache = false;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ExecutorService QUERY_EXECUTOR = createQueryExecutor();
+
+    private static ExecutorService createQueryExecutor() {
+        final ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 1, 20L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            final Thread t = new Thread(r, "spoongecko-extapp-query");
+            t.setDaemon(true);
+            return t;
+        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     static final class TargetApp {
         final ComponentName component;
@@ -187,19 +207,63 @@ final class ExternalAppOpener {
         return h;
     }
 
+    static void warmBrowserCacheAsync(Context context) {
+        if (context == null || warmingBrowserCache) return;
+        final Context appCtx = context.getApplicationContext();
+        final long now = SystemClock.elapsedRealtime();
+        final BrowserCacheSnapshot snapshot = browserCacheSnapshot;
+        if (snapshot != null && (now - snapshot.capturedAtMs) < BROWSER_CACHE_TTL_MS) {
+            return;
+        }
+        warmingBrowserCache = true;
+        try {
+            QUERY_EXECUTOR.execute(() -> {
+                try {
+                    final PackageManager pm = appCtx.getPackageManager();
+                    if (pm != null) {
+                        refreshGenericBrowserPackages(pm, appCtx.getPackageName());
+                    }
+                } finally {
+                    warmingBrowserCache = false;
+                }
+            });
+        } catch (RuntimeException e) {
+            warmingBrowserCache = false;
+        }
+    }
+
     static List<TargetApp> querySpecializedApps(Context context, Uri uri) {
         if (context == null || uri == null || !isHttpOrHttps(uri.getScheme())) {
             return new ArrayList<>();
         }
-        return querySupportedApps(context, uri, true);
+        return querySupportedApps(context, uri, true, true);
+    }
+
+    static void querySpecializedAppsAsync(Context context, Uri uri,
+                                          Consumer<List<TargetApp>> callback) {
+        if (callback == null) return;
+        if (context == null || uri == null || !isHttpOrHttps(uri.getScheme())) {
+            MAIN_HANDLER.post(() -> callback.accept(new ArrayList<>()));
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        try {
+            QUERY_EXECUTOR.execute(() -> {
+                final List<TargetApp> apps = querySupportedApps(appCtx, uri, true, false);
+                MAIN_HANDLER.post(() -> callback.accept(apps));
+            });
+        } catch (RuntimeException e) {
+            MAIN_HANDLER.post(() -> callback.accept(new ArrayList<>()));
+        }
     }
 
     static List<TargetApp> querySupportedApps(Context context, Uri uri) {
-        return querySupportedApps(context, uri, false);
+        return querySupportedApps(context, uri, false, true);
     }
 
     private static List<TargetApp> querySupportedApps(Context context, Uri uri,
-                                                      boolean specializedOnly) {
+                                                      boolean specializedOnly,
+                                                      boolean loadIcons) {
         final List<TargetApp> result = new ArrayList<>();
         if (context == null || uri == null) return result;
         final PackageManager pm = context.getPackageManager();
@@ -208,7 +272,7 @@ final class ExternalAppOpener {
         final String selfPkg = context.getPackageName();
         final boolean webUrl = isHttpOrHttps(uri.getScheme());
         final Set<String> genericBrowserPackages = webUrl
-                ? getGenericBrowserPackages(pm, selfPkg)
+                ? getGenericBrowserPackages(context, pm, selfPkg)
                 : new HashSet<>();
 
         final Intent targetIntent = new Intent(Intent.ACTION_VIEW, uri)
@@ -242,9 +306,11 @@ final class ExternalAppOpener {
                     : ai.packageName;
 
             Drawable icon = null;
-            try {
-                icon = ri.loadIcon(pm);
-            } catch (RuntimeException ignored) { }
+            if (loadIcons) {
+                try {
+                    icon = ri.loadIcon(pm);
+                } catch (RuntimeException ignored) { }
+            }
 
             dedup.put(ai.packageName, new TargetApp(
                     new ComponentName(ai.packageName, ai.name),
@@ -308,12 +374,20 @@ final class ExternalAppOpener {
         return result;
     }
 
-    private static Set<String> getGenericBrowserPackages(PackageManager pm, String selfPkg) {
+    private static Set<String> getGenericBrowserPackages(Context context, PackageManager pm, String selfPkg) {
         final long now = SystemClock.elapsedRealtime();
         final BrowserCacheSnapshot snapshot = browserCacheSnapshot;
-        if (snapshot != null && (now - snapshot.capturedAtMs) < BROWSER_CACHE_TTL_MS) {
+        if (snapshot != null) {
+            if ((now - snapshot.capturedAtMs) >= BROWSER_CACHE_TTL_MS) {
+                warmBrowserCacheAsync(context);
+            }
             return snapshot.packages;
         }
+        return refreshGenericBrowserPackages(pm, selfPkg);
+    }
+
+    private static Set<String> refreshGenericBrowserPackages(PackageManager pm, String selfPkg) {
+        final long now = SystemClock.elapsedRealtime();
         final Set<String> pkgs = new HashSet<>();
         final String[] schemes = {"https", "http"};
         for (String scheme : schemes) {
@@ -722,8 +796,24 @@ final class ExternalAppOpener {
         final ImageView iconView = new ImageView(activity);
         final int iconSize = BrowserDialogs.dp(activity, 32);
         iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (app.icon != null) {
-            iconView.setImageDrawable(app.icon);
+        Drawable icon = app.icon;
+        if (icon == null && app.component != null) {
+            final PackageManager pm = activity.getPackageManager();
+            if (pm != null) {
+                try {
+                    icon = pm.getActivityIcon(app.component);
+                } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+                }
+                if (icon == null) {
+                    try {
+                        icon = pm.getApplicationIcon(app.packageName);
+                    } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+                    }
+                }
+            }
+        }
+        if (icon != null) {
+            iconView.setImageDrawable(icon);
         } else {
             iconView.setImageResource(R.drawable.ic_open_in_app);
         }

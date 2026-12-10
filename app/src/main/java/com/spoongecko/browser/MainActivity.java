@@ -620,6 +620,7 @@ public class MainActivity extends Activity
         // do this: a window opened later would clear the notifications of downloads in progress.
         if (firstWindow) {
             DownloadEngine.get(this).clearStaleNotifications();
+            ExternalAppOpener.warmBrowserCacheAsync(this);
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 if (!destroying && !isFinishing() && !isDestroyed()) {
                     AppUpdateManager.maybeAutoCheckIfDue(this);
@@ -1439,9 +1440,15 @@ public class MainActivity extends Activity
             t.pendingLoadUrl = url;
             t.failedUrl = null;
             t.hasLoadError = false;
+            t.isLoading = true;
+            t.loadProgress = 0;
             t.externalAppBypassHost = ExternalAppOpener.normalizeHost(url);
+            screen.setProgressBarVisible(true);
         } else {
             t.externalAppBypassHost = null;
+            t.isLoading = false;
+            t.loadProgress = 0;
+            screen.setProgressBarVisible(false);
         }
         screen.showHomePanel(false);
         t.session.loadUri(url);
@@ -1492,16 +1499,25 @@ public class MainActivity extends Activity
         final String failedTarget = reloadableFailedUrl(t);
         if (failedTarget != null) {
             t.pendingLoadUrl = failedTarget;
+            t.isLoading = true;
+            t.loadProgress = 0;
+            if (t == tabManager.getActiveTab()) screen.setProgressBarVisible(true);
             t.session.loadUri(failedTarget);
             return;
         }
         if (!TextUtils.isEmpty(t.pendingLoadUrl)
                 && !"about:blank".equals(t.pendingLoadUrl)
                 && !ErrorPages.isErrorPageUri(t.pendingLoadUrl)) {
+            t.isLoading = true;
+            t.loadProgress = 0;
+            if (t == tabManager.getActiveTab()) screen.setProgressBarVisible(true);
             t.session.loadUri(t.pendingLoadUrl);
             return;
         }
         if (!TextUtils.isEmpty(t.url)) {
+            t.isLoading = true;
+            t.loadProgress = 0;
+            if (t == tabManager.getActiveTab()) screen.setProgressBarVisible(true);
             t.session.reload();
         }
     }
@@ -1627,6 +1643,11 @@ public class MainActivity extends Activity
         suggestions.hide();
         final String tabUrl = displayUrlForTab(tab);
         screen.showHomePanel(tabUrl.isEmpty());
+        if (tab.isLoading) {
+            screen.setProgress(tab.loadProgress);
+        } else {
+            screen.setProgressBarVisible(false);
+        }
         syncTabFaviconOrigin(tab, tabUrl, !tab.isPrivate && !tab.hasLoadError);
         updateUrlFavicon();
         updateToolbarState();
@@ -2518,6 +2539,7 @@ public class MainActivity extends Activity
             return;
         }
         if (pullRefresh != null) pullRefresh.setRefreshing(false);
+        screen.setProgressBarVisible(false);
         screen.showHomePanel(false);
         final String shownUrl = displayUrlForTab(tab);
         if (!urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), shownUrl)) {
@@ -2560,6 +2582,9 @@ public class MainActivity extends Activity
                 if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
                     tab.pendingLoadUrl = null;
                 }
+                tab.isLoading = false;
+                tab.loadProgress = 0;
+                if (tab == tabManager.getActiveTab()) screen.setProgressBarVisible(false);
                 result.complete(AllowOrDeny.DENY);
                 closeOrphanExternalTab(tab);
             } else {
@@ -2583,6 +2608,9 @@ public class MainActivity extends Activity
                         if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
                             tab.pendingLoadUrl = null;
                         }
+                        tab.isLoading = false;
+                        tab.loadProgress = 0;
+                        if (tab == tabManager.getActiveTab()) screen.setProgressBarVisible(false);
                         result.complete(AllowOrDeny.DENY);
                         closeOrphanExternalTab(tab);
                     }
@@ -2591,6 +2619,13 @@ public class MainActivity extends Activity
     }
 
     @Override public void onNavigationDenied(Tab tab) {
+        if (tab != null) {
+            tab.isLoading = false;
+            tab.loadProgress = 0;
+            if (tab == tabManager.getActiveTab()) {
+                screen.setProgressBarVisible(false);
+            }
+        }
         restoreHomePanelIfActiveTabEmpty(tab);
     }
 
@@ -3087,6 +3122,8 @@ public class MainActivity extends Activity
         tabManager.replaceSession(tab, state);
         tab.priorityHigh = false;          // the new session starts at the default priority
         tab.historyStepPending = false;
+        tab.isLoading = false;
+        tab.loadProgress = 0;
         final String failedOnKill = reloadableFailedUrl(tab);
         tab.reloadOnOpen = failedOnKill != null
                 ? failedOnKill
@@ -3133,9 +3170,9 @@ public class MainActivity extends Activity
         if (tab == tabManager.getActiveTab()) {
             screen.showHomePanel(false);
             updateUrlFavicon();
+            screen.removeFlashGuard();
+            screen.setProgress(0);
         }
-        screen.removeFlashGuard();
-        screen.setProgress(0);
     }
 
     private void onFaviconFromPort(GeckoSession session, String pageUrl, String iconUrl, String fallbackUrl) {
