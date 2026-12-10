@@ -1859,8 +1859,8 @@ public final class TabSwitcher {
         lastDragRawX = rawX;
         lastDragRawY = rawY;
         if (draggingCardView != null) {
-            draggingCardView.setX(dragCardStartLeft + (rawX - dragStartRawX));
-            draggingCardView.setY(dragCardStartTop + (rawY - dragStartRawY));
+            draggingCardView.setTranslationX(dragCardStartLeft + (rawX - dragStartRawX));
+            draggingCardView.setTranslationY(dragCardStartTop + (rawY - dragStartRawY));
         }
         if (!dragMovedOutsideOrigin) {
             final float dx = rawX - dragStartRawX;
@@ -2358,8 +2358,8 @@ public final class TabSwitcher {
                                 + (targetAnchor.getHeight() - lifted.getHeight()) * 0.5f;
                     }
                     lifted.animate()
-                            .x(targetX)
-                            .y(targetY)
+                            .translationX(targetX)
+                            .translationY(targetY)
                             .scaleX(0.92f)
                             .scaleY(0.92f)
                             .alpha(0.75f)
@@ -2399,8 +2399,8 @@ public final class TabSwitcher {
                 targetY = slotLoc[1] - overlayLoc[1];
             }
             lifted.animate()
-                    .x(targetX)
-                    .y(targetY)
+                    .translationX(targetX)
+                    .translationY(targetY)
                     .scaleX(1f)
                     .scaleY(1f)
                     .alpha(1f)
@@ -2444,8 +2444,8 @@ public final class TabSwitcher {
             draggingCardView.setScaleX(1f);
             draggingCardView.setScaleY(1f);
             draggingCardView.setAlpha(1f);
-            draggingCardView.setX(0f);
-            draggingCardView.setY(0f);
+            draggingCardView.setTranslationX(0f);
+            draggingCardView.setTranslationY(0f);
         }
         if (dragOverlay != null) {
             dragOverlay.removeAllViews();
@@ -2641,21 +2641,29 @@ public final class TabSwitcher {
         cardView.animate().cancel();
         cardView.setPressed(false);
         cardView.setAlpha(1f);
-        cardView.setTranslationX(0f);
-        cardView.setTranslationY(0f);
-        cardView.setX(startLeft);
-        cardView.setY(startTop);
         cardView.setElevation(dp(14));
         cardView.setForeground(activity.getDrawable(R.drawable.bg_tab_card_border_active));
 
+        final FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
+                cardW, cardH, Gravity.TOP | Gravity.START);
         dragOverlay.removeAllViews();
-        dragOverlay.addView(cardView, new FrameLayout.LayoutParams(cardW, cardH));
-        cardView.animate()
-                .scaleX(1.04f)
-                .scaleY(1.04f)
-                .setDuration(130L)
-                .setInterpolator(FLIP_INTERPOLATOR)
-                .start();
+        dragOverlay.addView(cardView, overlayLp);
+        cardView.setPivotX(cardW * 0.5f);
+        cardView.setPivotY(cardH * 0.5f);
+        cardView.setTranslationX(startLeft);
+        cardView.setTranslationY(startTop);
+        cardView.invalidate();
+        dragOverlay.invalidate();
+        cardView.post(() -> {
+            if (draggingCardView == cardView && !dragSettling && cardView.isAttachedToWindow()) {
+                cardView.animate()
+                        .scaleX(1.04f)
+                        .scaleY(1.04f)
+                        .setDuration(130L)
+                        .setInterpolator(FLIP_INTERPOLATOR)
+                        .start();
+            }
+        });
 
         stageView.notifyDragStarted();
 
