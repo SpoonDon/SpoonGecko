@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -423,6 +424,8 @@ public final class FaviconStore {
         }
     }
 
+    // GeckoWebExecutor.FetchFlags omits flag=true in its @IntDef even though flags are combined as a bitmask.
+    @SuppressLint("WrongConstant")
     private void fetchSingleUrl(final String iconUrl,
                                 final boolean isPrivate,
                                 final Consumer<Bitmap> onDone) {

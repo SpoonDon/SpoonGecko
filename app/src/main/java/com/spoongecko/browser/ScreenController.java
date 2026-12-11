@@ -5,6 +5,8 @@ import android.content.Context;
 import android.graphics.Color;
 import android.os.Build;
 import android.view.Gravity;
+
+import androidx.annotation.RequiresApi;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -85,6 +87,7 @@ public final class ScreenController {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     @SuppressWarnings("deprecation")
     private static void setDecorFitsSystemWindowsCompat(Window w) {
         w.setDecorFitsSystemWindows(false);

@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Dialog;
@@ -47,7 +48,10 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.annotation.OptIn;
+
 import org.mozilla.geckoview.CompositorController;
+import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
@@ -920,6 +924,7 @@ public class MainActivity extends Activity
         showExitConfirmation();
     }
 
+    @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() { handleBackAction(); }
 
@@ -953,6 +958,7 @@ public class MainActivity extends Activity
      * keeps text readable on both white and black pages: on white it gives a light blue (black
      * text on it), on black a deep blue (white text on it), and both stand out from the page.
      */
+    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private void applySelectionColor() {
         try {
             GeckoPreferenceController.setGeckoPref(
@@ -967,6 +973,7 @@ public class MainActivity extends Activity
         }
     }
 
+    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private void applyZoomIsolationPrefs() {
         try {
             GeckoPreferenceController.setGeckoPref(

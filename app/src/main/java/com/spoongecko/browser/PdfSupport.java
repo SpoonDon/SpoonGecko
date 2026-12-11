@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.util.Log;
 import android.widget.Toast;
 
+import androidx.annotation.OptIn;
+
+import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
@@ -51,6 +54,7 @@ final class PdfSupport {
         setViewerEnabled(BrowserSettings.isPdfViewerEnabled(context));
     }
 
+    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     static void setViewerEnabled(boolean enabled) {
         try {
             GeckoPreferenceController.setGeckoPref(

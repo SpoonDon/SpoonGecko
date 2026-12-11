@@ -33,6 +33,10 @@ import android.view.Window;
 import android.webkit.MimeTypeMap;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+
+import androidx.annotation.OptIn;
+
+import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -375,6 +379,7 @@ final class FilePicker {
         main.postDelayed(FilePicker::setPickerGatePref, 3000);
     }
 
+    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private static void setPickerGatePref() {
         try {
             GeckoPreferenceController.setGeckoPref(

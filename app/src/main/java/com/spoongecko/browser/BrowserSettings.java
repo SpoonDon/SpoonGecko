@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -10,7 +11,10 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
+import androidx.annotation.OptIn;
+
 import org.mozilla.geckoview.ContentBlocking;
+import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
@@ -585,6 +589,7 @@ final class BrowserSettings {
         setPrefQuietly("media.autoplay.blocking_policy", geckoAutoplayBlockingPolicy(ctx));
     }
 
+    @SuppressLint("WrongConstant")
     static void clearStoredAutoplayPermissions(GeckoRuntime runtime) {
         if (runtime == null) return;
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -623,6 +628,7 @@ final class BrowserSettings {
         setPrefQuietly("network.trr.allow-rfc1918", allowLocal);
     }
 
+    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private static void setPrefQuietly(String pref, Object value) {
         try {
             if (value instanceof Boolean) {

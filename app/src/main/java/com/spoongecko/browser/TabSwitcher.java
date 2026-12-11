@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ClipData;
@@ -257,6 +258,7 @@ public final class TabSwitcher {
         pendingUndo = null;
 
         final Dialog d = new Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+            @SuppressLint("GestureBackNavigation")
             @Override
             public void onBackPressed() {
                 if (selectionMode) {
