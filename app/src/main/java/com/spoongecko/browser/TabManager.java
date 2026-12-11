@@ -283,10 +283,6 @@ public class TabManager {
         return out;
     }
 
-    public boolean hasAnyGroups() {
-        return !groups.isEmpty();
-    }
-
     /** Registers a group restored from saved state or disk (non-private). */
     public TabGroup restoreGroup(String id, String title, int colorIndex, boolean collapsed) {
         if (id == null || id.trim().isEmpty()) return null;
@@ -345,23 +341,44 @@ public class TabManager {
     }
 
     public boolean addTabToGroup(Tab tab, String groupId) {
+        return addTabToGroup(tab, groupId, null);
+    }
+
+    public boolean addTabToGroup(Tab tab, String groupId, Tab targetInGroup) {
         if (tab == null || groupId == null || !tabs.contains(tab)) return false;
         final TabGroup g = groups.get(groupId);
         if (g == null || g.isPrivate != tab.isPrivate) return false;
-        if (groupId.equals(tab.groupId)) return true;
+        if (groupId.equals(tab.groupId)) {
+            if (targetInGroup != null && groupId.equals(targetInGroup.groupId)) {
+                return reorderTabInGroup(tab, targetInGroup);
+            }
+            return true;
+        }
 
         final Tab active = getActiveTab();
+        final int fromIdx = tabs.indexOf(tab);
+        final int origToIdx = (targetInGroup != null && groupId.equals(targetInGroup.groupId))
+                ? tabs.indexOf(targetInGroup) : -1;
         tab.groupId = groupId;
         g.collapsed = false;
 
-        // Keep group members contiguous by moving this tab right after the group's last member.
+        // Keep group members contiguous by placing this tab at targetInGroup (or after the last member).
         tabs.remove(tab);
-        int lastMemberIdx = -1;
-        for (int i = 0; i < tabs.size(); i++) {
-            if (groupId.equals(tabs.get(i).groupId)) lastMemberIdx = i;
+        int insertAt = -1;
+        if (origToIdx >= 0) {
+            final int toIdx = tabs.indexOf(targetInGroup);
+            if (toIdx >= 0) {
+                insertAt = (fromIdx >= 0 && fromIdx < origToIdx) ? toIdx + 1 : toIdx;
+            }
         }
-        final int insertAt = lastMemberIdx >= 0 ? lastMemberIdx + 1 : tabs.size();
-        tabs.add(insertAt, tab);
+        if (insertAt < 0) {
+            int lastMemberIdx = -1;
+            for (int i = 0; i < tabs.size(); i++) {
+                if (groupId.equals(tabs.get(i).groupId)) lastMemberIdx = i;
+            }
+            insertAt = lastMemberIdx >= 0 ? lastMemberIdx + 1 : tabs.size();
+        }
+        tabs.add(Math.max(0, Math.min(insertAt, tabs.size())), tab);
 
         if (active != null) {
             activeIndex = tabs.indexOf(active);
@@ -373,7 +390,24 @@ public class TabManager {
 
     public void removeTabFromGroup(Tab tab) {
         if (tab == null || tab.groupId == null) return;
+        final String oldGroupId = tab.groupId;
+        final Tab active = getActiveTab();
         tab.groupId = null;
+        int lastMemberIdx = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            if (oldGroupId.equals(tabs.get(i).groupId)) {
+                lastMemberIdx = i;
+            }
+        }
+        final int curIdx = tabs.indexOf(tab);
+        if (lastMemberIdx >= 0 && curIdx >= 0 && curIdx < lastMemberIdx) {
+            tabs.remove(curIdx);
+            final int insertAt = Math.min(lastMemberIdx, tabs.size());
+            tabs.add(insertAt, tab);
+            if (active != null) {
+                activeIndex = tabs.indexOf(active);
+            }
+        }
         pruneEmptyGroups();
         notifyChanged();
     }
@@ -396,13 +430,6 @@ public class TabManager {
         final TabGroup g = groups.get(groupId);
         if (g == null) return;
         g.collapsed = !g.collapsed;
-        notifyChanged();
-    }
-
-    public void setGroupCollapsed(String groupId, boolean collapsed) {
-        final TabGroup g = groups.get(groupId);
-        if (g == null || g.collapsed == collapsed) return;
-        g.collapsed = collapsed;
         notifyChanged();
     }
 
@@ -590,6 +617,142 @@ public class TabManager {
     public boolean reorderTabInGroup(Tab dragged, Tab target) {
         if (dragged == null || target == null || dragged == target) return false;
         if (dragged.groupId == null || !dragged.groupId.equals(target.groupId)) return false;
+        return moveTabRaw(dragged, target);
+    }
+
+    /**
+     * Rearranges {@code dragged} to {@code target}'s slot in the tab grid.
+     * Supports reordering two ungrouped tabs (across normal/incognito or past groups),
+     * two tabs in the same group, or pulling a grouped tab onto an ungrouped slot.
+     */
+    public boolean reorderTab(Tab dragged, Tab target) {
+        if (dragged == null || target == null || dragged == target) return false;
+        if (dragged.groupId != null && dragged.groupId.equals(target.groupId)) {
+            return reorderTabInGroup(dragged, target);
+        }
+        if (getGroupForTab(target) != null) {
+            return false;
+        }
+        if (dragged.groupId != null) {
+            dragged.groupId = null;
+            pruneEmptyGroups();
+        }
+        return moveTabRaw(dragged, target);
+    }
+
+    /** Moves an ungrouped (or ungrouped-on-move) tab just before or after {@code targetGroupId}. */
+    public boolean moveTabPastGroup(Tab dragged, String targetGroupId) {
+        if (dragged == null || targetGroupId == null || !tabs.contains(dragged)) return false;
+        if (targetGroupId.equals(dragged.groupId)) return false;
+        final int fromIdx = tabs.indexOf(dragged);
+        int firstIdx = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            if (targetGroupId.equals(tabs.get(i).groupId)) {
+                firstIdx = i;
+                break;
+            }
+        }
+        if (firstIdx < 0 || fromIdx < 0) return false;
+        final Tab active = getActiveTab();
+        final boolean movingDown = fromIdx < firstIdx;
+        if (dragged.groupId != null) {
+            dragged.groupId = null;
+        }
+        tabs.remove(fromIdx);
+        int firstAfter = -1;
+        int lastAfter = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            if (targetGroupId.equals(tabs.get(i).groupId)) {
+                if (firstAfter < 0) firstAfter = i;
+                lastAfter = i;
+            }
+        }
+        if (firstAfter < 0) {
+            tabs.add(dragged);
+        } else {
+            final int insertAt = movingDown ? (lastAfter + 1) : firstAfter;
+            tabs.add(Math.max(0, Math.min(insertAt, tabs.size())), dragged);
+        }
+        if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        pruneEmptyGroups();
+        notifyChanged();
+        return true;
+    }
+
+    /** Moves an entire group's contiguous tabs before or after {@code targetGroupId}. */
+    public boolean reorderGroup(String draggedGroupId, String targetGroupId) {
+        if (draggedGroupId == null || targetGroupId == null || draggedGroupId.equals(targetGroupId)) {
+            return false;
+        }
+        if (!groups.containsKey(draggedGroupId) || !groups.containsKey(targetGroupId)) return false;
+        final List<Tab> moved = getGroupTabs(draggedGroupId);
+        if (moved.isEmpty()) return false;
+        int draggedFirst = -1;
+        int targetFirst = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            final String gid = tabs.get(i).groupId;
+            if (draggedFirst < 0 && draggedGroupId.equals(gid)) draggedFirst = i;
+            if (targetFirst < 0 && targetGroupId.equals(gid)) targetFirst = i;
+        }
+        if (draggedFirst < 0 || targetFirst < 0) return false;
+        final Tab active = getActiveTab();
+        final boolean movingDown = draggedFirst < targetFirst;
+        tabs.removeAll(moved);
+        int firstAfter = -1;
+        int lastAfter = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            if (targetGroupId.equals(tabs.get(i).groupId)) {
+                if (firstAfter < 0) firstAfter = i;
+                lastAfter = i;
+            }
+        }
+        if (firstAfter < 0) {
+            tabs.addAll(moved);
+        } else {
+            final int insertAt = movingDown ? (lastAfter + 1) : firstAfter;
+            tabs.addAll(Math.max(0, Math.min(insertAt, tabs.size())), moved);
+        }
+        if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        notifyChanged();
+        return true;
+    }
+
+    /** Moves an entire group's contiguous tabs to an ungrouped {@code target} tab's position. */
+    public boolean moveGroupToTab(String draggedGroupId, Tab target) {
+        if (draggedGroupId == null || target == null || getGroupForTab(target) != null) return false;
+        final List<Tab> moved = getGroupTabs(draggedGroupId);
+        if (moved.isEmpty()) return false;
+        int draggedFirst = -1;
+        for (int i = 0; i < tabs.size(); i++) {
+            if (draggedGroupId.equals(tabs.get(i).groupId)) {
+                draggedFirst = i;
+                break;
+            }
+        }
+        final int targetIdxBefore = tabs.indexOf(target);
+        if (draggedFirst < 0 || targetIdxBefore < 0) return false;
+        final Tab active = getActiveTab();
+        final boolean movingDown = draggedFirst < targetIdxBefore;
+        tabs.removeAll(moved);
+        final int targetIdxAfter = tabs.indexOf(target);
+        if (targetIdxAfter < 0) {
+            tabs.addAll(moved);
+        } else {
+            final int insertAt = movingDown ? (targetIdxAfter + 1) : targetIdxAfter;
+            tabs.addAll(Math.max(0, Math.min(insertAt, tabs.size())), moved);
+        }
+        if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        notifyChanged();
+        return true;
+    }
+
+    private boolean moveTabRaw(Tab dragged, Tab target) {
         final int fromIdx = tabs.indexOf(dragged);
         final int toIdx = tabs.indexOf(target);
         if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return false;

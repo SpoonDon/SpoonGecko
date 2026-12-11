@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.SpoonGecko.Base" parent="@android:style/Theme.Material.NoActionBar">
+    <style name="Theme.SpoonGecko" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/glass_bg_void</item>
         <item name="android:colorBackground">@color/glass_bg_void</item>
         <item name="android:colorPrimary">@color/glass_accent_blue</item>
@@ -13,12 +13,11 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/glass_bg_void</item>
         <item name="android:switchStyle">@style/Widget.SpoonGecko.Switch</item>
         <item name="android:alertDialogTheme">@style/Theme.SpoonGecko.Dialog</item>
         <item name="android:dialogTheme">@style/Theme.SpoonGecko.Dialog</item>
     </style>
-
-    <style name="Theme.SpoonGecko" parent="Theme.SpoonGecko.Base" />
 
     <style name="Widget.SpoonGecko.Switch" parent="@android:style/Widget.Material.CompoundButton.Switch">
         <item name="android:track">@drawable/switch_track</item>

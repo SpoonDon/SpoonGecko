@@ -1,7 +1,12 @@
 package com.spoongecko.browser;
 
+import android.os.Build;
+
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * "Desktop site" for a single tab.
@@ -22,9 +27,13 @@ import org.mozilla.geckoview.GeckoSessionSettings;
  */
 final class DesktopMode {
 
+    private static final String FALLBACK_FIREFOX_VERSION = "138.0";
+    private static final Pattern RV_MAJOR_PATTERN = Pattern.compile("rv:(\\d+)(?:\\.\\d+)?");
+
     private DesktopMode() {}
 
     static void apply(GeckoSession session, boolean desktop) {
+        if (session == null) return;
         final GeckoSessionSettings s = session.getSettings();
         s.setUserAgentMode(desktop
                 ? GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
@@ -32,7 +41,52 @@ final class DesktopMode {
         s.setViewportMode(desktop
                 ? GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
-        s.setUserAgentOverride(null);   // never let a stale override win over the mode
+        s.setUserAgentOverride(buildUserAgent(desktop));
+    }
+
+    private static String buildUserAgent(boolean desktop) {
+        final String ffVersion = extractCleanFirefoxVersion();
+        if (desktop) {
+            return "Mozilla/5.0 (X11; Linux x86_64; rv:" + ffVersion
+                    + ") Gecko/20100101 Firefox/" + ffVersion;
+        }
+        return "Mozilla/5.0 (Android " + sanitizedAndroidRelease()
+                + "; Mobile; rv:" + ffVersion
+                + ") Gecko/" + ffVersion
+                + " Firefox/" + ffVersion;
+    }
+
+    private static String extractCleanFirefoxVersion() {
+        try {
+            final String def = GeckoSession.getDefaultUserAgent();
+            if (def != null && !def.isEmpty()) {
+                final Matcher m = RV_MAJOR_PATTERN.matcher(def);
+                if (m.find()) {
+                    final int major = Integer.parseInt(m.group(1));
+                    if (major >= 100 && major <= 250) {
+                        return major + ".0";
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return FALLBACK_FIREFOX_VERSION;
+    }
+
+    private static String sanitizedAndroidRelease() {
+        final String rel = Build.VERSION.RELEASE;
+        if (rel == null) return "14";
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < rel.length(); i++) {
+            final char c = rel.charAt(i);
+            if ((c >= '0' && c <= '9') || c == '.') {
+                sb.append(c);
+            } else {
+                break;
+            }
+        }
+        final String cleaned = sb.toString();
+        return cleaned.isEmpty() ? "14" : cleaned;
     }
 
     /**

@@ -77,7 +77,7 @@ final class ClearDataScope {
             final TextView chip = new TextView(ctx);
             chip.setText(range.chipLabel);
             chip.setTextSize(12);
-            chip.setTypeface(ctx.getResources().getFont(R.font.inter), android.graphics.Typeface.BOLD);
+            chip.setTypeface(BrowserDialogs.interTypeface(ctx), android.graphics.Typeface.BOLD);
             chip.setGravity(Gravity.CENTER);
             chip.setSingleLine(true);
             chip.setClickable(true);

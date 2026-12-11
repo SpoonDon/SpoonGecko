@@ -1,27 +1,19 @@
 package com.spoongecko.browser;
 
-import android.annotation.SuppressLint;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
-import androidx.annotation.OptIn;
-
 import org.mozilla.geckoview.ContentBlocking;
-import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
-import org.mozilla.geckoview.StorageController;
 
-import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -39,6 +31,7 @@ final class BrowserSettings {
     private static final String KEY_BOTTOM_TOOLBAR = "pref_bottom_toolbar";
     private static final String KEY_TAB_GROUPS = "pref_tab_groups";
     private static final String KEY_AUTO_GROUP_LINKS = "pref_auto_group_links";
+    private static final String KEY_EXTERNAL_LINKS_MODE = "pref_external_links_mode";
     private static final String KEY_RAM_PERSISTENCE_MODE = "pref_ram_persistence_mode";
     private static final String KEY_AUTO_DOWNLOAD_LINKS = "pref_auto_download_links";
     private static final String KEY_PDF_VIEWER = "pref_pdf_viewer";
@@ -113,8 +106,8 @@ final class BrowserSettings {
     }
 
     enum TrackingLevel {
-        STRICT("strict", "Strict (Recommended)", ContentBlocking.EtpLevel.STRICT),
-        STANDARD("standard", "Standard", ContentBlocking.EtpLevel.DEFAULT),
+        STRICT("strict", "Strict", ContentBlocking.EtpLevel.STRICT),
+        STANDARD("standard", "Standard (Recommended)", ContentBlocking.EtpLevel.DEFAULT),
         OFF("off", "Off", ContentBlocking.EtpLevel.NONE);
 
         final String key;
@@ -133,7 +126,7 @@ final class BrowserSettings {
                     if (l.key.equals(key)) return l;
                 }
             }
-            return STRICT;
+            return STANDARD;
         }
     }
 
@@ -255,6 +248,34 @@ final class BrowserSettings {
                 }
             }
             return BALANCED;
+        }
+    }
+
+    enum ExternalLinksMode {
+        ASK("ask", "Ask before opening",
+                "Offer supported apps (like Play Store) with an option to continue in browser"),
+        ALWAYS("always", "Always open in supported app",
+                "Open supported app links directly when a dedicated app is installed"),
+        NEVER("never", "Stay in browser",
+                "Always open links in SpoonGecko unless manually sent to another app");
+
+        final String key;
+        final String displayName;
+        final String description;
+
+        ExternalLinksMode(String key, String displayName, String description) {
+            this.key = key;
+            this.displayName = displayName;
+            this.description = description;
+        }
+
+        static ExternalLinksMode fromKey(String key) {
+            if (key != null) {
+                for (ExternalLinksMode mode : values()) {
+                    if (mode.key.equals(key)) return mode;
+                }
+            }
+            return ASK;
         }
     }
 
@@ -391,15 +412,6 @@ final class BrowserSettings {
     }
 
     // Autoplay
-    // Gecko media.autoplay.default values: 0 = ALLOW_ALL, 1 = BLOCK_AUDIBLE (allow muted), 5 = BLOCK_ALL.
-    private static final int GECKO_AUTOPLAY_ALLOW_ALL = 0;
-    private static final int GECKO_AUTOPLAY_ALLOW_MUTED = 1;
-    private static final int GECKO_AUTOPLAY_BLOCK_ALL = 5;
-
-    // Gecko media.autoplay.blocking_policy values: 0 = sticky activation, 1 = transient activation.
-    private static final int GECKO_BLOCKING_STICKY = 0;
-    private static final int GECKO_BLOCKING_TRANSIENT = 1;
-
     static AutoplayPolicy getAutoplayPolicy(Context ctx) {
         return AutoplayPolicy.fromKey(prefs(ctx).getString(KEY_AUTOPLAY_POLICY, AutoplayPolicy.ALLOW_MUTED.key));
     }
@@ -407,24 +419,6 @@ final class BrowserSettings {
     static void setAutoplayPolicy(Context ctx, AutoplayPolicy policy) {
         if (policy == null) return;
         prefs(ctx).edit().putString(KEY_AUTOPLAY_POLICY, policy.key).apply();
-    }
-
-    static int geckoAutoplayDefault(Context ctx) {
-        switch (getAutoplayPolicy(ctx)) {
-            case ALLOW_ALL:
-                return GECKO_AUTOPLAY_ALLOW_ALL;
-            case BLOCK_ALL:
-                return GECKO_AUTOPLAY_BLOCK_ALL;
-            case ALLOW_MUTED:
-            default:
-                return GECKO_AUTOPLAY_ALLOW_MUTED;
-        }
-    }
-
-    static int geckoAutoplayBlockingPolicy(Context ctx) {
-        return getAutoplayPolicy(ctx) == AutoplayPolicy.ALLOW_ALL
-                ? GECKO_BLOCKING_STICKY
-                : GECKO_BLOCKING_TRANSIENT;
     }
 
     static int autoplayAnswer(Context ctx, int permissionType) {
@@ -444,7 +438,7 @@ final class BrowserSettings {
 
     // Privacy & security
     static TrackingLevel getTrackingLevel(Context ctx) {
-        return TrackingLevel.fromKey(prefs(ctx).getString(KEY_TRACKING_LEVEL, TrackingLevel.STRICT.key));
+        return TrackingLevel.fromKey(prefs(ctx).getString(KEY_TRACKING_LEVEL, TrackingLevel.STANDARD.key));
     }
 
     static void setTrackingLevel(Context ctx, TrackingLevel level) {
@@ -481,11 +475,6 @@ final class BrowserSettings {
 
     static DohMode getDohMode(Context ctx) {
         return DohMode.fromKey(prefs(ctx).getString(KEY_DOH_MODE, DohMode.FIRST.key));
-    }
-
-    static void setDohMode(Context ctx, DohMode mode) {
-        if (mode == null) return;
-        prefs(ctx).edit().putString(KEY_DOH_MODE, mode.key).apply();
     }
 
     static DnsProvider getDnsProvider(Context ctx) {
@@ -536,9 +525,14 @@ final class BrowserSettings {
     static boolean isValidDohUrl(String raw) {
         if (raw == null) return false;
         final String s = raw.trim();
-        if (s.isEmpty() || s.contains(" ") || s.contains("\n")) return false;
-        if (!s.toLowerCase(Locale.ROOT).startsWith("https://")) return false;
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return false;
+        }
         final Uri uri = Uri.parse(s);
+        if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+        if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
         final String host = uri.getHost();
         return host != null && !host.trim().isEmpty();
     }
@@ -567,12 +561,27 @@ final class BrowserSettings {
         return mode.displayName + " \u00b7 " + provider.shortName;
     }
 
+    static int effectiveTrrMode(Context ctx) {
+        final DohMode mode = getDohMode(ctx);
+        if (mode == DohMode.OFF) {
+            return GeckoRuntimeSettings.TRR_MODE_OFF;
+        }
+        final String uri = effectiveDohUri(ctx);
+        if (uri.isEmpty()) {
+            // No valid HTTPS DoH endpoint configured (e.g. "Default" on GeckoView AAR where no
+            // built-in TRR endpoint is provisioned, or an invalid Custom URL). Fall back cleanly
+            // to system/Private DNS so DNS resolution never stalls.
+            return GeckoRuntimeSettings.TRR_MODE_OFF;
+        }
+        return mode.trrMode;
+    }
+
     static void applyRuntimeSettings(Context ctx, GeckoRuntime runtime) {
         if (runtime == null) return;
         try {
             final GeckoRuntimeSettings settings = runtime.getSettings();
             settings.getContentBlocking().setEnhancedTrackingProtectionLevel(getTrackingLevel(ctx).etpLevel);
-            settings.setTrustedRecursiveResolverMode(getDohMode(ctx).trrMode);
+            settings.setTrustedRecursiveResolverMode(effectiveTrrMode(ctx));
         } catch (RuntimeException e) {
             Log.w(TAG, "applying runtime settings failed", e);
         }
@@ -581,54 +590,51 @@ final class BrowserSettings {
     }
 
     static void applyAutoplayPrefs(Context ctx) {
-        // Disable GeckoView's per-site prompt flow so Gecko enforces media.autoplay.default
-        // and transient activation (blocking_policy) uniformly without writing EXPIRE_NEVER
-        // autoplay overrides to permissions.sqlite.
-        setPrefQuietly("media.geckoview.autoplay.request", false);
-        setPrefQuietly("media.autoplay.default", geckoAutoplayDefault(ctx));
-        setPrefQuietly("media.autoplay.blocking_policy", geckoAutoplayBlockingPolicy(ctx));
-    }
-
-    @SuppressLint("WrongConstant")
-    static void clearStoredAutoplayPermissions(GeckoRuntime runtime) {
-        if (runtime == null) return;
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            new Handler(Looper.getMainLooper()).post(() -> clearStoredAutoplayPermissions(runtime));
-            return;
+        if (ctx == null) return;
+        final AutoplayPolicy policy = getAutoplayPolicy(ctx);
+        final int autoplayDefault;
+        final boolean blockUntilForeground;
+        switch (policy) {
+            case ALLOW_ALL:
+                autoplayDefault = 0; // Allow audio & video autoplay
+                blockUntilForeground = false;
+                break;
+            case BLOCK_ALL:
+                autoplayDefault = 5; // Block all autoplay
+                blockUntilForeground = true;
+                break;
+            case ALLOW_MUTED:
+            default:
+                autoplayDefault = 1; // Block unactivated audible autoplay, allow muted & activated chains
+                blockUntilForeground = false;
+                break;
         }
-        try {
-            final StorageController sc = runtime.getStorageController();
-            sc.getAllPermissions().accept(
-                    (List<GeckoSession.PermissionDelegate.ContentPermission> perms) -> {
-                        if (perms == null) return;
-                        for (GeckoSession.PermissionDelegate.ContentPermission p : perms) {
-                            if (p == null) continue;
-                            if (p.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE
-                                    || p.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
-                                // 0 == nsIPermissionManager.UNKNOWN_ACTION removes the entry in Gecko.
-                                sc.setPermission(p, 0);
-                            }
-                        }
-                    },
-                    err -> Log.w(TAG, "clearing stored autoplay permissions failed", err));
-        } catch (RuntimeException e) {
-            Log.w(TAG, "clearing stored autoplay permissions failed", e);
-        }
+        setPrefQuietly("media.autoplay.default", autoplayDefault);
+        setPrefQuietly("media.block-autoplay-until-in-foreground", blockUntilForeground);
+        setPrefQuietly("media.autoplay.blocking_policy", 0);
     }
 
     static void applyDnsPrefs(Context ctx) {
-        final DohMode mode = getDohMode(ctx);
+        final int effectiveMode = effectiveTrrMode(ctx);
         final String uri = effectiveDohUri(ctx);
         final String bootstrap = effectiveBootstrapIp(ctx);
         final boolean allowLocal = isDnsAllowLocalEnabled(ctx);
-        setPrefQuietly("network.trr.mode", mode.trrMode);
-        setPrefQuietly("network.trr.uri", uri);
-        setPrefQuietly("network.trr.custom_uri", uri);
-        setPrefQuietly("network.trr.bootstrapAddr", bootstrap);
+        setPrefQuietly("network.trr.mode", effectiveMode);
+        if (uri.isEmpty()) {
+            clearPrefQuietly("network.trr.uri");
+            clearPrefQuietly("network.trr.custom_uri");
+        } else {
+            setPrefQuietly("network.trr.uri", uri);
+            setPrefQuietly("network.trr.custom_uri", uri);
+        }
+        if (bootstrap.isEmpty()) {
+            clearPrefQuietly("network.trr.bootstrapAddr");
+        } else {
+            setPrefQuietly("network.trr.bootstrapAddr", bootstrap);
+        }
         setPrefQuietly("network.trr.allow-rfc1918", allowLocal);
     }
 
-    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private static void setPrefQuietly(String pref, Object value) {
         try {
             if (value instanceof Boolean) {
@@ -646,6 +652,15 @@ final class BrowserSettings {
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "could not set Gecko pref " + pref, e);
+        }
+    }
+
+    private static void clearPrefQuietly(String pref) {
+        try {
+            GeckoPreferenceController.clearGeckoUserPref(pref)
+                    .exceptionally(e -> { Log.w(TAG, "clear pref failed: " + pref, e); return null; });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not clear Gecko pref " + pref, e);
         }
     }
 
@@ -712,5 +727,15 @@ final class BrowserSettings {
 
     static void markAppUpdateNotificationAsked(Context ctx) {
         prefs(ctx).edit().putBoolean(KEY_APP_UPDATE_NOTIF_ASKED, true).apply();
+    }
+
+    static ExternalLinksMode getExternalLinksMode(Context ctx) {
+        return ExternalLinksMode.fromKey(
+                prefs(ctx).getString(KEY_EXTERNAL_LINKS_MODE, ExternalLinksMode.ASK.key));
+    }
+
+    static void setExternalLinksMode(Context ctx, ExternalLinksMode mode) {
+        if (mode == null) return;
+        prefs(ctx).edit().putString(KEY_EXTERNAL_LINKS_MODE, mode.key).apply();
     }
 }

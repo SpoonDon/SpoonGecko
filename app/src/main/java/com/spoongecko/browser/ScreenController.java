@@ -5,8 +5,6 @@ import android.content.Context;
 import android.graphics.Color;
 import android.os.Build;
 import android.view.Gravity;
-
-import androidx.annotation.RequiresApi;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -87,7 +85,6 @@ public final class ScreenController {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.R)
     @SuppressWarnings("deprecation")
     private static void setDecorFitsSystemWindowsCompat(Window w) {
         w.setDecorFitsSystemWindows(false);
@@ -238,8 +235,22 @@ public final class ScreenController {
     public void setProgress(int progress) {
         activity.runOnUiThread(() -> {
             if (progressBar == null) return;
-            progressBar.setProgress(progress);
-            progressBar.setVisibility(progress >= 100 ? View.GONE : View.VISIBLE);
+            if (progress >= 100) {
+                progressBar.setIndeterminate(false);
+                progressBar.setProgress(100);
+                progressBar.setVisibility(View.GONE);
+            } else if (progress <= 0) {
+                if (!progressBar.isIndeterminate()) {
+                    progressBar.setIndeterminate(true);
+                }
+                progressBar.setVisibility(View.VISIBLE);
+            } else {
+                if (progressBar.isIndeterminate()) {
+                    progressBar.setIndeterminate(false);
+                }
+                progressBar.setProgress(progress);
+                progressBar.setVisibility(View.VISIBLE);
+            }
         });
     }
 
@@ -247,9 +258,12 @@ public final class ScreenController {
         activity.runOnUiThread(() -> {
             if (progressBar == null) return;
             if (visible) {
-                progressBar.setIndeterminate(true);
+                if (!progressBar.isIndeterminate()) {
+                    progressBar.setIndeterminate(true);
+                }
                 progressBar.setVisibility(View.VISIBLE);
             } else {
+                progressBar.setIndeterminate(false);
                 progressBar.setVisibility(View.GONE);
             }
         });

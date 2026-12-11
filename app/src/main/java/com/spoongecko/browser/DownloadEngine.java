@@ -292,6 +292,7 @@ final class DownloadEngine {
         }
         job.paused.set(true);
         DownloadCore.closeQuietly(job.stream);
+        if (job.stream == null) finishPaused(job, entry.bytesDone);
     }
 
     void resumeOrRetry(GeckoRuntime runtime, long id) {
@@ -407,6 +408,7 @@ final class DownloadEngine {
                 if (sinceMs > 0L && ts < sinceMs) continue;
                 store.deletePartFile(id);
                 entries.remove(id);
+                observers.remove(id);
                 if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
                 changed = true;
             }

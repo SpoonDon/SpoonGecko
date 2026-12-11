@@ -424,7 +424,6 @@ public final class FaviconStore {
         }
     }
 
-    // GeckoWebExecutor.FetchFlags omits flag=true in its @IntDef even though flags are combined as a bitmask.
     @SuppressLint("WrongConstant")
     private void fetchSingleUrl(final String iconUrl,
                                 final boolean isPrivate,
@@ -543,9 +542,16 @@ public final class FaviconStore {
     private static Bitmap decodeFileBounded(File file) {
         if (file == null || !file.isFile()) return null;
         try {
+            final String path = file.getAbsolutePath();
+            final BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+
             final BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight);
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            final Bitmap decoded = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            final Bitmap decoded = BitmapFactory.decodeFile(path, opts);
             return scaleDownIfNeeded(decoded);
         } catch (OutOfMemoryError | RuntimeException e) {
             return null;

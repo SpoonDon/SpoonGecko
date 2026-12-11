@@ -43,9 +43,10 @@ public class PullToRefreshLayout extends FrameLayout {
 
     private final int touchSlop;
     private final float disarmUpSlop;
-    private final float stepDisarmSlop;
+    private final float reversalDisarmSlop;
     private final float moveQuerySlop;
     private final float pullStartSlop;
+    private final float fastPullOverrideSlop;
     private final float triggerDistance;
     private final float maxDropPx;
     private final float hiddenY;
@@ -91,11 +92,12 @@ public class PullToRefreshLayout extends FrameLayout {
     public PullToRefreshLayout(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-        disarmUpSlop = Math.max(touchSlop * 0.4f, dpF(4f));
-        stepDisarmSlop = Math.max(touchSlop * 0.65f, dpF(6f));
-        moveQuerySlop = Math.max(touchSlop * 0.9f, dpF(8f));
-        pullStartSlop = Math.max(touchSlop * 2.5f, dpF(24f));
-        triggerDistance = dpF(76f);
+        disarmUpSlop = Math.max(touchSlop, dpF(10f));
+        reversalDisarmSlop = Math.max(touchSlop * 1.25f, dpF(12f));
+        moveQuerySlop = Math.max(touchSlop * 0.4f, dpF(3f));
+        pullStartSlop = Math.max(touchSlop * 1.5f, dpF(16f));
+        fastPullOverrideSlop = Math.max(pullStartSlop * 2f, dpF(34f));
+        triggerDistance = dpF(68f);
         maxDropPx = dpF(72f);
         hiddenY = -dpF(64f);
         buildIndicator(context);
@@ -169,10 +171,16 @@ public class PullToRefreshLayout extends FrameLayout {
             public void onInputResultUnavailable(long downTime, int actionMasked, long eventTime) {
                 if (downTime != activeDownTime || disarmed) return;
                 if (actionMasked == MotionEvent.ACTION_DOWN) {
-                    // Fail closed if GeckoView could not hit-test the initial touch (e.g.
-                    // unattached session or busy iframe) rather than stealing a scroll.
-                    disarmed = true;
-                    detailSafe = false;
+                    // When GeckoView cannot hit-test (e.g. a page currently stalled/loading or
+                    // showing an error page), fall back to our top-of-page scroll check instead
+                    // of blocking refresh on the exact pages users most need to reload.
+                    if (canPullNow()) {
+                        gotDownDetail = true;
+                        detailSafe = true;
+                    } else {
+                        disarmed = true;
+                        detailSafe = false;
+                    }
                 } else if (actionMasked == MotionEvent.ACTION_MOVE
                         && gotDownDetail
                         && detailSafe
@@ -237,13 +245,6 @@ public class PullToRefreshLayout extends FrameLayout {
         }
         // Any scrollable container (root page, inner div, or iframe) with content above must scroll.
         if ((detail.scrollableDirections() & PanZoomController.SCROLLABLE_FLAG_TOP) != 0) {
-            return false;
-        }
-        // When APZ is handling a scrollable container (e.g. inner scrollable preview list,
-        // iframe, overscroll-behavior: contain/none, or horizontal carousel), only allow
-        // pull-to-refresh if vertical overscroll on the root viewport is actually permitted.
-        if (handled == PanZoomController.INPUT_RESULT_HANDLED
-                && (detail.overscrollDirections() & PanZoomController.OVERSCROLL_FLAG_VERTICAL) == 0) {
             return false;
         }
         return true;
@@ -324,18 +325,18 @@ public class PullToRefreshLayout extends FrameLayout {
                 final float y = ev.getY(idx);
                 final float dx = x - downX;
                 final float dy = y - downY;
-                final float stepY = y - lastY;
                 lastY = y;
                 if (y > maxY) maxY = y;
 
-                // Any upward finger movement (scrolling down) or direction reversal disarms permanently.
-                if (dy < -disarmUpSlop || stepY < -stepDisarmSlop || y < maxY - stepDisarmSlop) {
+                // Any clear upward finger movement (scrolling down) or direction reversal disarms.
+                if (dy < -disarmUpSlop || y < maxY - reversalDisarmSlop) {
                     disarmed = true;
                     return false;
                 }
 
                 // Horizontal swipes belong to the page (carousels, image strips, etc.).
-                if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.max(0f, dy) * 0.75f) {
+                if (Math.abs(dx) > Math.max(touchSlop * 1.2f, dpF(14f))
+                        && Math.abs(dx) > Math.max(0f, dy) * 1.15f) {
                     disarmed = true;
                     return false;
                 }
@@ -344,13 +345,16 @@ public class PullToRefreshLayout extends FrameLayout {
                     firstDownwardMoveTime = ev.getEventTime();
                 }
 
-                // Require explicit GeckoView InputResultDetail confirmation on both ACTION_DOWN
-                // and a post-slop downward ACTION_MOVE before hijacking the touch stream.
-                if (!gotDownDetail || !gotMoveDetail || !detailSafe) {
+                // Wait for GeckoView InputResultDetail confirmation (with an override for fast
+                // downward pulls once ACTION_DOWN has already been verified safe).
+                final boolean moveConfirmed = gotMoveDetail || dy >= fastPullOverrideSlop;
+                if (!gotDownDetail || !moveConfirmed || !detailSafe) {
                     return false;
                 }
 
-                if (dy > pullStartSlop && dy > Math.abs(dx) * 1.8f && stepY > 0f) {
+                if (dy > pullStartSlop
+                        && dy > Math.abs(dx) * 1.35f
+                        && y >= maxY - dpF(2f)) {
                     pulling = true;
                     pullStartY = Math.min(y, downY + pullStartSlop);
                     currentRawPull = Math.max(0f, y - pullStartY);
@@ -500,7 +504,7 @@ public class PullToRefreshLayout extends FrameLayout {
     }
 
     private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(getContext(), v);
     }
 
     private float dpF(float v) {

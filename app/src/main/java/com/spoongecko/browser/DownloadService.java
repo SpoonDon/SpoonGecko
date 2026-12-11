@@ -60,6 +60,7 @@ public final class DownloadService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        instance = this;
         final String action = intent == null ? null : intent.getAction();
         if (action != null) {
             // Pause / Cancel / Retry buttons on a download notification.
@@ -93,6 +94,7 @@ public final class DownloadService extends Service {
     }
 
     /** Android 15 gives data-sync services a time limit; leave the foreground gracefully when it is hit. */
+    @Override
     public void onTimeout(int startId, int fgsType) {
         shutdown();
     }

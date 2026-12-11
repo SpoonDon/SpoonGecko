@@ -2,18 +2,30 @@ package com.spoongecko.browser;
 
 import android.content.Context;
 
+import androidx.annotation.NonNull;
 import androidx.room.Database;
 import androidx.room.Room;
 import androidx.room.RoomDatabase;
+import androidx.room.migration.Migration;
+import androidx.sqlite.db.SupportSQLiteDatabase;
 
 /**
  * Process-wide Room database storing browser history visits locally.
  */
-@Database(entities = {HistoryEntity.class}, version = 1, exportSchema = false)
+@Database(entities = {HistoryEntity.class}, version = 2, exportSchema = false)
 public abstract class HistoryDatabase extends RoomDatabase {
 
     private static final String DB_NAME = "spoongecko_history_room.db";
     private static volatile HistoryDatabase instance;
+
+    static final Migration MIGRATION_1_2 = new Migration(1, 2) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_history_entries_url_visited_at_id "
+                            + "ON history_entries(url, visited_at, id)");
+        }
+    };
 
     public abstract HistoryDao historyDao();
 
@@ -26,6 +38,7 @@ public abstract class HistoryDatabase extends RoomDatabase {
                                     HistoryDatabase.class,
                                     DB_NAME)
                             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                            .addMigrations(MIGRATION_1_2)
                             .build();
                 }
             }

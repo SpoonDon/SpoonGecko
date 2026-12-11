@@ -33,10 +33,6 @@ import android.view.Window;
 import android.webkit.MimeTypeMap;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-
-import androidx.annotation.OptIn;
-
-import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -379,7 +375,6 @@ final class FilePicker {
         main.postDelayed(FilePicker::setPickerGatePref, 3000);
     }
 
-    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private static void setPickerGatePref() {
         try {
             GeckoPreferenceController.setGeckoPref(
@@ -1931,7 +1926,7 @@ final class FilePicker {
     }
 
     private int dp(int v) {
-        return Math.round(v * activity.getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(activity, v);
     }
 
     private static void completeDismissed(FilePrompt prompt, GeckoResult<PromptResponse> result) {
@@ -2687,12 +2682,19 @@ final class FilePicker {
                     final AssetFileDescriptor afd =
                             cr.openTypedAssetFileDescriptor(source, targetMime, null);
                     if (afd != null) {
-                        final InputStream in = afd.createInputStream();
-                        if (in != null) {
-                            return new ResolvedStream(in,
-                                    "*/*".equals(targetMime) ? null : targetMime, afd);
+                        boolean handedOff = false;
+                        try {
+                            final InputStream in = afd.createInputStream();
+                            if (in != null) {
+                                handedOff = true;
+                                return new ResolvedStream(in,
+                                        "*/*".equals(targetMime) ? null : targetMime, afd);
+                            }
+                        } finally {
+                            if (!handedOff) {
+                                try { afd.close(); } catch (IOException ignored) {}
+                            }
                         }
-                        afd.close();
                     }
                 } catch (Throwable e) {
                     if (errOut != null) errOut.record("ContentResolver.openTypedAssetFileDescriptor", e);

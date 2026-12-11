@@ -72,8 +72,12 @@ public final class TabPersistence {
     /** Process-wide instance, so the debounce state is shared by every caller. */
     private static TabPersistence sharedInstance;
 
+    /** Coordinates lastSubmitted, submitGeneration, and serialized across UI & IO threads. */
+    private static final Object SERIALIZE_LOCK = new Object();
+
     /** What the most recent write was built from; used to skip identical writes. */
-    private static volatile Snapshot lastSubmitted;
+    private static Snapshot lastSubmitted;
+    private static long submitGeneration = 0L;
 
     /**
      * [PERF] The strings produced by the previous write, keyed by the exact
@@ -83,9 +87,9 @@ public final class TabPersistence {
      *
      * Identity-keyed on purpose: the state objects are replaced (never
      * mutated) when a tab changes, and an identity map never evaluates
-     * equals()/hashCode() of the state itself. Touched only by the single IO
-     * thread, and replaced wholesale at the end of every successful write, so
-     * it holds at most one entry per open tab and cannot grow.
+     * equals()/hashCode() of the state itself. Guarded by SERIALIZE_LOCK and
+     * replaced wholesale at the end of every successful write, so it holds at
+     * most one entry per open tab and cannot grow.
      */
     private static IdentityHashMap<GeckoSession.SessionState, String> serialized =
             new IdentityHashMap<>();
@@ -126,17 +130,6 @@ public final class TabPersistence {
             this.desktop = desktop;
             this.groupIds = groupIds;
             this.groups = groups;
-        }
-
-        public Restored(List<GeckoSession.SessionState> states, List<String> urls,
-                        List<String> titles, int activeIndex, List<Boolean> desktop) {
-            this(states, urls, titles, activeIndex, desktop,
-                    new ArrayList<String>(), new ArrayList<SavedGroup>());
-        }
-
-        public Restored(List<GeckoSession.SessionState> states, List<String> urls,
-                        List<String> titles, int activeIndex) {
-            this(states, urls, titles, activeIndex, new ArrayList<Boolean>());
         }
     }
 
@@ -296,15 +289,22 @@ public final class TabPersistence {
 
         final Snapshot snap = new Snapshot(
                 states, urls, titles, desktop, groupIds, groups, savedActive);
-        if (snap.sameAs(lastSubmitted)) return;           // [PERF] nothing changed
-        lastSubmitted = snap;
-        IO.execute(() -> write(snap));
+        final long gen;
+        synchronized (SERIALIZE_LOCK) {
+            if (snap.sameAs(lastSubmitted)) return;       // [PERF] nothing changed
+            lastSubmitted = snap;
+            gen = ++submitGeneration;
+        }
+        IO.execute(() -> write(snap, gen));
     }
 
-    private void write(Snapshot snap) {
+    private void write(Snapshot snap, long gen) {
         try {
             // [PERF] Strings from the previous write, and the ones for this write.
-            final IdentityHashMap<GeckoSession.SessionState, String> previous = serialized;
+            final IdentityHashMap<GeckoSession.SessionState, String> previous;
+            synchronized (SERIALIZE_LOCK) {
+                previous = serialized;
+            }
             final IdentityHashMap<GeckoSession.SessionState, String> current =
                     new IdentityHashMap<>();
 
@@ -349,14 +349,20 @@ public final class TabPersistence {
                     .getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE)
                     .edit().putString(PREF_TABS, root.toString()).commit();
             if (committed) {
-                serialized = current;   // only after a successful write; drops strings of closed/replaced states
+                synchronized (SERIALIZE_LOCK) {
+                    serialized = current;   // only after a successful write; drops strings of closed/replaced states
+                }
             } else {
                 Log.w(TAG, "persistTabs commit returned false");
-                lastSubmitted = null;
+                synchronized (SERIALIZE_LOCK) {
+                    if (submitGeneration == gen) lastSubmitted = null;
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "persistTabs failed", e);
-            lastSubmitted = null;   // let the next save retry instead of being skipped
+            synchronized (SERIALIZE_LOCK) {
+                if (submitGeneration == gen) lastSubmitted = null;   // let the next save retry instead of being skipped
+            }
         }
     }
 

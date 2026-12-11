@@ -596,11 +596,14 @@
     const { doc, win, el, stack, cx, cy } = target;
     if (!el) return false;
 
-    const pageFiles = buildFilesForWindow(win, metaList, drop, canClone(win));
-    const checkFiles = pageFiles.length > 0
-      ? pageFiles
-      : buildFilesForWindow(win, metaList, drop, false);
-    if (checkFiles.length === 0) return false;
+    const usePageScope = canClone(win);
+    const pageFiles = usePageScope ? buildFilesForWindow(win, metaList, drop, true) : [];
+    const fallbackFiles = (pageFiles.length === 0)
+      ? buildFilesForWindow(win, metaList, drop, false)
+      : null;
+    const checkFiles = pageFiles.length > 0 ? pageFiles : fallbackFiles;
+    if (!checkFiles || checkFiles.length === 0) return false;
+    const reuseFiles = pageFiles.length > 0 ? pageFiles : fallbackFiles;
 
     let directInput = isEnabledFileInput(el) ? el : null;
     if (!directInput && stack) {
@@ -619,7 +622,7 @@
       if (!candidate) continue;
       // Avoid duplicate bubbling through ancestors already reached from candidates[0]
       if (i > 0 && candidate.contains && candidate.contains(candidates[0])) continue;
-      const res = dispatchDropSequence(win, candidate, metaList, drop, cx, cy, pageFiles);
+      const res = dispatchDropSequence(win, candidate, metaList, drop, cx, cy, reuseFiles);
       if (res.handled) {
         dropHandled = true;
         break;
@@ -628,11 +631,11 @@
 
     let inputAssigned = false;
     if (directInput) {
-      inputAssigned = assignFilesToInput(win, directInput, metaList, drop, pageFiles);
+      inputAssigned = assignFilesToInput(win, directInput, metaList, drop, reuseFiles);
     } else if (!dropHandled) {
       const nearby = findNearbyFileInput(doc, el, stack, cx, cy, checkFiles);
       if (nearby) {
-        inputAssigned = assignFilesToInput(win, nearby, metaList, drop, pageFiles);
+        inputAssigned = assignFilesToInput(win, nearby, metaList, drop, reuseFiles);
       }
     }
 
@@ -684,6 +687,8 @@
         handled = metaList.length > 0 && performDrop(target, metaList, drop ? drop.files : null);
       } catch (err) {
         handled = false;
+      } finally {
+        if (drop && drop.files) drop.files.clear();
       }
 
       if (port) {

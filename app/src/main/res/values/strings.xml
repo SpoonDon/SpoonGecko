@@ -84,8 +84,14 @@
     <string name="tab_switcher_grouped_by_site_none">No ungrouped tabs share a site</string>
     <string name="tab_switcher_collapse_all">Collapse all groups</string>
     <string name="tab_switcher_expand_all">Expand all groups</string>
-    <string name="tab_switcher_drag_hint_group">Drop on a tab or group to organize</string>
-    <string name="tab_switcher_drag_hint_ungroup">Drop here to remove from group</string>
+    <string name="tab_switcher_drag_hint_group">Drop on a tab to move, or on a group to add</string>
+    <string name="tab_switcher_drag_hint_ungroup">Drop on a tab to move, or here to remove from group</string>
+    <string name="tab_switcher_drag_hint_reorder">Drag to another slot to rearrange</string>
+    <string name="tab_switcher_rearrange">Rearrange tabs</string>
+    <string name="tab_switcher_rearrange_title">Rearrange tabs</string>
+    <string name="tab_switcher_rearrange_hint">Drag any tab to change its order</string>
+    <string name="tab_switcher_rearrange_need_two">Open at least 2 tabs to rearrange</string>
+    <string name="cd_drag_tab">Drag to rearrange tab</string>
 
     <!-- Crash dialog -->
     <string name="crash_dialog_title">SpoonGecko crashed last time</string>
@@ -263,4 +269,43 @@
     <string name="translate_language_rules">Language rules\u2026</string>
     <string name="translate_banner_badge">A\u6587</string>
     <string name="translate_banner_options">Options</string>
+
+    <!-- Open in another app -->
+    <string name="menu_open_in_app">Open in another app</string>
+    <string name="context_open_link_in_app">Open link in another app</string>
+    <string name="open_in_app_title">Open in another app</string>
+    <string name="open_in_app_section_supported">Supported apps</string>
+    <string name="open_in_app_section_browsers">Other browsers</string>
+    <string name="open_in_app_badge_supported">App</string>
+    <string name="open_in_app_incognito_note">Opening this link in another app leaves incognito mode.</string>
+    <string name="open_in_app_system_chooser">System chooser</string>
+    <string name="open_in_app_none">No other supported app installed for this link</string>
+    <string name="open_in_app_launch_failed">Could not open link in selected app</string>
+    <string name="open_in_app_prompt_title">Open in another app?</string>
+    <string name="open_in_app_continue_browser">Continue in browser</string>
+    <string name="open_in_app_more_apps">All apps</string>
+    <string name="settings_external_links_title">Open links in apps</string>
+
+    <!-- In-app self-update & PackageInstaller flow -->
+    <string name="app_update_dialog_title">Update available</string>
+    <string name="app_update_download_install">Download &amp; install</string>
+    <string name="app_update_install_ready">Install downloaded update</string>
+    <string name="app_update_downloading_title">Updating SpoonGecko</string>
+    <string name="app_update_status_connecting">Connecting to GitHub\u2026</string>
+    <string name="app_update_status_downloading">Downloading update\u2026</string>
+    <string name="app_update_status_verifying">Verifying update package\u2026</string>
+    <string name="app_update_status_installing">Starting installer\u2026</string>
+    <string name="app_update_btn_hide">Hide</string>
+    <string name="app_update_notif_downloading">Downloading SpoonGecko %1$s</string>
+    <string name="app_update_notif_ready_title">SpoonGecko %1$s ready to install</string>
+    <string name="app_update_notif_ready_text">Tap to review and install the update</string>
+    <string name="app_update_perm_title">Allow app installs?</string>
+    <string name="app_update_perm_message">Your device blocks apps from installing updates automatically until you allow SpoonGecko under \"Install unknown apps\". Turn it on in Settings, then return here to finish installing.</string>
+    <string name="app_update_perm_oem_miui">On Xiaomi / HyperOS, wait for the security timer if shown, turn on \"Allow from this source\", then press Back.</string>
+    <string name="app_update_perm_oem_oppo">On ColorOS / Realme / OxygenOS, turn on \"Allow from this source\", then return to SpoonGecko.</string>
+    <string name="app_update_perm_open_settings">Allow in Settings</string>
+    <string name="app_update_perm_try_installer">Try system installer</string>
+    <string name="app_update_perm_still_denied">Turn on \"Install unknown apps\" for SpoonGecko to install the update</string>
+    <string name="app_update_verify_failed">Update verification failed: untrusted or mismatched APK</string>
+    <string name="app_update_install_failed">Could not start update installer</string>
 </resources>

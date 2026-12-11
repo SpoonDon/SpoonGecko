@@ -1,6 +1,5 @@
 package com.spoongecko.browser;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Dialog;
@@ -48,11 +47,10 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.annotation.OptIn;
-
+import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.CompositorController;
-import org.mozilla.geckoview.ExperimentalGeckoViewApi;
 import org.mozilla.geckoview.GeckoPreferenceController;
+import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoView;
@@ -247,6 +245,8 @@ public class MainActivity extends Activity
     private Runnable pendingUrlTouchDelegateRunnable;
     private Object backInvokedCallback;
     private boolean skipNextUrlRevertOnBlur = false;
+    private boolean lastTypedUrlEmpty = true;
+    private String lastTabGroupBarSignature = null;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
     private String pendingLocalNetworkUrl;
@@ -256,6 +256,7 @@ public class MainActivity extends Activity
     private Dialog localNetworkPrompt;
     private Dialog localNetworkDenied;
     private Dialog siteInfoDialog;
+    private Dialog externalAppDialog;
 
     /** True while this activity is being destroyed — blocks tab revival below. */
     private boolean destroying = false;
@@ -342,10 +343,6 @@ public class MainActivity extends Activity
             }
         }
         return null;
-    }
-
-    int getWindowId() {
-        return windowId;
     }
 
     void openFromSettings(String url, String openMode) {
@@ -441,7 +438,9 @@ public class MainActivity extends Activity
                         if (destroying || isFinishing()) return;
                         applyResponsiveToolbarLayout();
                         updateToolbarState();
-                        updateTabGroupBar();
+                        if (tabGroupBar != null && tabGroupBar.getVisibility() == View.VISIBLE) {
+                            updateTabGroupBar();
+                        }
                     });
                 }
             });
@@ -453,8 +452,10 @@ public class MainActivity extends Activity
                 final float density = getResources().getDisplayMetrics().density;
                 final int expectedExtW = Math.round((isCompactToolbarWidth() ? 38f : 40f) * density);
                 final boolean visChanged = vis != lastExtensionBarVisible;
+                final boolean singleChild = v instanceof ViewGroup && ((ViewGroup) v).getChildCount() == 1;
                 final boolean sizeMismatchNeedsSync = vis
-                        && w != expectedExtW
+                        && singleChild
+                        && Math.abs(w - expectedExtW) > 2
                         && (w != lastExtensionSyncWidthPx || expectedExtW != lastExtensionExpectedWidthPx);
                 if (visChanged || sizeMismatchNeedsSync) {
                     lastExtensionBarVisible = vis;
@@ -537,7 +538,7 @@ public class MainActivity extends Activity
                         && !screen.isHomePanelVisible()
                         && fullScreenTab == null
                         && canReloadTab(t)
-                        && t.scrollY <= 6;
+                        && t.scrollY <= 24;
             });
             pullRefresh.setOnRefreshListener(() -> {
                 final Tab t = tabManager == null ? null : tabManager.getActiveTab();
@@ -598,7 +599,6 @@ public class MainActivity extends Activity
         sRuntime = ensureRuntime(this);
         applySelectionColor();   // [SELECT] visible text-selection highlight on dark pages
         applyZoomIsolationPrefs();   // [ZOOM] keep pinch/page zoom isolated per tab
-        BrowserSettings.applyAutoplayPrefs(this);   // [AUTOPLAY] sync autoplay policy prefs
         PdfSupport.enableViewer(this);   // [PDF] GeckoView ships its PDF viewer switched off
         PageTranslator.enableOffers(sRuntime);   // [TRANSLATE] the engine may offer to translate pages
 
@@ -620,6 +620,7 @@ public class MainActivity extends Activity
         // do this: a window opened later would clear the notifications of downloads in progress.
         if (firstWindow) {
             DownloadEngine.get(this).clearStaleNotifications();
+            ExternalAppOpener.warmBrowserCacheAsync(this);
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 if (!destroying && !isFinishing() && !isDestroyed()) {
                     AppUpdateManager.maybeAutoCheckIfDue(this);
@@ -637,19 +638,13 @@ public class MainActivity extends Activity
         // it hands back savedInstanceState, and the same intent must not open the page again.
         if (savedInstanceState == null) {
             final Intent launchIntent = getIntent();
-            final boolean allowInternalExtras = hasTrustedInternalToken(launchIntent) || !ownsSavedTabs();
-            final String initialUrl = allowInternalExtras
-                    ? safeWebUrl(launchIntent != null ? launchIntent.getStringExtra(EXTRA_INITIAL_URL) : null)
-                    : null;
-            if (initialUrl != null) {
-                navigateToUrl(initialUrl);
-                updateToolbarState();
-                updateTabCount();
-            } else if (launchIntent != null
-                    && AppUpdateManager.ACTION_SHOW_UPDATE.equals(launchIntent.getAction())) {
-                handleShowAppUpdateIntent();
-            } else {
-                openLinkFromIntent(launchIntent);
+            if (!openInitialExtraUrl(launchIntent, !ownsSavedTabs())) {
+                if (launchIntent != null
+                        && AppUpdateManager.ACTION_SHOW_UPDATE.equals(launchIntent.getAction())) {
+                    handleShowAppUpdateIntent();
+                } else {
+                    openLinkFromIntent(launchIntent);
+                }
             }
         }
     }
@@ -673,6 +668,10 @@ public class MainActivity extends Activity
             handleShowAppUpdateIntent();
             return;
         }
+        if (openInitialExtraUrl(intent, false)) {
+            setIntent(intent);
+            return;
+        }
         if (linkFromIntent(intent) == null) return;
         setIntent(intent);
         openLinkFromIntent(intent);
@@ -684,6 +683,10 @@ public class MainActivity extends Activity
         if (popups != null) popups.dismissAll();
         if (historyDialog != null) historyDialog.dismiss();
         if (bookmarksDialog != null) bookmarksDialog.dismiss();
+
+        if (AppUpdateManager.handleShowUpdateIntent(this)) {
+            return;
+        }
 
         final AppUpdateClient.ReleaseInfo cached =
                 AppUpdateManager.getCachedAvailableUpdate(this);
@@ -711,6 +714,44 @@ public class MainActivity extends Activity
         final String lower = scheme.toLowerCase(java.util.Locale.ROOT);
         if (!"http".equals(lower) && !"https".equals(lower)) return null;
         return trimmed;
+    }
+
+    private boolean openInitialExtraUrl(Intent intent, boolean allowUntrustedHttp) {
+        if (intent == null || destroying || tabManager == null) return false;
+        final boolean trusted = hasTrustedInternalToken(intent);
+        if (!trusted && !allowUntrustedHttp) return false;
+        final String raw = intent.getStringExtra(EXTRA_INITIAL_URL);
+        if (raw == null || raw.trim().isEmpty()) return false;
+        final String trimmed = raw.trim();
+        final String webUrl = safeWebUrl(trimmed);
+        final String mode = trusted ? intent.getStringExtra(EXTRA_OPEN_MODE) : null;
+        if (webUrl != null) {
+            if (tabSwitcher != null) tabSwitcher.dismiss();
+            if (popups != null) popups.dismissAll();
+            if (historyDialog != null) historyDialog.dismiss();
+            if (bookmarksDialog != null) bookmarksDialog.dismiss();
+            if (OPEN_MODE_NEW_TAB.equals(mode)) {
+                openUrlInNewTab(webUrl, false);
+            } else if (OPEN_MODE_NEW_INCOGNITO_TAB.equals(mode)) {
+                openUrlInNewTab(webUrl, true);
+            } else if (OPEN_MODE_HISTORY_DEFAULT.equals(mode)) {
+                openUrlFromHistory(webUrl);
+            } else {
+                navigateToUrl(webUrl);
+                updateToolbarState();
+                updateTabCount();
+            }
+            return true;
+        }
+        if (trusted && ExtensionManager.isAllowedExtensionTabUrl(trimmed, true)) {
+            if (tabSwitcher != null) tabSwitcher.dismiss();
+            if (popups != null) popups.dismissAll();
+            if (historyDialog != null) historyDialog.dismiss();
+            if (bookmarksDialog != null) bookmarksDialog.dismiss();
+            openExtensionTab(trimmed, true);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -831,7 +872,10 @@ public class MainActivity extends Activity
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                updateUrlBarDecorations();
+                final boolean empty = (s == null || s.length() == 0);
+                if (empty != lastTypedUrlEmpty || urlBar == null || !urlBar.hasFocus()) {
+                    updateUrlBarDecorations();
+                }
             }
         });
         setupUrlBarTabSwipeGesture();
@@ -924,7 +968,6 @@ public class MainActivity extends Activity
         showExitConfirmation();
     }
 
-    @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() { handleBackAction(); }
 
@@ -958,7 +1001,6 @@ public class MainActivity extends Activity
      * keeps text readable on both white and black pages: on white it gives a light blue (black
      * text on it), on black a deep blue (white text on it), and both stand out from the page.
      */
-    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private void applySelectionColor() {
         try {
             GeckoPreferenceController.setGeckoPref(
@@ -973,7 +1015,6 @@ public class MainActivity extends Activity
         }
     }
 
-    @OptIn(markerClass = ExperimentalGeckoViewApi.class)
     private void applyZoomIsolationPrefs() {
         try {
             GeckoPreferenceController.setGeckoPref(
@@ -1008,6 +1049,8 @@ public class MainActivity extends Activity
                                   : tabManager.createTab(privateMode);
         if (state == null && BrowserSettings.isDefaultDesktopMode(this)) {
             setDesktopMode(tab, true);
+        } else {
+            DesktopMode.apply(tab.session, tab.desktopMode);
         }
         attachDelegates(tab);   // [SELECT]
         tab.session.open(sRuntime);
@@ -1161,7 +1204,7 @@ public class MainActivity extends Activity
         if (tab.latestState == null && !tab.url.isEmpty()) tab.reloadOnOpen = tab.url;
         // [DESKTOP] Must be in place BEFORE the session opens: opening restores
         // (and so loads) the saved page, which has to use the saved user agent.
-        if (desktop) setDesktopMode(tab, true);
+        setDesktopMode(tab, desktop);
         attachDelegates(tab);   // [SELECT]
         if (openNow) {
             openSessionIfNeeded(tab);
@@ -1397,6 +1440,15 @@ public class MainActivity extends Activity
             t.pendingLoadUrl = url;
             t.failedUrl = null;
             t.hasLoadError = false;
+            t.isLoading = true;
+            t.loadProgress = 0;
+            t.externalAppBypassHost = ExternalAppOpener.normalizeHost(url);
+            screen.setProgressBarVisible(true);
+        } else {
+            t.externalAppBypassHost = null;
+            t.isLoading = false;
+            t.loadProgress = 0;
+            screen.setProgressBarVisible(false);
         }
         screen.showHomePanel(false);
         t.session.loadUri(url);
@@ -1447,16 +1499,25 @@ public class MainActivity extends Activity
         final String failedTarget = reloadableFailedUrl(t);
         if (failedTarget != null) {
             t.pendingLoadUrl = failedTarget;
+            t.isLoading = true;
+            t.loadProgress = 0;
+            if (t == tabManager.getActiveTab()) screen.setProgressBarVisible(true);
             t.session.loadUri(failedTarget);
             return;
         }
         if (!TextUtils.isEmpty(t.pendingLoadUrl)
                 && !"about:blank".equals(t.pendingLoadUrl)
                 && !ErrorPages.isErrorPageUri(t.pendingLoadUrl)) {
+            t.isLoading = true;
+            t.loadProgress = 0;
+            if (t == tabManager.getActiveTab()) screen.setProgressBarVisible(true);
             t.session.loadUri(t.pendingLoadUrl);
             return;
         }
         if (!TextUtils.isEmpty(t.url)) {
+            t.isLoading = true;
+            t.loadProgress = 0;
+            if (t == tabManager.getActiveTab()) screen.setProgressBarVisible(true);
             t.session.reload();
         }
     }
@@ -1513,7 +1574,6 @@ public class MainActivity extends Activity
     private void leaveWithNoTabs() {
         if (destroying) return;
         leavingWithNoTabs = true;      // onTabsChanged() must not open a replacement tab
-        lastActiveTab = null;
         if (geckoView != null) geckoView.releaseSession();
         tabManager.closeAll();
         persistAllTabsNow();
@@ -1583,6 +1643,11 @@ public class MainActivity extends Activity
         suggestions.hide();
         final String tabUrl = displayUrlForTab(tab);
         screen.showHomePanel(tabUrl.isEmpty());
+        if (tab.isLoading) {
+            screen.setProgress(tab.loadProgress);
+        } else {
+            screen.setProgressBarVisible(false);
+        }
         syncTabFaviconOrigin(tab, tabUrl, !tab.isPrivate && !tab.hasLoadError);
         updateUrlFavicon();
         updateToolbarState();
@@ -1754,10 +1819,11 @@ public class MainActivity extends Activity
         final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
         am.getMemoryInfo(mi);
         if (mi.lowMemory) return true;
-        if (mi.threshold > 0L && mi.availMem > 0L && mi.availMem <= mi.threshold * 2L) {
+        if (mi.threshold > 0L && mi.availMem > 0L
+                && mi.availMem <= (mi.threshold + mi.threshold / 2L)) {
             return true;
         }
-        return mi.totalMem > 0L && mi.availMem > 0L && mi.availMem <= mi.totalMem / 6L;
+        return mi.totalMem > 0L && mi.availMem > 0L && mi.availMem <= mi.totalMem / 10L;
     }
 
     private static boolean isSystemLowMemoryNow(Context ctx) {
@@ -1778,11 +1844,15 @@ public class MainActivity extends Activity
         if (mode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
             return 0;
         }
+        final boolean switcherOpen = tabSwitcher != null && tabSwitcher.isShowing();
         if (mode == BrowserSettings.RamPersistenceMode.AGGRESSIVE) {
-            if (isSystemLowMemoryNow(this)) return 0;
-            return tightOrLow ? 2 : 4;
+            if (isSystemLowMemoryNow(this)) return switcherOpen ? 1 : 0;
+            final int budget = tightOrLow ? 4 : 8;
+            return switcherOpen ? Math.max(budget, 6) : budget;
         }
-        return tightOrLow ? 1 : 2;
+        if (isSystemLowMemoryNow(this)) return 0;
+        final int budget = tightOrLow ? 2 : 4;
+        return switcherOpen ? Math.max(budget, 4) : budget;
     }
 
     private void armBackgroundPriorityHold() {
@@ -1891,6 +1961,41 @@ public class MainActivity extends Activity
         Tab t = tabManager.getActiveTab();
         if (t == null || TextUtils.isEmpty(t.url)) return;
         PopupsController.shareText(this, t.url);
+    }
+    @Override public boolean canOpenInExternalApp() {
+        if (!canShare()) return false;
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return t != null && ExternalAppOpener.isSupportedUrl(displayUrlForTab(t));
+    }
+    @Override public void onOpenInExternalApp() {
+        if (!canOpenInExternalApp()) return;
+        final Tab t = tabManager.getActiveTab();
+        final String targetUrl = displayUrlForTab(t);
+        if (t == null || TextUtils.isEmpty(targetUrl)) return;
+        showOpenWithAppDialog(targetUrl, t.isPrivate, null);
+    }
+    @Override public boolean canOpenExternalUrl(String url) {
+        return !isActiveTabPrivacyLocked() && ExternalAppOpener.isSupportedUrl(url);
+    }
+    @Override public void onOpenExternalUrlInApp(String url) {
+        if (!canOpenExternalUrl(url)) return;
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        final String browserUrl = browserUrlForContextMenu(url);
+        final Runnable continueInBrowser = browserUrl != null
+                ? () -> navigateToUrl(browserUrl)
+                : null;
+        showOpenWithAppDialog(url, t != null && t.isPrivate, continueInBrowser);
+    }
+    private void showOpenWithAppDialog(String url, boolean isPrivate, Runnable onContinueInBrowser) {
+        if (destroying || isFinishing() || isDestroyed()) return;
+        trackExternalAppDialog(ExternalAppOpener.showOpenWithDialog(
+                this, url, isPrivate, onContinueInBrowser, null));
+    }
+    private void trackExternalAppDialog(Dialog d) {
+        if (externalAppDialog != null && externalAppDialog != d) {
+            closeDialog(externalAppDialog);
+        }
+        externalAppDialog = d;
     }
     @Override public void onShowHistory() {
         historyDialog.show(new HistoryDialog.Actions() {
@@ -2265,7 +2370,7 @@ public class MainActivity extends Activity
         final Tab t = tabManager.createTab(privateMode, activate);   // [INCOGNITO]
         t.awaitingOpen = true;
         t.opener = opener;
-        if (opener != null && opener.desktopMode) setDesktopMode(t, true);   // [DESKTOP] keep the site type
+        setDesktopMode(t, opener != null && opener.desktopMode);   // [DESKTOP] keep the site type
         attachDelegates(t);   // [SELECT]
         return t;
     }
@@ -2293,7 +2398,7 @@ public class MainActivity extends Activity
     }
 
     @Override public void onTabScrollChanged(Tab tab, int scrollX, int scrollY) {
-        if (pullRefresh != null && tab == tabManager.getActiveTab() && scrollY > 6) {
+        if (pullRefresh != null && tab == tabManager.getActiveTab() && scrollY > 24) {
             pullRefresh.onPageScrolledAwayFromTop();
         }
     }
@@ -2319,15 +2424,28 @@ public class MainActivity extends Activity
             }
             @Override public void adopted() {
                 t.awaitingOpen = false;            // GeckoView opened it (and loads the address itself)
+                final String queued = t.reloadOnOpen;
+                if (!TextUtils.isEmpty(queued)) {
+                    t.reloadOnOpen = null;
+                    t.pendingLoadUrl = queued;
+                    t.failedUrl = null;
+                    t.hasLoadError = false;
+                    t.session.loadUri(queued);
+                }
                 tabManager.notifyTabsChanged();
                 if (activateOnOpen) tabManager.notifyActiveChanged();
             }
             @Override public void openItself() {
                 t.awaitingOpen = false;
                 t.session.open(sRuntime);
-                if (t.pendingUrl != null && !t.pendingUrl.isEmpty()) {
-                    t.pendingLoadUrl = t.pendingUrl;
-                    t.session.loadUri(t.pendingUrl);
+                final String urlToLoad = !TextUtils.isEmpty(t.reloadOnOpen)
+                        ? t.reloadOnOpen : t.pendingUrl;
+                t.reloadOnOpen = null;
+                if (!TextUtils.isEmpty(urlToLoad)) {
+                    t.pendingLoadUrl = urlToLoad;
+                    t.failedUrl = null;
+                    t.hasLoadError = false;
+                    t.session.loadUri(urlToLoad);
                 }
                 tabManager.notifyTabsChanged();
                 if (activateOnOpen) tabManager.notifyActiveChanged();
@@ -2421,6 +2539,7 @@ public class MainActivity extends Activity
             return;
         }
         if (pullRefresh != null) pullRefresh.setRefreshing(false);
+        screen.setProgressBarVisible(false);
         screen.showHomePanel(false);
         final String shownUrl = displayUrlForTab(tab);
         if (!urlBar.hasFocus() && !TextUtils.equals(urlBar.getText(), shownUrl)) {
@@ -2431,31 +2550,120 @@ public class MainActivity extends Activity
     }
 
     private static boolean isBlockedExternalScheme(String scheme) {
-        if (scheme == null || scheme.isEmpty()) return true;
-        final String s = scheme.toLowerCase(java.util.Locale.ROOT);
-        return "file".equals(s)
-                || "content".equals(s)
-                || "javascript".equals(s)
-                || "data".equals(s)
-                || "blob".equals(s)
-                || "about".equals(s)
-                || "android-app".equals(s)
-                || "moz-extension".equals(s)
-                || "extension".equals(s)
-                || "resource".equals(s)
-                || "intent".equals(s)
-                || "vbscript".equals(s);
+        return ExternalAppOpener.isBlockedExternalScheme(scheme);
+    }
+
+    @Override public void handleExternalAppNavigation(
+            Tab tab,
+            String uri,
+            List<ExternalAppOpener.TargetApp> specializedApps,
+            GeckoResult<AllowOrDeny> result) {
+        if (result == null) return;
+        if (destroying || isFinishing() || isDestroyed()
+                || tab == null || tabManager == null || !tabManager.getTabs().contains(tab)) {
+            result.complete(AllowOrDeny.ALLOW);
+            return;
+        }
+        final BrowserSettings.ExternalLinksMode mode = BrowserSettings.getExternalLinksMode(this);
+        if (mode == BrowserSettings.ExternalLinksMode.NEVER) {
+            tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
+            result.complete(AllowOrDeny.ALLOW);
+            return;
+        }
+        final Uri parsed = ExternalAppOpener.parseSafeExternalUri(uri);
+        if (parsed == null || specializedApps == null || specializedApps.isEmpty()) {
+            result.complete(AllowOrDeny.ALLOW);
+            return;
+        }
+        if (mode == BrowserSettings.ExternalLinksMode.ALWAYS
+                && !tab.isPrivate
+                && specializedApps.size() == 1) {
+            if (ExternalAppOpener.launchInComponent(this, parsed, specializedApps.get(0).component)) {
+                if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
+                    tab.pendingLoadUrl = null;
+                }
+                tab.isLoading = false;
+                tab.loadProgress = 0;
+                if (tab == tabManager.getActiveTab()) screen.setProgressBarVisible(false);
+                result.complete(AllowOrDeny.DENY);
+                closeOrphanExternalTab(tab);
+            } else {
+                tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
+                tab.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
+                result.complete(AllowOrDeny.ALLOW);
+            }
+            return;
+        }
+        trackExternalAppDialog(ExternalAppOpener.showNavigationPromptDialog(
+                this,
+                uri,
+                tab.isPrivate,
+                specializedApps,
+                allowInBrowser -> {
+                    if (Boolean.TRUE.equals(allowInBrowser)) {
+                        tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
+                        tab.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
+                        result.complete(AllowOrDeny.ALLOW);
+                    } else {
+                        if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
+                            tab.pendingLoadUrl = null;
+                        }
+                        tab.isLoading = false;
+                        tab.loadProgress = 0;
+                        if (tab == tabManager.getActiveTab()) screen.setProgressBarVisible(false);
+                        result.complete(AllowOrDeny.DENY);
+                        closeOrphanExternalTab(tab);
+                    }
+                },
+                this::trackExternalAppDialog));
+    }
+
+    @Override public void onNavigationDenied(Tab tab) {
+        if (tab != null) {
+            tab.isLoading = false;
+            tab.loadProgress = 0;
+            if (tab == tabManager.getActiveTab()) {
+                screen.setProgressBarVisible(false);
+            }
+        }
+        restoreHomePanelIfActiveTabEmpty(tab);
+    }
+
+    private void restoreHomePanelIfActiveTabEmpty(Tab tab) {
+        if (destroying || tab == null || tabManager == null) return;
+        if (tab == tabManager.getActiveTab()
+                && !tab.hasContent
+                && TextUtils.isEmpty(tab.pendingLoadUrl)
+                && isActiveTabEmpty()) {
+            screen.showHomePanel(true);
+            updateToolbarState();
+        }
     }
 
     @Override public void openExternalUri(String uri) {
+        final Tab active = tabManager == null ? null : tabManager.getActiveTab();
+        openExternalUriForTab(active, uri);
+    }
+
+    @Override public void openExternalUriForTab(Tab tab, String uri) {
         if (uri == null || uri.trim().isEmpty()) return;
+        if (destroying || isFinishing() || isDestroyed()) return;
         try {
-            final Uri parsed = Uri.parse(uri);
+            final String trimmed = uri.trim();
+            final Uri parsed = Uri.parse(trimmed);
             final String scheme = parsed.getScheme();
+            final boolean isPrivate = tab != null && tab.isPrivate;
+            final BrowserSettings.ExternalLinksMode mode = BrowserSettings.getExternalLinksMode(this);
+
             if ("intent".equalsIgnoreCase(scheme)) {
-                final Intent intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
+                final Intent intent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME);
+                final String explicitFallback = safeHttpFallbackUrl(intent.getStringExtra("browser_fallback_url"));
                 final String action = intent.getAction();
-                if (action != null && !Intent.ACTION_VIEW.equals(action)) return;
+                if (action != null && !Intent.ACTION_VIEW.equals(action)) {
+                    if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
+                    else closeOrphanExternalTab(tab);
+                    return;
+                }
                 if (action == null) intent.setAction(Intent.ACTION_VIEW);
                 intent.setComponent(null);
                 intent.setSelector(null);
@@ -2467,18 +2675,186 @@ public class MainActivity extends Activity
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
                 intent.addCategory(Intent.CATEGORY_BROWSABLE);
-                if (getPackageName().equalsIgnoreCase(intent.getPackage())) return;
+                if (getPackageName().equalsIgnoreCase(intent.getPackage())) {
+                    if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
+                    else closeOrphanExternalTab(tab);
+                    return;
+                }
                 final Uri dataUri = intent.getData();
-                if (dataUri == null || isBlockedExternalScheme(dataUri.getScheme())) return;
-                startActivity(intent);
+                if (dataUri == null || isBlockedExternalScheme(dataUri.getScheme())) {
+                    if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
+                    else closeOrphanExternalTab(tab);
+                    return;
+                }
+                String resolvedFallback = explicitFallback != null
+                        ? explicitFallback
+                        : buildMarketWebFallback(dataUri);
+                if (resolvedFallback == null && ExternalAppOpener.isHttpOrHttps(dataUri.getScheme())) {
+                    resolvedFallback = safeHttpFallbackUrl(dataUri.toString());
+                }
+                final String fallbackUrl = resolvedFallback;
+                if (mode == BrowserSettings.ExternalLinksMode.NEVER) {
+                    if (fallbackUrl != null) {
+                        loadFallbackInTab(tab, fallbackUrl);
+                    } else {
+                        Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
+                        closeOrphanExternalTab(tab);
+                    }
+                    return;
+                }
+                final List<ExternalAppOpener.TargetApp> apps =
+                        ExternalAppOpener.queryAppsForIntent(this, intent);
+                if (apps.isEmpty()) {
+                    if (fallbackUrl != null) {
+                        loadFallbackInTab(tab, fallbackUrl);
+                    } else {
+                        if (!ExternalAppOpener.launchPreparedIntent(this, intent, null)) {
+                            Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
+                        }
+                        closeOrphanExternalTab(tab);
+                    }
+                    return;
+                }
+                if (mode == BrowserSettings.ExternalLinksMode.ALWAYS && !isPrivate && apps.size() == 1) {
+                    if (!ExternalAppOpener.launchPreparedIntent(this, intent, apps.get(0).component)) {
+                        if (fallbackUrl != null) {
+                            loadFallbackInTab(tab, fallbackUrl);
+                        } else {
+                            Toast.makeText(this, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
+                            closeOrphanExternalTab(tab);
+                        }
+                    } else {
+                        closeOrphanExternalTab(tab);
+                    }
+                    return;
+                }
+                final String preview = !TextUtils.isEmpty(dataUri.toString()) ? dataUri.toString() : trimmed;
+                final Runnable fallbackAction = fallbackUrl != null
+                        ? () -> loadFallbackInTab(tab, fallbackUrl)
+                        : null;
+                trackExternalAppDialog(ExternalAppOpener.showExternalIntentPromptDialog(
+                        this, preview, intent, isPrivate, apps, fallbackUrl, fallbackAction,
+                        () -> closeOrphanExternalTab(tab)));
                 return;
             }
-            if (isBlockedExternalScheme(scheme)) return;
+
+            if (isBlockedExternalScheme(scheme)) {
+                closeOrphanExternalTab(tab);
+                return;
+            }
+            final String marketWebFallback = buildMarketWebFallback(parsed);
+            if (mode == BrowserSettings.ExternalLinksMode.NEVER) {
+                if (marketWebFallback != null) {
+                    loadFallbackInTab(tab, marketWebFallback);
+                } else {
+                    Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
+                    closeOrphanExternalTab(tab);
+                }
+                return;
+            }
             final Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
             intent.addCategory(Intent.CATEGORY_BROWSABLE);
-            startActivity(intent);
+            final List<ExternalAppOpener.TargetApp> apps =
+                    ExternalAppOpener.queryAppsForIntent(this, intent);
+            if (apps.isEmpty()) {
+                if (marketWebFallback != null) {
+                    loadFallbackInTab(tab, marketWebFallback);
+                } else {
+                    if (!ExternalAppOpener.launchPreparedIntent(this, intent, null)) {
+                        Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
+                    }
+                    closeOrphanExternalTab(tab);
+                }
+                return;
+            }
+            if (mode == BrowserSettings.ExternalLinksMode.ALWAYS && !isPrivate && apps.size() == 1) {
+                if (!ExternalAppOpener.launchPreparedIntent(this, intent, apps.get(0).component)) {
+                    if (marketWebFallback != null) {
+                        loadFallbackInTab(tab, marketWebFallback);
+                    } else {
+                        Toast.makeText(this, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
+                        closeOrphanExternalTab(tab);
+                    }
+                } else {
+                    closeOrphanExternalTab(tab);
+                }
+                return;
+            }
+            final Runnable fallbackAction = marketWebFallback != null
+                    ? () -> loadFallbackInTab(tab, marketWebFallback)
+                    : null;
+            trackExternalAppDialog(ExternalAppOpener.showExternalIntentPromptDialog(
+                    this, trimmed, intent, isPrivate, apps, marketWebFallback, fallbackAction,
+                    () -> closeOrphanExternalTab(tab)));
         } catch (Exception e) {
             Log.e(TAG, "open external uri failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static String safeHttpFallbackUrl(String rawFallback) {
+        final Uri u = ExternalAppOpener.parseSafeExternalUri(rawFallback);
+        if (u == null || !ExternalAppOpener.isHttpOrHttps(u.getScheme())) return null;
+        return rawFallback.trim();
+    }
+
+    private static String browserUrlForContextMenu(String rawUrl) {
+        final String webUrl = safeHttpFallbackUrl(rawUrl);
+        if (webUrl != null) return webUrl;
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return null;
+        try {
+            return buildMarketWebFallback(Uri.parse(rawUrl.trim()));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String buildMarketWebFallback(Uri parsed) {
+        if (parsed == null || !"market".equalsIgnoreCase(parsed.getScheme())) return null;
+        final String host = parsed.getHost();
+        final String query = parsed.getEncodedQuery();
+        if ("details".equalsIgnoreCase(host) && !TextUtils.isEmpty(query)) {
+            return "https://play.google.com/store/apps/details?" + query;
+        }
+        if ("search".equalsIgnoreCase(host) && !TextUtils.isEmpty(query)) {
+            return "https://play.google.com/store/search?" + query;
+        }
+        return null;
+    }
+
+    private void closeOrphanExternalTab(Tab tab) {
+        if (destroying || tab == null || tabManager == null) return;
+        if (!tab.openedByPage || tab.hasContent
+                || !TextUtils.isEmpty(tab.url)
+                || !TextUtils.isEmpty(tab.pendingLoadUrl)
+                || !TextUtils.isEmpty(tab.reloadOnOpen)
+                || tabManager.count() <= 1) {
+            restoreHomePanelIfActiveTabEmpty(tab);
+            return;
+        }
+        final int idx = tabManager.getTabs().indexOf(tab);
+        if (idx >= 0) {
+            tabManager.closeTab(idx);
+        } else {
+            restoreHomePanelIfActiveTabEmpty(tab);
+        }
+    }
+
+    private void loadFallbackInTab(Tab tab, String url) {
+        if (url == null || url.isEmpty() || destroying) return;
+        final Tab target = tab != null ? tab : (tabManager == null ? null : tabManager.getActiveTab());
+        if (target == null) return;
+        target.externalAppBypassHost = ExternalAppOpener.normalizeHost(url);
+        target.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
+        target.pendingLoadUrl = url;
+        target.failedUrl = null;
+        target.hasLoadError = false;
+        if (tabManager != null && target == tabManager.getActiveTab()) {
+            screen.showHomePanel(false);
+        }
+        if (target.session.isOpen()) {
+            target.session.loadUri(url);
+        } else {
+            target.reloadOnOpen = url;
         }
     }
 
@@ -2626,6 +3002,7 @@ public class MainActivity extends Activity
             Log.w(TAG, "download engine could not start, using the fallback", e);
             downloadFile(url, null, null);
         }
+        restoreHomePanelIfActiveTabEmpty(active);
     }
 
     @Override public void onDownloadUrl(String url) {
@@ -2745,11 +3122,14 @@ public class MainActivity extends Activity
         tabManager.replaceSession(tab, state);
         tab.priorityHigh = false;          // the new session starts at the default priority
         tab.historyStepPending = false;
+        tab.isLoading = false;
+        tab.loadProgress = 0;
         final String failedOnKill = reloadableFailedUrl(tab);
         tab.reloadOnOpen = failedOnKill != null
                 ? failedOnKill
                 : (tab.latestState == null && tab.url != null && !tab.url.isEmpty() ? tab.url : null);
-        if (tab.desktopMode) DesktopMode.apply(tab.session, true);   // before the session opens
+        if (tab.reloadOnOpen != null) tab.scrollY = 0;
+        DesktopMode.apply(tab.session, tab.desktopMode);   // before the session opens
         attachDelegates(tab);
         tabManager.notifyTabsChanged();    // the tab switcher and the media bookkeeping follow
         // Visible tabs (including unfocused split-screen windows) recover at once; background
@@ -2790,9 +3170,9 @@ public class MainActivity extends Activity
         if (tab == tabManager.getActiveTab()) {
             screen.showHomePanel(false);
             updateUrlFavicon();
+            screen.removeFlashGuard();
+            screen.setProgress(0);
         }
-        screen.removeFlashGuard();
-        screen.setProgress(0);
     }
 
     private void onFaviconFromPort(GeckoSession session, String pageUrl, String iconUrl, String fallbackUrl) {
@@ -2865,6 +3245,7 @@ public class MainActivity extends Activity
         if (urlBar == null || tabManager == null || screen == null) return;
         final Tab t = tabManager.getActiveTab();
         final boolean focused = urlBar.hasFocus();
+        lastTypedUrlEmpty = urlBar.getText().length() == 0;
         final boolean onHome = screen.isHomePanelVisible();
         final boolean locked = isActiveTabPrivacyLocked();
         final String tabUrl = displayUrlForTab(t);
@@ -3093,7 +3474,7 @@ public class MainActivity extends Activity
 
             final TextView titleView = new TextView(this);
             titleView.setText(displayLabel);
-            titleView.setTypeface(getResources().getFont(R.font.inter));
+            titleView.setTypeface(BrowserDialogs.interTypeface(this));
             titleView.setTextColor(0xD9FFFFFF);
             titleView.setTextSize(11);
             titleView.setGravity(Gravity.CENTER);
@@ -3207,39 +3588,50 @@ public class MainActivity extends Activity
         }
         final BrowserSettings.RamPersistenceMode ramMode =
                 BrowserSettings.getRamPersistenceMode(this);
-        final boolean tight = isLowRamTier(this) || isSystemMemoryTight(this)
-                || isBackgroundRestrictedCompat(this);
+        final boolean restricted = isBackgroundRestrictedCompat(this);
+        final boolean tight = isLowRamTier(this) || isSystemMemoryTight(this) || restricted;
+        final boolean switcherOpen = tabSwitcher != null && tabSwitcher.isShowing();
 
         if (isSevereTrimLevel(level)) {
             clearAllThumbnails();
+            clearInactiveFavicons();
             FaviconStore.get(this).trimMemory();
             hibernateIdleBackgroundTabs(0);
             releaseBackgroundPriorityNow();
             hibernateOtherBackgroundWindows(0, true);
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            clearAllThumbnails();
+            if (!switcherOpen) {
+                clearAllThumbnails();
+            }
             FaviconStore.get(this).trimMemory();
-            final int keepWarm = (ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE
-                    && !isSystemLowMemoryNow(this)) ? 1 : 0;
+            final boolean lowMem = isSystemLowMemoryNow(this);
+            final int keepWarm;
+            if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER || lowMem) {
+                keepWarm = 0;
+            } else if (switcherOpen) {
+                keepWarm = Math.max(softKeepWarmBudget(tight), tight ? 2 : 4);
+            } else {
+                keepWarm = softKeepWarmBudget(tight);
+            }
             final boolean freedIdleTabs = hibernateIdleBackgroundTabs(keepWarm);
             hibernateOtherBackgroundWindows(0, true);
             if (!isTabForegrounded()) {
                 if (freedIdleTabs) {
                     backgroundTrimWarnings = 0;
                     if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER
-                            || isSystemLowMemoryNow(this)
+                            || lowMem
                             || (isSystemMemoryTight(this)
                                 && ramMode != BrowserSettings.RamPersistenceMode.AGGRESSIVE)
-                            || isBackgroundRestrictedCompat(this)) {
+                            || restricted) {
                         releaseBackgroundPriorityNow();
                     }
                 } else {
                     backgroundTrimWarnings++;
                     final int maxWarnings =
-                            ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE ? 3
+                            ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE ? 4
                             : (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER ? 1 : 2);
-                    if (isSystemLowMemoryNow(this)
-                            || isBackgroundRestrictedCompat(this)
+                    if (lowMem
+                            || restricted
                             || (isSystemMemoryTight(this)
                                 && ramMode != BrowserSettings.RamPersistenceMode.AGGRESSIVE)
                             || backgroundTrimWarnings >= maxWarnings) {
@@ -3248,15 +3640,27 @@ public class MainActivity extends Activity
                 }
             }
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            if (tabSwitcher == null || !tabSwitcher.isShowing()) {
+            if (!switcherOpen) {
                 clearInactiveThumbnails();
             }
-            if (tight || ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
+            final boolean lowMem = isSystemLowMemoryNow(this);
+            final boolean shouldTrim = ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER
+                    || lowMem
+                    || (ramMode == BrowserSettings.RamPersistenceMode.BALANCED
+                        && !switcherOpen && (isSystemMemoryTight(this) || restricted));
+            if (shouldTrim) {
                 hibernateIdleBackgroundTabs(softKeepWarmBudget(tight));
             }
         } else if (isRunningLowTrimLevel(level)) {
-            clearInactiveThumbnails();
-            hibernateIdleBackgroundTabs(softKeepWarmBudget(true));
+            if (!switcherOpen) {
+                clearInactiveThumbnails();
+            }
+            final boolean lowMem = isSystemLowMemoryNow(this);
+            if (!switcherOpen || lowMem || ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
+                if (ramMode != BrowserSettings.RamPersistenceMode.AGGRESSIVE || lowMem) {
+                    hibernateIdleBackgroundTabs(softKeepWarmBudget(true));
+                }
+            }
             hibernateOtherBackgroundWindows(0, false);
         }
     }
@@ -3277,6 +3681,7 @@ public class MainActivity extends Activity
         super.onLowMemory();
         persistAllTabsNow();
         clearAllThumbnails();
+        clearInactiveFavicons();
         FaviconStore.get(this).trimMemory();
         hibernateIdleBackgroundTabs(0);
         releaseBackgroundPriorityNow();
@@ -3288,6 +3693,21 @@ public class MainActivity extends Activity
         final Tab active = tabManager.getActiveTab();
         for (Tab t : tabManager.getTabs()) {
             if (t != active) t.thumbnail = null;
+        }
+    }
+
+    private void clearInactiveFavicons() {
+        if (tabManager == null) return;
+        final Tab active = tabManager.getActiveTab();
+        boolean cleared = false;
+        for (Tab t : tabManager.getTabs()) {
+            if (t != active && t.favicon != null) {
+                t.favicon = null;
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            lastTabGroupBarSignature = null;
         }
     }
 
@@ -3322,7 +3742,7 @@ public class MainActivity extends Activity
             t.historyStepPending = false;
             t.reloadOnOpen = (t.latestState == null && t.url != null && !t.url.isEmpty())
                     ? t.url : null;
-            if (t.desktopMode) DesktopMode.apply(t.session, true);
+            DesktopMode.apply(t.session, t.desktopMode);
             attachDelegates(t);
             changed = true;
         }
@@ -3480,6 +3900,7 @@ public class MainActivity extends Activity
             screen.setFullScreenMode(true);
         }
         if (prompts != null) prompts.onResume();
+        AppUpdateManager.onActivityResumed(this);
         // [LAN] Back from Settings after being sent there to allow local network access.
         if (retryAfterSettingsUrl != null) {
             final String url = retryAfterSettingsUrl;
@@ -3507,6 +3928,7 @@ public class MainActivity extends Activity
     }
 
     @Override protected void onPause() {
+        AppUpdateManager.onActivityPaused(this);
         if (prompts != null) prompts.onPause();
         resumed = false;
         final boolean stayVisibleInMultiWindow = !isFinishing() && isInMultiWindowMode();
@@ -3556,9 +3978,19 @@ public class MainActivity extends Activity
             final boolean restricted = isBackgroundRestrictedCompat(this);
             final boolean tight = isSystemMemoryTight(this);
             final boolean lowMem = isSystemLowMemoryNow(this);
-            if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER
-                    || isLowRamTier(this) || tight || restricted) {
-                hibernateIdleBackgroundTabs(softKeepWarmBudget(isLowRamTier(this) || tight || restricted));
+            final boolean switcherOpen = tabSwitcher != null && tabSwitcher.isShowing();
+            final boolean shouldHibernate = ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER
+                    || lowMem
+                    || restricted
+                    || (ramMode == BrowserSettings.RamPersistenceMode.BALANCED
+                        && !switcherOpen && tight);
+            if (shouldHibernate) {
+                final int budget = softKeepWarmBudget(isLowRamTier(this) || tight || restricted);
+                final int keepWarm = (switcherOpen && !lowMem
+                        && ramMode != BrowserSettings.RamPersistenceMode.BATTERY_SAVER)
+                        ? Math.max(2, budget)
+                        : budget;
+                hibernateIdleBackgroundTabs(keepWarm);
             }
             if (t != null && t.session.isOpen()) {
                 t.session.setActive(false);
@@ -3726,6 +4158,7 @@ public class MainActivity extends Activity
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
         closeDialog(siteInfoDialog);
+        closeDialog(externalAppDialog);
         uiHandler.removeCallbacks(mainGroupUndoTimeout);
         if (urlBarPanel != null && pendingToolbarTouchDelegateRunnable != null) {
             urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
@@ -3757,7 +4190,6 @@ public class MainActivity extends Activity
         if (lastWindow) MediaPlaybackController.get().shutdown();
         // Fix for the exit crash (C3): GeckoView.setSession() is @NonNull and
         // throws on null — the view is being torn down, nothing to detach.
-        lastActiveTab = null;
         if (geckoView != null) geckoView.releaseSession();
         if (tabManager != null) {
             tabManager.setListener(null);   // fix for the destroy-revive loop (C4)
@@ -3801,6 +4233,7 @@ public class MainActivity extends Activity
         lastCompactToolbar = null;
         lastCrampedUrlBar = null;
         lastCompactGroupBar = null;
+        lastTabGroupBarSignature = null;
         applyResponsiveToolbarLayout();
         updateToolbarState();
         updateTabGroupBar();
@@ -3821,6 +4254,7 @@ public class MainActivity extends Activity
 
     private void showSiteInfoDialog() {
         if (destroying || isFinishing() || tabManager == null) return;
+        if (isActiveTabPrivacyLocked()) return;
         final Tab t = tabManager.getActiveTab();
         if (t == null || TextUtils.isEmpty(t.url)) return;
         closeDialog(siteInfoDialog);
@@ -4390,12 +4824,14 @@ public class MainActivity extends Activity
         final TabGroup group = (enabled && !isActiveTabPrivacyLocked())
                 ? tabManager.getGroupForTab(active) : null;
         if (group == null) {
+            lastTabGroupBarSignature = null;
             screen.setTabGroupBarVisible(false);
             if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
             return;
         }
         final List<Tab> members = tabManager.getGroupTabs(group.id);
         if (members.isEmpty()) {
+            lastTabGroupBarSignature = null;
             screen.setTabGroupBarVisible(false);
             if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
             return;
@@ -4404,6 +4840,28 @@ public class MainActivity extends Activity
         screen.setTabGroupBarVisible(true);
         final float density = getResources().getDisplayMetrics().density;
         final boolean compactGroupBar = isCompactToolbarWidth();
+        final String defaultGroupTitle = getString(R.string.tab_group_default_name);
+        final String groupTitle = group.displayTitle(defaultGroupTitle);
+        final StringBuilder sig = new StringBuilder(160);
+        sig.append(group.id).append('|')
+                .append(groupTitle).append('|')
+                .append(group.accentColor()).append('|')
+                .append(compactGroupBar).append('|')
+                .append(System.identityHashCode(active));
+        for (Tab m : members) {
+            final int favId = (m.favicon != null && !m.favicon.isRecycled() && !m.isPrivate)
+                    ? System.identityHashCode(m.favicon) : 0;
+            sig.append(';').append(System.identityHashCode(m))
+                    .append(':').append(m.isPrivate ? '1' : '0')
+                    .append(':').append(favId)
+                    .append(':').append(m.title == null ? "" : m.title)
+                    .append(':').append(m.url == null ? "" : m.url);
+        }
+        final String signature = sig.toString();
+        if (signature.equals(lastTabGroupBarSignature)) {
+            return;
+        }
+        lastTabGroupBarSignature = signature;
 
         if (lastCompactGroupBar == null || lastCompactGroupBar != compactGroupBar) {
             lastCompactGroupBar = compactGroupBar;
@@ -4523,7 +4981,7 @@ public class MainActivity extends Activity
             tv.setText(labelText);
             tv.setTextColor(isActive ? 0xFFF5F5F7 : 0xB8FFFFFF);
             tv.setTextSize(12f);
-            tv.setTypeface(getResources().getFont(R.font.inter),
+            tv.setTypeface(BrowserDialogs.interTypeface(this),
                     isActive ? Typeface.BOLD : Typeface.NORMAL);
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
@@ -4621,7 +5079,7 @@ public class MainActivity extends Activity
     private void restoreClosedGroupInternal(TabManager.ClosedGroupUndo undo) {
         if (destroying || tabManager == null || undo == null) return;
         final int count = tabManager.restoreClosedGroup(undo, tab -> {
-            if (tab.desktopMode) DesktopMode.apply(tab.session, true);
+            DesktopMode.apply(tab.session, tab.desktopMode);
             attachDelegates(tab);
         });
         if (count > 0) {

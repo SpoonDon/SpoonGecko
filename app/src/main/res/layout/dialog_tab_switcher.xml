@@ -156,10 +156,12 @@
         </LinearLayout>
     </HorizontalScrollView>
 
-    <FrameLayout
+    <com.spoongecko.browser.TabSwitcherStage
+        android:id="@+id/ts_stage"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:clipChildren="false">
 
         <ScrollView
             android:id="@+id/ts_scroll"
@@ -170,6 +172,7 @@
             android:paddingTop="12dp"
             android:paddingBottom="104dp"
             android:clipToPadding="false"
+            android:clipChildren="false"
             android:overScrollMode="ifContentScrolls"
             android:scrollbars="none">
 
@@ -177,8 +180,17 @@
                 android:id="@+id/ts_content"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:clipChildren="false"
                 android:orientation="vertical" />
         </ScrollView>
+
+        <FrameLayout
+            android:id="@+id/ts_drag_overlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:elevation="14dp" />
 
         <LinearLayout
             android:id="@+id/ts_undo_bar"
@@ -239,7 +251,7 @@
             android:gravity="center"
             android:paddingStart="18dp"
             android:paddingEnd="18dp"
-            android:elevation="12dp"
+            android:elevation="20dp"
             android:background="@drawable/bg_glass_dialog"
             android:visibility="gone">
 
@@ -381,5 +393,5 @@
                 </LinearLayout>
             </HorizontalScrollView>
         </FrameLayout>
-    </FrameLayout>
+    </com.spoongecko.browser.TabSwitcherStage>
 </LinearLayout>

@@ -75,6 +75,7 @@ public class SettingsActivity extends Activity {
     private TextView valAppUpdateInterval;
     private TextView valAbout;
     private TextView valGeckoView;
+    private TextView valExternalLinks;
     private TextView valRamPersistence;
     private TextView valOemRamPersistence;
     private boolean checkingAppUpdate = false;
@@ -121,6 +122,7 @@ public class SettingsActivity extends Activity {
         switchTabGroups = findViewById(R.id.switch_tab_groups);
         rowAutoGroupLinks = findViewById(R.id.row_auto_group_links);
         switchAutoGroupLinks = findViewById(R.id.switch_auto_group_links);
+        valExternalLinks = findViewById(R.id.val_external_links);
         valRamPersistence = findViewById(R.id.val_ram_persistence);
         valTranslateTarget = findViewById(R.id.val_translate_target);
         switchTranslateOffers = findViewById(R.id.switch_translate_offers);
@@ -162,6 +164,7 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setTabGroupsEnabled(this, enabled));
         wireSwitchRow(R.id.row_auto_group_links, switchAutoGroupLinks, enabled ->
                 BrowserSettings.setAutoGroupLinksEnabled(this, enabled));
+        findViewById(R.id.row_external_links).setOnClickListener(v -> pickExternalLinksMode());
         findViewById(R.id.row_ram_persistence).setOnClickListener(v -> pickRamPersistenceMode());
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
@@ -240,6 +243,13 @@ public class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshValues();
+        AppUpdateManager.onActivityResumed(this);
+    }
+
+    @Override
+    protected void onPause() {
+        AppUpdateManager.onActivityPaused(this);
+        super.onPause();
     }
 
     @Override
@@ -311,6 +321,9 @@ public class SettingsActivity extends Activity {
         }
         if (switchAutoGroupLinks != null) {
             switchAutoGroupLinks.setEnabled(tabGroupsOn);
+        }
+        if (valExternalLinks != null) {
+            valExternalLinks.setText(BrowserSettings.getExternalLinksMode(this).displayName);
         }
         if (valRamPersistence != null) {
             valRamPersistence.setText(BrowserSettings.getRamPersistenceMode(this).displayName);
@@ -533,9 +546,7 @@ public class SettingsActivity extends Activity {
         }
         showGlassOptionDialog("Media autoplay", labels, selected, idx -> {
             BrowserSettings.setAutoplayPolicy(this, policies[idx]);
-            final org.mozilla.geckoview.GeckoRuntime rt = ExtensionManager.ensureRuntime(this);
-            BrowserSettings.applyRuntimeSettings(this, rt);
-            BrowserSettings.clearStoredAutoplayPermissions(rt);
+            BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
             refreshValues();
         });
     }
@@ -610,6 +621,50 @@ public class SettingsActivity extends Activity {
             lp.topMargin = dp(8);
             row.setOnClickListener(v -> {
                 BrowserSettings.setRamPersistenceMode(this, mode);
+                refreshValues();
+                dialogRef[0].dismiss();
+            });
+            content.addView(row, lp);
+        }
+
+        final TextView cancel = button("Cancel", false);
+        cancel.setOnClickListener(v -> dialogRef[0].dismiss());
+        content.addView(cancel);
+        dialogRef[0] = glassDialog(content);
+    }
+
+    private void pickExternalLinksMode() {
+        final BrowserSettings.ExternalLinksMode[] modes =
+                BrowserSettings.ExternalLinksMode.values();
+        final BrowserSettings.ExternalLinksMode current =
+                BrowserSettings.getExternalLinksMode(this);
+        final LinearLayout content = dialogContent(20);
+        content.addView(text(getString(R.string.settings_external_links_title), 0xFFFFFFFF, 17, true));
+        final TextView subtitle = text(
+                "Choose whether links supported by installed apps (such as Play Store, YouTube, or Maps) open in those apps or stay in SpoonGecko.",
+                0x99FFFFFF, 12, false);
+        subtitle.setPadding(0, dp(4), 0, dp(8));
+        content.addView(subtitle);
+
+        final Dialog[] dialogRef = new Dialog[1];
+        for (BrowserSettings.ExternalLinksMode mode : modes) {
+            final boolean isSelected = mode == current;
+            final LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(14), dp(10), dp(14), dp(10));
+            row.setBackgroundResource(isSelected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.addView(text(mode.displayName, 0xFFFFFFFF, 14, isSelected));
+            final TextView desc = text(mode.description, 0xA6FFFFFF, 11.5f, false);
+            desc.setPadding(0, dp(2), 0, 0);
+            row.addView(desc);
+
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(8);
+            row.setOnClickListener(v -> {
+                BrowserSettings.setExternalLinksMode(this, mode);
                 refreshValues();
                 dialogRef[0].dismiss();
             });
@@ -1017,7 +1072,7 @@ public class SettingsActivity extends Activity {
         content.addView(text("Clear browsing data", 0xFFFFFFFF, 17, true));
         final TextView sub = text("Choose a time range, data types, or specific items.",
                 0x99FFFFFF, 12, false);
-        sub.setTypeface(getResources().getFont(R.font.inter));
+        sub.setTypeface(BrowserDialogs.interTypeface(this));
         sub.setPadding(0, dp(4), 0, dp(10));
         content.addView(sub);
 
@@ -1036,7 +1091,7 @@ public class SettingsActivity extends Activity {
         final TextView engineNote = text(
                 "Cache and cookies clear across all time.",
                 0x80FFFFFF, 11, false);
-        engineNote.setTypeface(getResources().getFont(R.font.inter));
+        engineNote.setTypeface(BrowserDialogs.interTypeface(this));
         engineNote.setPadding(dp(4), dp(6), dp(4), dp(2));
 
         final TextView[] pickHistoryBtn = new TextView[1];
@@ -1300,7 +1355,7 @@ public class SettingsActivity extends Activity {
         chooseBtn.setText("Choose...");
         chooseBtn.setTextColor(0xFF93C5FD);
         chooseBtn.setTextSize(11);
-        chooseBtn.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        chooseBtn.setTypeface(BrowserDialogs.interTypeface(this), Typeface.BOLD);
         chooseBtn.setGravity(Gravity.CENTER);
         chooseBtn.setPadding(dp(10), 0, dp(10), 0);
         chooseBtn.setBackgroundResource(R.drawable.bg_chip);
@@ -1349,7 +1404,7 @@ public class SettingsActivity extends Activity {
         header.addView(titleView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         final TextView countView = text("0 selected", 0xFF93C5FD, 12, true);
-        countView.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        countView.setTypeface(BrowserDialogs.interTypeface(this), Typeface.BOLD);
         header.addView(countView);
         content.addView(header);
 
@@ -1358,7 +1413,7 @@ public class SettingsActivity extends Activity {
         filterInput.setHintTextColor(0x66FFFFFF);
         filterInput.setTextColor(0xFFFFFFFF);
         filterInput.setTextSize(13);
-        filterInput.setTypeface(getResources().getFont(R.font.inter));
+        filterInput.setTypeface(BrowserDialogs.interTypeface(this));
         filterInput.setSingleLine(true);
         filterInput.setBackgroundResource(R.drawable.bg_glass_input);
         filterInput.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -1376,7 +1431,7 @@ public class SettingsActivity extends Activity {
         qbLp.bottomMargin = dp(6);
 
         final TextView allBtn = text("Select all", 0xFFFFFFFF, 12, true);
-        allBtn.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        allBtn.setTypeface(BrowserDialogs.interTypeface(this), Typeface.BOLD);
         allBtn.setGravity(Gravity.CENTER);
         allBtn.setBackgroundResource(R.drawable.bg_chip);
         allBtn.setClickable(true);
@@ -1386,7 +1441,7 @@ public class SettingsActivity extends Activity {
         quickBar.addView(allBtn, abLp);
 
         final TextView noneBtn = text("Select none", 0xFFFFFFFF, 12, true);
-        noneBtn.setTypeface(getResources().getFont(R.font.inter), Typeface.BOLD);
+        noneBtn.setTypeface(BrowserDialogs.interTypeface(this), Typeface.BOLD);
         noneBtn.setGravity(Gravity.CENTER);
         noneBtn.setBackgroundResource(R.drawable.bg_chip);
         noneBtn.setClickable(true);
@@ -1456,7 +1511,7 @@ public class SettingsActivity extends Activity {
                     subTv = new TextView(SettingsActivity.this);
                     subTv.setTextColor(0x99FFFFFF);
                     subTv.setTextSize(11);
-                    subTv.setTypeface(getResources().getFont(R.font.inter));
+                    subTv.setTypeface(BrowserDialogs.interTypeface(SettingsActivity.this));
                     subTv.setSingleLine(true);
                     subTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
                     col.addView(subTv);
@@ -1611,9 +1666,10 @@ public class SettingsActivity extends Activity {
             startActivity(intent);
             finish();
         } else if (ExtensionManager.isAllowedExtensionTabUrl(trimmed, true)) {
-            ExtensionManager.get().openInBrowserTab(trimmed);
-            final Intent intent = new Intent(this, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            final Intent intent = MainActivity.markInternalIntent(new Intent(this, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_INITIAL_URL, trimmed)
+                    .putExtra(MainActivity.EXTRA_OPEN_MODE, MainActivity.OPEN_MODE_NEW_TAB)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             startActivity(intent);
             finish();
         }
@@ -1698,6 +1754,6 @@ public class SettingsActivity extends Activity {
     }
 
     private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+        return BrowserDialogs.dp(this, v);
     }
 }
