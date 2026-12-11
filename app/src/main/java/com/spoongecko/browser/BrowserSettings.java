@@ -586,6 +586,32 @@ final class BrowserSettings {
             Log.w(TAG, "applying runtime settings failed", e);
         }
         applyDnsPrefs(ctx);
+        applyAutoplayPrefs(ctx);
+    }
+
+    static void applyAutoplayPrefs(Context ctx) {
+        if (ctx == null) return;
+        final AutoplayPolicy policy = getAutoplayPolicy(ctx);
+        final int autoplayDefault;
+        final boolean blockUntilForeground;
+        switch (policy) {
+            case ALLOW_ALL:
+                autoplayDefault = 0; // Allow audio & video autoplay
+                blockUntilForeground = false;
+                break;
+            case BLOCK_ALL:
+                autoplayDefault = 5; // Block all autoplay
+                blockUntilForeground = true;
+                break;
+            case ALLOW_MUTED:
+            default:
+                autoplayDefault = 1; // Block unactivated audible autoplay, allow muted & activated chains
+                blockUntilForeground = false;
+                break;
+        }
+        setPrefQuietly("media.autoplay.default", autoplayDefault);
+        setPrefQuietly("media.block-autoplay-until-in-foreground", blockUntilForeground);
+        setPrefQuietly("media.autoplay.blocking_policy", 0);
     }
 
     static void applyDnsPrefs(Context ctx) {

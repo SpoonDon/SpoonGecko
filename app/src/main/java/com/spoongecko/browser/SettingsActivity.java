@@ -546,6 +546,7 @@ public class SettingsActivity extends Activity {
         }
         showGlassOptionDialog("Media autoplay", labels, selected, idx -> {
             BrowserSettings.setAutoplayPolicy(this, policies[idx]);
+            BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
             refreshValues();
         });
     }

@@ -194,6 +194,7 @@ public final class ExtensionManager {
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);
             BrowserSettings.applyDnsPrefs(app);
+            BrowserSettings.applyAutoplayPrefs(app);
         }
         return em.runtime;
     }
@@ -210,7 +211,7 @@ public final class ExtensionManager {
             return null;
         }
         final File yaml = new File(dir, "geckoview.yaml");
-        final String yamlSig = "v2";
+        final String yamlSig = "v3";
         final SharedPreferences yamlPrefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (yaml.isFile() && yaml.length() > 0L
@@ -224,6 +225,8 @@ public final class ExtensionManager {
                     + "  browser.zoom.updateBackgroundTabs: false\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
+                    + "  media.block-autoplay-until-in-foreground: false\n"
+                    + "  media.autoplay.blocking_policy: 0\n"
                     + "  datareporting.policy.dataSubmissionEnabled: false\n"
                     + "  datareporting.healthreport.uploadEnabled: false\n"
                     + "  toolkit.telemetry.enabled: false\n"
