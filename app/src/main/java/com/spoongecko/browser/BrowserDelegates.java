@@ -59,16 +59,9 @@ public final class BrowserDelegates {
         void onTabLocationChanged(Tab tab, String url);                      // [H4]
         void onTabLoadError(Tab tab, String failedUrl);
         void openExternalUri(String uri);                                    // [M3]
-        void openExternalUriForTab(Tab tab, String uri);
-        void handleExternalAppNavigation(
-                Tab tab,
-                String uri,
-                List<ExternalAppOpener.TargetApp> specializedApps,
-                GeckoResult<AllowOrDeny> result);
         void downloadFile(String url, String mime, String contentDisposition); // [M3]
         void onSessionGone(Tab tab, boolean crashed);                        // [M9]
         void onPageStarted(Tab tab, String url);
-        void onNavigationDenied(Tab tab);
         void updateToolbarState();
         /**
          * [LAN] Android 17 blocks connections to the user's own network until
@@ -115,7 +108,7 @@ public final class BrowserDelegates {
             @Override
             public void onScrollChanged(GeckoSession session, int scrollX, int scrollY) {
                 tab.scrollY = scrollY;
-                if (scrollY <= 24) {
+                if (scrollY <= 6) {
                     disarmedTop[0] = false;
                     return;
                 }
@@ -145,8 +138,6 @@ public final class BrowserDelegates {
                 tab.failedUrl = null;
                 tab.scrollY = 0;
                 tab.hasLoadError = false;
-                tab.isLoading = true;
-                tab.loadProgress = 0;
                 disarmedTop[0] = false;
                 lastProgress[0] = 0;
                 activity.runOnUiThread(() -> host.onPageStarted(tab, url));
@@ -158,8 +149,6 @@ public final class BrowserDelegates {
             public void onProgressChange(GeckoSession sess, int progress) {
                 if (progress == lastProgress[0]) return;
                 lastProgress[0] = progress;
-                tab.loadProgress = progress;
-                tab.isLoading = progress < 100;
                 if (tab == host.getTabManager().getActiveTab()) {
                     activity.runOnUiThread(() -> host.setLoadProgress(progress));
                 }
@@ -179,8 +168,6 @@ public final class BrowserDelegates {
                             tab.url, tab.title, System.currentTimeMillis());
                 }
                 lastProgress[0] = -1;
-                tab.isLoading = false;
-                tab.loadProgress = success ? 100 : 0;
                 if (success && !tab.hasLoadError) {
                     tab.deaths = 0;
                     tab.lastDeathAt = 0L;
@@ -188,17 +175,12 @@ public final class BrowserDelegates {
                     tab.pendingLoadUrl = null;
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
-                    tab.httpsUpgradeFromPage = false;
-                    tab.httpsUpgradeTriggerUrl = null;
                     tab.pendingHttpsBypassUrl = null;
                     tab.pendingHttpsBypassHost = null;
-                    tab.externalAppBypassUntilMs = 0L;
                 }
                 final String loadedUrl = (success && !tab.hasLoadError) ? tab.url : null;
                 activity.runOnUiThread(() -> {
-                    if (tab == host.getTabManager().getActiveTab()) {
-                        host.setProgressBarVisible(false);
-                    }
+                    host.setProgressBarVisible(false);
                     if (loadedUrl != null && !loadedUrl.isEmpty()) {
                         host.onPageFaviconFallback(tab, loadedUrl);
                     }
@@ -259,15 +241,10 @@ public final class BrowserDelegates {
             @Override
             public void onExternalResponse(GeckoSession sess, WebResponse response) {
                 tab.pendingLoadUrl = null;
-                tab.isLoading = false;
-                tab.loadProgress = 0;
                 final String uri = response.uri;
                 final String mime = header(response, "content-type");
                 final String disposition = header(response, "content-disposition");
                 activity.runOnUiThread(() -> {
-                    if (tab == host.getTabManager().getActiveTab()) {
-                        host.setProgressBarVisible(false);
-                    }
                     // [DOWNLOAD] The page's own response is read directly, so cookies, POST results
                     // and blob: files all work. The old URL-only request is just the fallback.
                     if (!host.onDownloadResponse(tab, response)) host.downloadFile(uri, mime, disposition);
@@ -377,13 +354,6 @@ public final class BrowserDelegates {
                 // the URL bar must receive THAT, not the raw url — otherwise
                 // every fresh tab left "about:blank" sitting in the bar.
                 tab.url = isBlank ? "" : url;
-                if (!isBlank && !TextUtils.isEmpty(tab.externalAppBypassHost)) {
-                    final String locHost = ExternalAppOpener.normalizeHost(url);
-                    if (locHost == null
-                            || !ExternalAppOpener.sameNavigationSite(locHost, tab.externalAppBypassHost)) {
-                        tab.externalAppBypassHost = null;
-                    }
-                }
                 if (tab == host.getTabManager().getActiveTab()) {
                     activity.runOnUiThread(() -> host.onTabLocationChanged(tab, tab.url));
                 }
@@ -394,39 +364,19 @@ public final class BrowserDelegates {
             @Override
             public GeckoResult<AllowOrDeny> onLoadRequest(
                     GeckoSession sess, LoadRequest request) {
-                if (request == null) {
-                    return null;
-                }
                 final String uri = request.uri;
                 final String scheme = uriScheme(uri);
-                if (scheme == null) {
-                    tab.pendingLoadUrl = null;
-                    tab.isLoading = false;
-                    activity.runOnUiThread(() -> host.onNavigationDenied(tab));
-                    return GeckoResult.deny();
-                }
-                final boolean isWindowNav =
-                        request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NONE;
-                if (BROWSER_SCHEMES.contains(scheme)) {
+                if (scheme == null || BROWSER_SCHEMES.contains(scheme)) {
                     if ("file".equals(scheme)) {
                         if (!request.isDirectNavigation) {
                             final String triggerScheme = uriScheme(request.triggerUri);
                             if (!"file".equals(triggerScheme)) {
-                                tab.pendingLoadUrl = null;
-                                tab.isLoading = false;
-                                activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                                 return GeckoResult.deny();
                             }
                         }
                         if (isRestrictedFileUri(activity, uri)) {
-                            tab.pendingLoadUrl = null;
-                            tab.isLoading = false;
-                            activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                             return GeckoResult.deny();
                         }
-                    }
-                    if (!isWindowNav) {
-                        return null;
                     }
                     // [LAN] On Android 17+ a connection to the user's own network is
                     // blocked until "local network" access is granted, and the failure
@@ -446,8 +396,6 @@ public final class BrowserDelegates {
                         tab.pendingHttpsBypassHost = null;
                         tab.httpsUpgradeSourceUrl = null;
                         tab.httpsUpgradeTargetUrl = null;
-                        tab.httpsUpgradeFromPage = false;
-                        tab.httpsUpgradeTriggerUrl = null;
                         return null;
                     }
                     if (BrowserSettings.isHttpsOnlyMode(activity)
@@ -461,8 +409,6 @@ public final class BrowserDelegates {
                                 : HttpsOnlyController.toHttps(uri);
                         tab.httpsUpgradeSourceUrl = null;
                         tab.httpsUpgradeTargetUrl = null;
-                        tab.httpsUpgradeFromPage = false;
-                        tab.httpsUpgradeTriggerUrl = null;
                         tab.pendingHttpsBypassUrl = uri;
                         tab.pendingHttpsBypassHost = LocalAddress.hostOf(uri);
                         tab.hasLoadError = true;
@@ -477,23 +423,10 @@ public final class BrowserDelegates {
                         });
                         return GeckoResult.deny();
                     }
-                    final boolean matchingHttpsUpgrade = uri != null
-                            && tab.httpsUpgradeTargetUrl != null
-                            && uri.equals(tab.httpsUpgradeTargetUrl);
-                    final boolean upgradedPageNav = matchingHttpsUpgrade && tab.httpsUpgradeFromPage;
-                    final String upgradedTrigger = matchingHttpsUpgrade
-                            ? tab.httpsUpgradeTriggerUrl : null;
-                    if (matchingHttpsUpgrade) {
-                        tab.httpsUpgradeFromPage = false;
-                        tab.httpsUpgradeTriggerUrl = null;
-                    }
                     if (HttpsOnlyController.shouldUpgrade(activity, uri, tab.isPrivate)) {
                         final String upgraded = HttpsOnlyController.toHttps(uri);
                         tab.httpsUpgradeSourceUrl = uri;
                         tab.httpsUpgradeTargetUrl = upgraded;
-                        tab.httpsUpgradeFromPage = !request.isDirectNavigation;
-                        tab.httpsUpgradeTriggerUrl = request.triggerUri != null
-                                ? request.triggerUri : tab.url;
                         tab.pendingHttpsBypassUrl = null;
                         tab.pendingHttpsBypassHost = null;
                         tab.pendingLoadUrl = upgraded;
@@ -505,67 +438,20 @@ public final class BrowserDelegates {
                         });
                         return GeckoResult.deny();
                     }
-                    final boolean pageInitiatedNav = !request.isDirectNavigation || upgradedPageNav;
-                    final String effectiveTriggerUri = request.triggerUri != null
-                            ? request.triggerUri : upgradedTrigger;
                     // [DOWNLOAD] A link a PAGE started that points at a file (audio, video, text,
                     // archive ...) is a download, not something for the viewer or player to open.
                     // Typed addresses and loads the app starts itself are never touched.
                     if (DownloadPolicy.shouldInterceptNavigation(activity, uri,
-                            pageInitiatedNav && effectiveTriggerUri != null)) {
+                            !request.isDirectNavigation && request.triggerUri != null)) {
                         tab.pendingLoadUrl = null;
-                        tab.isLoading = false;
-                        final String referrer = effectiveTriggerUri;
-                        activity.runOnUiThread(() -> {
-                            if (tab == host.getTabManager().getActiveTab()) {
-                                host.setProgressBarVisible(false);
-                            }
-                            host.onDownloadLink(uri, referrer);
-                        });
+                        final String referrer = request.triggerUri;
+                        activity.runOnUiThread(() -> host.onDownloadLink(uri, referrer));
                         return GeckoResult.deny();
-                    }
-                    if (ExternalAppOpener.isHttpOrHttps(scheme)
-                            && pageInitiatedNav
-                            && BrowserSettings.getExternalLinksMode(activity)
-                                    != BrowserSettings.ExternalLinksMode.NEVER) {
-                        final String targetHost = ExternalAppOpener.normalizeHost(uri);
-                        final String triggerUrl = effectiveTriggerUri != null
-                                ? effectiveTriggerUri : tab.url;
-                        final String triggerHost = ExternalAppOpener.normalizeHost(triggerUrl);
-                        final boolean sameSiteAsTrigger = triggerHost != null
-                                && ExternalAppOpener.sameNavigationSite(targetHost, triggerHost);
-                        final boolean bypassedForTab = tab.externalAppBypassHost != null
-                                && ExternalAppOpener.sameNavigationSite(targetHost, tab.externalAppBypassHost);
-                        final boolean redirectBypassActive = request.isRedirect
-                                && tab.externalAppBypassUntilMs > 0L
-                                && android.os.SystemClock.elapsedRealtime() <= tab.externalAppBypassUntilMs;
-                        final boolean authFlow = ExternalAppOpener.isAuthOrOAuthFlow(uri, triggerUrl);
-                        if (targetHost != null && !sameSiteAsTrigger && !authFlow
-                                && !bypassedForTab && !redirectBypassActive) {
-                            final Uri parsedWebUri = ExternalAppOpener.parseSafeExternalUri(uri);
-                            if (parsedWebUri != null) {
-                                final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
-                                ExternalAppOpener.querySpecializedAppsAsync(activity, parsedWebUri, specializedApps -> {
-                                    if (specializedApps != null && !specializedApps.isEmpty()) {
-                                        host.handleExternalAppNavigation(tab, uri, specializedApps, decision);
-                                    } else {
-                                        decision.complete(AllowOrDeny.ALLOW);
-                                    }
-                                });
-                                return decision;
-                            }
-                        }
                     }
                     return null;   // null == ALLOW (unhandled)
                 }
                 tab.pendingLoadUrl = null;
-                tab.isLoading = false;
-                activity.runOnUiThread(() -> {
-                    if (tab == host.getTabManager().getActiveTab()) {
-                        host.setProgressBarVisible(false);
-                    }
-                    host.openExternalUriForTab(tab, uri);
-                });
+                activity.runOnUiThread(() -> host.openExternalUri(uri));
                 return GeckoResult.deny();
             }
 
@@ -578,8 +464,6 @@ public final class BrowserDelegates {
             public GeckoResult<String> onLoadError(
                     GeckoSession sess, String uri, WebRequestError error) {
                 tab.hasLoadError = true;
-                tab.isLoading = false;
-                tab.loadProgress = 0;
                 final String rawUri = sanitizeFailedUri(uri);
                 final String pendingFallback = sanitizeFailedUri(tab.pendingLoadUrl);
                 final String failedTarget = rawUri != null ? rawUri : pendingFallback;
@@ -607,8 +491,6 @@ public final class BrowserDelegates {
                     }
                     tab.httpsUpgradeSourceUrl = null;
                     tab.httpsUpgradeTargetUrl = null;
-                    tab.httpsUpgradeFromPage = false;
-                    tab.httpsUpgradeTriggerUrl = null;
                     if (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()) {
                         tab.pendingHttpsBypassUrl = httpFallbackUrl;
                         tab.pendingHttpsBypassHost = LocalAddress.hostOf(httpFallbackUrl);
@@ -635,8 +517,7 @@ public final class BrowserDelegates {
                         });
                     }
                     Log.w(TAG, "onLoadError failed", e);
-                    return GeckoResult.fromValue(
-                            ErrorPages.build(failedTarget, null, false, null));
+                    return null;   // previous behaviour: halt the load
                 }
             }
 

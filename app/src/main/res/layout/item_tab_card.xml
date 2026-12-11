@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- [TABS] One card in the tab switcher (see TabSwitcher.java). -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/card_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_tab_card"
@@ -79,17 +80,6 @@
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:scaleType="centerInside"
                 android:contentDescription="@string/cd_close_tab" />
-
-            <ImageView
-                android:id="@+id/card_drag_handle"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:padding="13dp"
-                android:src="@drawable/ic_drag_handle"
-                android:scaleType="centerInside"
-                android:alpha="0.8"
-                android:visibility="gone"
-                android:contentDescription="@string/cd_drag_tab" />
 
             <ImageView
                 android:id="@+id/card_select_check"

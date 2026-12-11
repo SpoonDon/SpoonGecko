@@ -19,7 +19,7 @@ import java.util.Locale;
  * [PDF] PDF viewing and saving.
  *
  *  - Viewing: GeckoView ships Mozilla's PDF viewer (pdf.js) but with it switched OFF, so a PDF
- *    link either did nothing useful or went straight to a download. {@link #enableViewer(android.content.Context)}
+ *    link either did nothing useful or went straight to a download. {@link #enableViewer()}
  *    switches it on; the viewer then opens PDFs inside the page, with its own zoom, search and
  *    Download button (that button reaches the app's downloader like any other download).
  *  - Saving: a PDF address is downloaded as the original file; any other page can be saved as a
@@ -43,6 +43,10 @@ final class PdfSupport {
      * exist. If the viewer does not appear the very first time after an update, close the app once
      * and open it again: Gecko registers the viewer when it starts.
      */
+    static void enableViewer() {
+        setViewerEnabled(true);
+    }
+
     static void enableViewer(android.content.Context context) {
         setViewerEnabled(BrowserSettings.isPdfViewerEnabled(context));
     }
@@ -78,7 +82,7 @@ final class PdfSupport {
         final String fromUrl = lastPathSegment(url);
         if (fromUrl != null && looksLikePdfUrl(url)) return cleanName(fromUrl);
         String base = title == null ? "" : title.trim();
-        if (base.isEmpty()) base = SuggestionRanker.hostOf(url);
+        if (base.isEmpty()) base = hostOf(url);
         if (base.isEmpty()) base = "page";
         base = cleanName(base);
         if (base.toLowerCase(Locale.ROOT).endsWith(".pdf")) return base;
@@ -136,6 +140,22 @@ final class PdfSupport {
         if (semi >= 0) seg = seg.substring(0, semi);                 // ;jsessionid=...
         if (seg.isEmpty()) return null;
         return new String(percentDecode(seg), StandardCharsets.UTF_8);
+    }
+
+    private static String hostOf(String url) {
+        if (url == null) return "";
+        final String lower = url.toLowerCase(Locale.ROOT);
+        if (!(lower.startsWith("http://") || lower.startsWith("https://"))) return "";
+        String rest = url.substring(url.indexOf("://") + 3);
+        int end = rest.length();
+        for (int i = 0; i < rest.length(); i++) {
+            final char c = rest.charAt(i);
+            if (c == '/' || c == '?' || c == '#') { end = i; break; }
+        }
+        rest = rest.substring(0, end);
+        final int at = rest.lastIndexOf('@');
+        if (at >= 0) rest = rest.substring(at + 1);
+        return rest.toLowerCase(Locale.ROOT).startsWith("www.") ? rest.substring(4) : rest;
     }
 
     private static byte[] percentDecode(String s) {

@@ -61,10 +61,6 @@ public class Tab {
     public String failedUrl;
     /** Latest URI explicitly requested on this tab while a load is pending. */
     public String pendingLoadUrl;
-    /** True while this tab is actively loading a page. */
-    public boolean isLoading = false;
-    /** Latest load progress (0-100) reported for this tab. */
-    public int loadProgress = 0;
     /** Last reported vertical scroll offset (px) from GeckoSession.ScrollDelegate. */
     public volatile int scrollY = 0;
     /**
@@ -96,13 +92,8 @@ public class Tab {
     /** Pending/last HTTPS-Only upgrade source and target URLs for loop-safe fallback handling. */
     public String httpsUpgradeSourceUrl;
     public String httpsUpgradeTargetUrl;
-    public boolean httpsUpgradeFromPage;
-    public String httpsUpgradeTriggerUrl;
     public String pendingHttpsBypassUrl;
     public String pendingHttpsBypassHost;
-    /** Host explicitly kept in-browser after "Continue in browser" on an external-app link prompt. */
-    public String externalAppBypassHost;
-    public long externalAppBypassUntilMs = 0L;
 
     public Tab(GeckoSession session) {
         this.session = session;

@@ -68,7 +68,7 @@ public final class TabGroup {
     public static String suggestTitleForUrl(String url) {
         if (url == null || url.trim().isEmpty()) return "";
         String host = LocalAddress.hostOf(url);
-        if (host == null || host.isEmpty()) return "";
+        if (host.isEmpty()) return "";
         if (host.startsWith("www.") && host.length() > 4) {
             host = host.substring(4);
         } else if (host.startsWith("m.") && host.length() > 2 && host.indexOf('.', 2) > 0) {

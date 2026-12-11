@@ -14,8 +14,7 @@ import androidx.room.PrimaryKey;
         tableName = "history_entries",
         indices = {
                 @Index(value = "url"),
-                @Index(value = "visited_at"),
-                @Index(name = "index_history_entries_url_visited_at_id", value = {"url", "visited_at", "id"})
+                @Index(value = "visited_at")
         }
 )
 public class HistoryEntity {

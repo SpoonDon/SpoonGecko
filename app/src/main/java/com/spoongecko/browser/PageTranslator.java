@@ -980,6 +980,6 @@ final class PageTranslator {
     }
 
     private int dp(int v) {
-        return BrowserDialogs.dp(activity, v);
+        return Math.round(v * activity.getResources().getDisplayMetrics().density);
     }
 }

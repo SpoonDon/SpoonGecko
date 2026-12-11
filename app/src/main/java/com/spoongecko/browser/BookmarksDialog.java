@@ -122,7 +122,7 @@ final class BookmarksDialog {
 
             if (selectBtn != null) {
                 selectBtn.setVisibility(none ? View.GONE : View.VISIBLE);
-                selectBtn.setText(sel ? activity.getString(R.string.action_done) : "Select");
+                selectBtn.setText(sel ? "Done" : "Select");
                 selectBtn.setBackgroundResource(sel ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
             }
             if (selectionBar != null) {
@@ -383,7 +383,7 @@ final class BookmarksDialog {
         subView.setText("Choose a time range or select specific bookmarks.");
         subView.setTextColor(0x99FFFFFF);
         subView.setTextSize(12);
-        subView.setTypeface(BrowserDialogs.interTypeface(activity));
+        subView.setTypeface(activity.getResources().getFont(R.font.inter));
         subView.setPadding(0, dp(4), 0, dp(12));
         content.addView(subView);
 
@@ -413,7 +413,7 @@ final class BookmarksDialog {
         pickSpecificBtn.setText("Choose specific bookmarks...");
         pickSpecificBtn.setTextColor(0xFF93C5FD);
         pickSpecificBtn.setTextSize(13);
-        pickSpecificBtn.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+        pickSpecificBtn.setTypeface(activity.getResources().getFont(R.font.inter), Typeface.BOLD);
         pickSpecificBtn.setGravity(Gravity.CENTER);
         pickSpecificBtn.setBackgroundResource(R.drawable.bg_glass_button);
         pickSpecificBtn.setClickable(true);
@@ -574,7 +574,7 @@ final class BookmarksDialog {
     }
 
     private int dp(int v) {
-        return BrowserDialogs.dp(activity, v);
+        return Math.round(v * activity.getResources().getDisplayMetrics().density);
     }
 
     private static final class RowViewHolder {

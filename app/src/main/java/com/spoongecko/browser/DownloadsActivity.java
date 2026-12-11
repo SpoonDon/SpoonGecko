@@ -690,6 +690,6 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     }
 
     private int dp(int v) {
-        return BrowserDialogs.dp(this, v);
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }

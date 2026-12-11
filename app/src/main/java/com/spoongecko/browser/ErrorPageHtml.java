@@ -2,7 +2,6 @@ package com.spoongecko.browser;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Renders the page shown when a load fails. Pure Java (no Android classes) so
@@ -73,14 +72,12 @@ final class ErrorPageHtml {
              .append(" (unsafe)</button>")
              .append("<div id=\"e\" hidden></div>");
         }
-        if (isSafeHttpUrl(m.altUrl)) {
-            final String safeAlt = m.altUrl.trim();
-            h.append("<a class=\"b\" href=\"").append(escape(safeAlt)).append("\">")
-             .append(escape(m.altLabel == null ? safeAlt : m.altLabel)).append("</a>");
+        if (m.altUrl != null) {
+            h.append("<a class=\"b\" href=\"").append(escape(m.altUrl)).append("\">")
+             .append(escape(m.altLabel == null ? m.altUrl : m.altLabel)).append("</a>");
         }
-        final boolean safeRetry = isSafeHttpUrl(m.retryUrl);
-        if (safeRetry) {
-            h.append("<a class=\"b p\" id=\"r\" href=\"").append(escape(m.retryUrl.trim()))
+        if (m.retryUrl != null && !m.retryUrl.isEmpty()) {
+            h.append("<a class=\"b p\" id=\"r\" href=\"").append(escape(m.retryUrl))
              .append("\">Try again</a></div>");
         } else {
             h.append("<button class=\"b p\" id=\"r\">Try again</button></div>");
@@ -88,7 +85,7 @@ final class ErrorPageHtml {
 
         // No dynamic data below this line.
         h.append("<script>");
-        if (!safeRetry) {
+        if (m.retryUrl == null || m.retryUrl.isEmpty()) {
             h.append("document.getElementById('r').addEventListener('click',function(){location.reload();});");
         }
         if (m.offerProceed) {
@@ -105,18 +102,6 @@ final class ErrorPageHtml {
         }
         h.append("</script></body></html>");
         return h.toString();
-    }
-
-    static boolean isSafeHttpUrl(String url) {
-        if (url == null) return false;
-        final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
-        for (int i = 0; i < trimmed.length(); i++) {
-            final char c = trimmed.charAt(i);
-            if (c <= 0x20 || c == 0x7F) return false;
-        }
-        final String lower = trimmed.toLowerCase(Locale.ROOT);
-        return lower.startsWith("https://") || lower.startsWith("http://");
     }
 
     static String escape(String s) {

@@ -88,7 +88,7 @@ public final class FindInPageController {
         input.setHintTextColor(0x5CFFFFFF);
         input.setTextColor(0xF5FFFFFF);
         input.setTextSize(14);
-        input.setTypeface(BrowserDialogs.interTypeface(activity));
+        input.setTypeface(activity.getResources().getFont(R.font.inter));
         input.setMaxLines(1);
         input.setSingleLine(true);
         input.setPadding(dp(14), 0, dp(14), 0);
@@ -122,7 +122,7 @@ public final class FindInPageController {
         bar.addView(input, inputLp);
 
         counter = new TextView(activity);
-        counter.setTypeface(BrowserDialogs.interTypeface(activity));
+        counter.setTypeface(activity.getResources().getFont(R.font.inter));
         counter.setTextColor(0x99FFFFFF);
         counter.setTextSize(12);
         counter.setGravity(Gravity.CENTER);
@@ -357,6 +357,6 @@ public final class FindInPageController {
     }
 
     private int dp(int v) {
-        return BrowserDialogs.dp(activity, v);
+        return Math.round(v * activity.getResources().getDisplayMetrics().density);
     }
 }

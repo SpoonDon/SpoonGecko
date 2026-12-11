@@ -1926,7 +1926,7 @@ final class FilePicker {
     }
 
     private int dp(int v) {
-        return BrowserDialogs.dp(activity, v);
+        return Math.round(v * activity.getResources().getDisplayMetrics().density);
     }
 
     private static void completeDismissed(FilePrompt prompt, GeckoResult<PromptResponse> result) {
@@ -2682,19 +2682,12 @@ final class FilePicker {
                     final AssetFileDescriptor afd =
                             cr.openTypedAssetFileDescriptor(source, targetMime, null);
                     if (afd != null) {
-                        boolean handedOff = false;
-                        try {
-                            final InputStream in = afd.createInputStream();
-                            if (in != null) {
-                                handedOff = true;
-                                return new ResolvedStream(in,
-                                        "*/*".equals(targetMime) ? null : targetMime, afd);
-                            }
-                        } finally {
-                            if (!handedOff) {
-                                try { afd.close(); } catch (IOException ignored) {}
-                            }
+                        final InputStream in = afd.createInputStream();
+                        if (in != null) {
+                            return new ResolvedStream(in,
+                                    "*/*".equals(targetMime) ? null : targetMime, afd);
                         }
+                        afd.close();
                     }
                 } catch (Throwable e) {
                     if (errOut != null) errOut.record("ContentResolver.openTypedAssetFileDescriptor", e);

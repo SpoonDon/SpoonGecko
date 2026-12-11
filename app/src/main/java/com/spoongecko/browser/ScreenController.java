@@ -235,22 +235,8 @@ public final class ScreenController {
     public void setProgress(int progress) {
         activity.runOnUiThread(() -> {
             if (progressBar == null) return;
-            if (progress >= 100) {
-                progressBar.setIndeterminate(false);
-                progressBar.setProgress(100);
-                progressBar.setVisibility(View.GONE);
-            } else if (progress <= 0) {
-                if (!progressBar.isIndeterminate()) {
-                    progressBar.setIndeterminate(true);
-                }
-                progressBar.setVisibility(View.VISIBLE);
-            } else {
-                if (progressBar.isIndeterminate()) {
-                    progressBar.setIndeterminate(false);
-                }
-                progressBar.setProgress(progress);
-                progressBar.setVisibility(View.VISIBLE);
-            }
+            progressBar.setProgress(progress);
+            progressBar.setVisibility(progress >= 100 ? View.GONE : View.VISIBLE);
         });
     }
 
@@ -258,12 +244,9 @@ public final class ScreenController {
         activity.runOnUiThread(() -> {
             if (progressBar == null) return;
             if (visible) {
-                if (!progressBar.isIndeterminate()) {
-                    progressBar.setIndeterminate(true);
-                }
+                progressBar.setIndeterminate(true);
                 progressBar.setVisibility(View.VISIBLE);
             } else {
-                progressBar.setIndeterminate(false);
                 progressBar.setVisibility(View.GONE);
             }
         });

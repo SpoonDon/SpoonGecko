@@ -41,7 +41,6 @@ final class TabGroupDialogs {
         void onCreateNewGroupWithTab();
         void onPickExistingGroup();
         void onRemoveFromGroup();
-        default void onRearrangeTabs() {}
     }
 
     private TabGroupDialogs() { }
@@ -358,16 +357,6 @@ final class TabGroupDialogs {
                                           TabManager tabManager,
                                           TabGroupActionCallbacks callbacks,
                                           Runnable onDismissTrack) {
-        return showTabCardGroupActions(activity, tab, tabManager, true, false, callbacks, onDismissTrack);
-    }
-
-    static Dialog showTabCardGroupActions(Activity activity,
-                                          Tab tab,
-                                          TabManager tabManager,
-                                          boolean groupsEnabled,
-                                          boolean showRearrange,
-                                          TabGroupActionCallbacks callbacks,
-                                          Runnable onDismissTrack) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed() || tab == null) {
             return null;
         }
@@ -382,43 +371,33 @@ final class TabGroupDialogs {
 
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.84f);
 
-        if (showRearrange) {
-            addActionRow(activity, content, R.drawable.ic_drag_handle,
-                    activity.getString(R.string.tab_switcher_rearrange), false, () -> {
+        addActionRow(activity, content, R.drawable.ic_tab_group,
+                activity.getString(R.string.tab_group_move_new), false, () -> {
+                    d.dismiss();
+                    if (callbacks != null) callbacks.onCreateNewGroupWithTab();
+                });
+
+        final List<TabGroup> compatibleGroups = tabManager.getGroups(tab.isPrivate);
+        boolean hasOtherGroup = false;
+        for (TabGroup g : compatibleGroups) {
+            if (!TextUtils.equals(g.id, tab.groupId)) {
+                hasOtherGroup = true;
+                break;
+            }
+        }
+        if (hasOtherGroup) {
+            addActionRow(activity, content, R.drawable.ic_new_tab,
+                    activity.getString(R.string.tab_switcher_add_to_group), false, () -> {
                         d.dismiss();
-                        if (callbacks != null) callbacks.onRearrangeTabs();
+                        if (callbacks != null) callbacks.onPickExistingGroup();
                     });
         }
-
-        if (groupsEnabled) {
-            addActionRow(activity, content, R.drawable.ic_tab_group,
-                    activity.getString(R.string.tab_group_move_new), false, () -> {
+        if (tabManager.getGroupForTab(tab) != null) {
+            addActionRow(activity, content, R.drawable.ic_close,
+                    activity.getString(R.string.tab_group_remove_tab), false, () -> {
                         d.dismiss();
-                        if (callbacks != null) callbacks.onCreateNewGroupWithTab();
+                        if (callbacks != null) callbacks.onRemoveFromGroup();
                     });
-
-            final List<TabGroup> compatibleGroups = tabManager.getGroups(tab.isPrivate);
-            boolean hasOtherGroup = false;
-            for (TabGroup g : compatibleGroups) {
-                if (!TextUtils.equals(g.id, tab.groupId)) {
-                    hasOtherGroup = true;
-                    break;
-                }
-            }
-            if (hasOtherGroup) {
-                addActionRow(activity, content, R.drawable.ic_new_tab,
-                        activity.getString(R.string.tab_switcher_add_to_group), false, () -> {
-                            d.dismiss();
-                            if (callbacks != null) callbacks.onPickExistingGroup();
-                        });
-            }
-            if (tabManager.getGroupForTab(tab) != null) {
-                addActionRow(activity, content, R.drawable.ic_close,
-                        activity.getString(R.string.tab_group_remove_tab), false, () -> {
-                            d.dismiss();
-                            if (callbacks != null) callbacks.onRemoveFromGroup();
-                        });
-            }
         }
 
         final TextView cancel = BrowserDialogs.glassButton(

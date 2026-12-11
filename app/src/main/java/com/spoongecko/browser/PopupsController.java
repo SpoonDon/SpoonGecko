@@ -50,10 +50,6 @@ public final class PopupsController {
         void onHome();
         default boolean canShare() { return true; }
         void onShare();
-        default boolean canOpenInExternalApp() { return false; }
-        default void onOpenInExternalApp() {}
-        default boolean canOpenExternalUrl(String url) { return false; }
-        default void onOpenExternalUrlInApp(String url) {}
         void onShowHistory();
         void onShowSettings();
         int activeDownloadCount();
@@ -153,11 +149,6 @@ public final class PopupsController {
         final String translateLabel = host.translateMenuLabel();
         if (translateLabel != null) {
             addMenuItem(container, R.drawable.ic_translate, translateLabel, null, false, false, host::onTranslateMenuAction);
-        }
-        if (host.canOpenInExternalApp()) {
-            addMenuItem(container, R.drawable.ic_open_in_app,
-                    activity.getString(R.string.menu_open_in_app),
-                    null, false, false, host::onOpenInExternalApp);
         }
 
         addDivider(container);
@@ -369,11 +360,6 @@ public final class PopupsController {
                         activity.getString(R.string.context_open_in_new_tab_group),
                         null, false, false, () -> host.onOpenInNewTabInGroup(link));
             }
-            if (host.canOpenExternalUrl(link)) {
-                addMenuItem(container, R.drawable.ic_open_in_app,
-                        activity.getString(R.string.context_open_link_in_app),
-                        null, false, false, () -> host.onOpenExternalUrlInApp(link));
-            }
             addMenuItem(container, R.drawable.ic_download, "Download link", null, false, false,
                     () -> host.onDownloadUrl(link));
             addMenuItem(container, R.drawable.ic_copy, "Copy link", null, false, false,
@@ -389,11 +375,6 @@ public final class PopupsController {
                 addMenuItem(container, R.drawable.ic_tab_group,
                         activity.getString(R.string.context_open_in_new_tab_group),
                         null, false, false, () -> host.onOpenInNewTabInGroup(src));
-            }
-            if ((!hasLink || !src.equals(link)) && host.canOpenExternalUrl(src)) {
-                addMenuItem(container, R.drawable.ic_open_in_app,
-                        activity.getString(R.string.menu_open_in_app),
-                        null, false, false, () -> host.onOpenExternalUrlInApp(src));
             }
             addMenuItem(container, R.drawable.ic_download, "Download", null, false, false,
                     () -> host.onDownloadUrl(src));
@@ -475,7 +456,7 @@ public final class PopupsController {
 
         final TextView tv = new TextView(activity);
         tv.setText(label);
-        tv.setTypeface(BrowserDialogs.interTypeface(activity));
+        tv.setTypeface(activity.getResources().getFont(R.font.inter));
         tv.setTextSize(12);
         tv.setTextColor(0x99FFFFFF);
         tv.setSingleLine(true);
@@ -541,7 +522,7 @@ public final class PopupsController {
         if (badgeText != null && !badgeText.isEmpty()) {
             final TextView badge = new TextView(activity);
             badge.setText(badgeText);
-            badge.setTypeface(BrowserDialogs.interTypeface(activity),
+            badge.setTypeface(activity.getResources().getFont(R.font.inter),
                     android.graphics.Typeface.BOLD);
             badge.setTextSize(10);
             badge.setTextColor(badgeAccentBlue ? 0xFF64B5FF : 0x99FFFFFF);
@@ -591,6 +572,6 @@ public final class PopupsController {
     }
 
     private int dp(int px) {
-        return BrowserDialogs.dp(activity, px);
+        return Math.round(px * activity.getResources().getDisplayMetrics().density);
     }
 }

@@ -115,11 +115,9 @@ public final class ExtensionManager {
     private static final String KEY_AUTO_UPDATE = "ext_autoupdate";
     private static final String KEY_LAST_CHECK = "ext_last_check";
     private static final String KEY_INSTALL_URLS = "ext_install_urls";
-    private static final String KEY_GECKO_YAML_SIG = "gecko_yaml_sig";
     private static final String UNIQUE_WORK_NAME = "spoongecko-extension-updates";
     private static final long STARTUP_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
     private static final long BACKGROUND_CHECK_PERIOD_HOURS = 12L;
-    private static final long TEMP_XPI_MAX_AGE_MS = 60L * 60L * 1000L;
 
     private static final ExtensionManager INSTANCE = new ExtensionManager();
 
@@ -149,7 +147,6 @@ public final class ExtensionManager {
     private WebExtensionController controller;
     private WebExtension dropHelperExtension;
     private boolean installingDropHelper = false;
-    private boolean staleTempXpiCleaned = false;
     private Host host;
     private Activity currentActivity;
     private Activity pendingPopupActivity;
@@ -184,24 +181,35 @@ public final class ExtensionManager {
                     .contentBlocking(new ContentBlocking.Settings.Builder()
                             .enhancedTrackingProtectionLevel(BrowserSettings.getTrackingLevel(app).etpLevel)
                             .build())
-                    .trustedRecursiveResolverMode(BrowserSettings.effectiveTrrMode(app))
+                    .trustedRecursiveResolverMode(BrowserSettings.getDohMode(app).trrMode)
+                    // [PERF] Keep Fission off on mobile: Reddit and other infinite-scroll feeds
+                    // embed many cross-origin iframes (RedGIFs, Imgur, YouTube, ads) which spawn
+                    // separate child processes and duplicate SurfaceCache/JS heaps when Fission is on.
+                    .fissionEnabled(false)
                     .lowMemoryDetection(true)
                     .remoteDebuggingEnabled(false)
                     // --- WebExtensions ---
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs
                     .extensionsProcessEnabled(true)  // run extensions in their own process
+                    // [UPLOAD] + [PERF] Runtime-wide Gecko preferences loaded at startup via geckoview.yaml:
+                    //  - allow <input type=file> pickers in single-tab GeckoView embeds
+                    //  - discard off-screen decoded & animated image frames promptly and unmap shared
+                    //    surfaces so infinite-scroll image/GIF feeds don't exhaust memory/shmem
+                    //  - suspend off-screen background video decoders (Reddit GIF loops use <video>)
+                    //  - cap bfcache retained pages to limit historical DOM/image memory
                     .configFilePath(getGeckoRuntimeConfig(app))
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);
             BrowserSettings.applyDnsPrefs(app);
             BrowserSettings.applyAutoplayPrefs(app);
+            BrowserSettings.clearStoredAutoplayPermissions(em.runtime);
         }
         return em.runtime;
     }
 
     /**
-     * Writes geckoview.yaml into the cache dir on startup so Gecko reads
-     * upload-picker and runtime preferences before any page loads.
+     * Writes geckoview.yaml into the cache dir on every startup so Gecko reads
+     * upload-picker and memory/media-discard preferences before any page loads.
      * Returns the file path, or null if it could not be written.
      */
     private static String getGeckoRuntimeConfig(Context context) {
@@ -210,23 +218,48 @@ public final class ExtensionManager {
             Log.w(TAG, "could not create " + dir);
             return null;
         }
-        final File yaml = new File(dir, "geckoview.yaml");
-        final String yamlSig = "v3";
-        final SharedPreferences yamlPrefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        if (yaml.isFile() && yaml.length() > 0L
-                && yamlSig.equals(yamlPrefs.getString(KEY_GECKO_YAML_SIG, ""))) {
-            return yaml.getAbsolutePath();
+        final ActivityManager am =
+                (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        boolean lowRamTier = false;
+        boolean midRamTier = false;
+        if (am != null) {
+            am.getMemoryInfo(mi);
+            lowRamTier = am.isLowRamDevice()
+                    || (mi.totalMem > 0L && mi.totalMem <= 4_500_000_000L);
+            midRamTier = !lowRamTier
+                    && mi.totalMem > 0L && mi.totalMem <= 8_500_000_000L;
         }
+        final int surfaceCacheMaxKb = lowRamTier ? 98304 : (midRamTier ? 196608 : 327680);
+        final int surfaceExpireMs = lowRamTier ? 5000 : (midRamTier ? 10000 : 12000);
+        final int processCount = lowRamTier ? 1 : (midRamTier ? 2 : 3);
+        final int bfcacheViewers = lowRamTier ? 0 : 1;
+        final int memCacheKb = lowRamTier ? 16384 : (midRamTier ? 32768 : 65536);
+        final int jsHighWaterMb = lowRamTier ? 32 : (midRamTier ? 64 : 96);
+        final File yaml = new File(dir, "geckoview.yaml");
         try (java.io.FileWriter w = new java.io.FileWriter(yaml, false)) {
             w.write("prefs:\n"
                     + "  browser.disable_pickers_background_tabs: false\n"
                     + "  browser.zoom.siteSpecific: false\n"
                     + "  browser.zoom.updateBackgroundTabs: false\n"
+                    + "  media.geckoview.autoplay.request: false\n"
+                    + "  media.autoplay.default: " + BrowserSettings.geckoAutoplayDefault(context) + "\n"
+                    + "  media.autoplay.blocking_policy: "
+                    + BrowserSettings.geckoAutoplayBlockingPolicy(context) + "\n"
+                    + "  image.mem.discardable: true\n"
+                    + "  image.mem.animated.discardable: true\n"
+                    + "  image.mem.shared.unmap.force: true\n"
+                    + "  image.mem.shared.unmap.min_expiration_ms: " + surfaceExpireMs + "\n"
+                    + "  image.mem.surfacecache.min_expiration_ms: " + surfaceExpireMs + "\n"
+                    + "  image.mem.surfacecache.max_size_kb: " + surfaceCacheMaxKb + "\n"
+                    + "  browser.cache.memory.capacity: " + memCacheKb + "\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
-                    + "  media.block-autoplay-until-in-foreground: false\n"
-                    + "  media.autoplay.blocking_policy: 0\n"
+                    + "  browser.sessionhistory.max_total_viewers: " + bfcacheViewers + "\n"
+                    + "  dom.ipc.processCount: " + processCount + "\n"
+                    + "  dom.ipc.processPrelaunch.enabled: false\n"
+                    + "  javascript.options.mem.high_water_mark: " + jsHighWaterMb + "\n"
+                    + "  javascript.options.mem.gc_incremental_slice_ms: 4\n"
                     + "  datareporting.policy.dataSubmissionEnabled: false\n"
                     + "  datareporting.healthreport.uploadEnabled: false\n"
                     + "  toolkit.telemetry.enabled: false\n"
@@ -243,22 +276,25 @@ public final class ExtensionManager {
                     + "  app.shield.optoutstudies.enabled: false\n"
                     + "  browser.discovery.enabled: false\n"
                     + "  browser.ping-centre.telemetry: false\n"
-                    + "  breakpad.reportURL: \"\"\n");
+                    + "  breakpad.reportURL: \"\"\n"
+                    + "  network.captive-portal-service.enabled: false\n"
+                    + "  network.connectivity-service.enabled: false\n"
+                    + "  network.prefetch-next: false\n"
+                    + "  network.predictor.enabled: false\n"
+                    + "  network.dns.disablePrefetch: true\n"
+                    + "  network.http.speculative-parallel-limit: 0\n");
         } catch (Exception e) {
             Log.w(TAG, "could not write " + yaml, e);
             return null;
         }
-        yamlPrefs.edit().putString(KEY_GECKO_YAML_SIG, yamlSig).apply();
         return yaml.getAbsolutePath();
     }
+
+    public boolean isInitialized() { return controller != null; }
 
     /** Idempotent: registers all delegates and refreshes the extension list. */
     public synchronized void initialize(Context context) {
         if (appContext == null) appContext = context.getApplicationContext();
-        if (!staleTempXpiCleaned) {
-            staleTempXpiCleaned = true;
-            cleanStaleTempXpis(appContext);
-        }
         if (controller == null) {
             controller = ensureRuntime(appContext).getWebExtensionController();
             controller.setPromptDelegate(promptDelegate);
@@ -502,46 +538,13 @@ public final class ExtensionManager {
                 || "extension".equals(scheme);
     }
 
-    private static String normalizeHttpsInstallUrl(String url) {
-        if (url == null) return null;
-        String trimmed = url.trim();
-        if (trimmed.regionMatches(true, 0, "http://addons.mozilla.org/", 0, 26)) {
-            trimmed = "https://" + trimmed.substring(7);
-        }
-        return isHttpsUrl(trimmed) ? trimmed : null;
-    }
-
-    private static void deleteTempXpi(File xpi) {
-        if (xpi == null || !xpi.exists()) return;
-        if (!xpi.delete()) {
-            Log.w(TAG, "failed to delete temporary xpi: " + xpi.getName());
-        }
-    }
-
-    private static void cleanStaleTempXpis(Context context) {
-        if (context == null) return;
-        final File cacheDir = context.getCacheDir();
-        if (cacheDir == null || !cacheDir.isDirectory()) return;
-        final File[] files = cacheDir.listFiles();
-        if (files == null) return;
-        final long cutoff = System.currentTimeMillis() - TEMP_XPI_MAX_AGE_MS;
-        for (File f : files) {
-            if (f != null && f.isFile()) {
-                final String name = f.getName();
-                if (name.startsWith("ext-") && name.endsWith(".xpi") && f.lastModified() < cutoff) {
-                    deleteTempXpi(f);
-                }
-            }
-        }
-    }
-
     public void installFromUrl(String url, GeckoResult.Consumer<WebExtension> onDone) {
         if (controller == null || url == null || url.trim().isEmpty()) {
             if (onDone != null) onDone.accept(null);
             return;
         }
-        final String target = normalizeHttpsInstallUrl(url);
-        if (target == null) {
+        final String target = url.trim();
+        if (!isHttpsUrl(target)) {
             toast("Only https:// extension URLs are supported");
             if (onDone != null) onDone.accept(null);
             return;
@@ -563,7 +566,10 @@ public final class ExtensionManager {
     /** Installs a local .xpi copied into the app cache dir (file:// install). */
     public void installFromFile(File xpi, GeckoResult.Consumer<WebExtension> onDone) {
         if (controller == null || xpi == null || !xpi.exists()) {
-            deleteTempXpi(xpi);
+            if (xpi != null && xpi.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                xpi.delete();
+            }
             if (onDone != null) onDone.accept(null);
             return;
         }
@@ -571,12 +577,12 @@ public final class ExtensionManager {
         controller.install(uri, WebExtensionController.INSTALLATION_METHOD_FROM_FILE)
                 .accept(ext -> {
                     if (ext != null) attachDelegates(ext);
-                    deleteTempXpi(xpi);
+                    xpi.delete();
                     if (onDone != null) onDone.accept(ext);
                 }, error -> {
                     Log.w(TAG, "extension install from file failed: " + installErrorText(error));
                     toast("Install failed: " + installErrorText(error));
-                    deleteTempXpi(xpi);
+                    xpi.delete();
                     if (onDone != null) onDone.accept(null);
                 });
     }
@@ -805,21 +811,20 @@ public final class ExtensionManager {
     public String getInstallUrl(WebExtension ext) {
         try {
             JSONObject map = new JSONObject(prefs().getString(KEY_INSTALL_URLS, "{}"));
-            final String recorded = normalizeHttpsInstallUrl(map.optString(ext.id, ""));
-            if (recorded != null) return recorded;
+            String recorded = map.optString(ext.id, "");
+            if (isHttpUrl(recorded)) return recorded;
         } catch (Exception ignored) {}
-        if (ext.metaData != null) {
-            return normalizeHttpsInstallUrl(ext.metaData.downloadUrl);
+        if (ext.metaData != null && isHttpUrl(ext.metaData.downloadUrl)) {
+            return ext.metaData.downloadUrl;
         }
         return null;
     }
 
     private void recordInstallUrl(String id, String url) {
-        final String safeUrl = normalizeHttpsInstallUrl(url);
-        if (id == null || safeUrl == null) return;  // file:// and non-HTTPS URLs are not portable
+        if (id == null || !isHttpUrl(url)) return;  // file:// is not portable
         try {
             JSONObject map = new JSONObject(prefs().getString(KEY_INSTALL_URLS, "{}"));
-            map.put(id, safeUrl);
+            map.put(id, url);
             prefs().edit().putString(KEY_INSTALL_URLS, map.toString()).apply();
         } catch (Exception e) {
             Log.w(TAG, "recordInstallUrl failed", e);
@@ -849,7 +854,7 @@ public final class ExtensionManager {
             return;
         }
         final String id = o.optString("id", "");
-        final String url = normalizeHttpsInstallUrl(o.optString("url", ""));
+        final String url = o.optString("url", "");
         final boolean wantEnabled = o.optBoolean("enabled", true);
         final String name = o.optString("name", id);
 
@@ -864,7 +869,7 @@ public final class ExtensionManager {
             }
             return;
         }
-        if (url == null) {
+        if (!isHttpsUrl(url)) {
             restoreNext(entries, index + 1, restored, failed + 1,
                     failures + name + ": invalid or insecure download URL\n", callback);
             return;
@@ -975,9 +980,6 @@ public final class ExtensionManager {
             new WebExtensionController.ExtensionProcessDelegate() {
         @Override public void onDisabledProcessSpawning() {
             Activity activity = currentActivity;
-            if (!isUiAvailable(activity)) {
-                activity = MainActivity.getTopActiveWindow();
-            }
             if (!isUiAvailable(activity) || controller == null) return;
             LinearLayout content = dialogContent(activity, 20);
             TextView title = new TextView(activity);
@@ -1846,10 +1848,10 @@ public final class ExtensionManager {
                     GeckoSession session, LoadRequest request) {
                 final String uri = request != null ? request.uri : null;
                 final String scheme = uriScheme(uri);
-                if (scheme == null || "file".equals(scheme)) {
+                if ("file".equals(scheme)) {
                     return GeckoResult.deny();
                 }
-                if (POPUP_BROWSER_SCHEMES.contains(scheme)) {
+                if (scheme == null || POPUP_BROWSER_SCHEMES.contains(scheme)) {
                     if (LocalNetworkAccess.needsPermissionFor(activity, uri)) {
                         if (activity instanceof MainActivity) {
                             main.post(() -> ((MainActivity) activity).requestLocalNetworkAccess(uri));
@@ -2016,16 +2018,11 @@ public final class ExtensionManager {
         Host h = host;
         if (h != null) {
             h.openExtensionTab(trimmed, true);
-        } else if (appContext != null) {
+        } else if (appContext != null && isHttpUrl(trimmed)) {
             try {
-                final Intent intent = MainActivity.markInternalIntent(
-                        new Intent(appContext, MainActivity.class)
-                                .putExtra(MainActivity.EXTRA_INITIAL_URL, trimmed)
-                                .putExtra(MainActivity.EXTRA_OPEN_MODE, MainActivity.OPEN_MODE_NEW_TAB)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                        | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                appContext.startActivity(intent);
+                appContext.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (Exception e) {
                 Log.w(TAG, "open url failed", e);
             }
@@ -2293,6 +2290,6 @@ public final class ExtensionManager {
     }
 
     private static int dp(Context c, int v) {
-        return BrowserDialogs.dp(c, v);
+        return Math.round(v * c.getResources().getDisplayMetrics().density);
     }
 }

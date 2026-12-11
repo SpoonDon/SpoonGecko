@@ -5,15 +5,12 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Lightweight GitHub Releases API client for SpoonDon/SpoonGecko.
@@ -141,44 +138,13 @@ final class AppUpdateClient {
         }
     }
 
-    interface ApkProgressListener {
-        void onProgress(long bytesDownloaded, long totalBytes, long speedBytesPerSec);
-    }
-
-    static final class ApkDownloadResult {
-        final boolean success;
-        final boolean cancelled;
-        final String errorMessage;
-
-        private ApkDownloadResult(boolean success, boolean cancelled, String errorMessage) {
-            this.success = success;
-            this.cancelled = cancelled;
-            this.errorMessage = errorMessage;
-        }
-
-        static ApkDownloadResult ok() {
-            return new ApkDownloadResult(true, false, null);
-        }
-
-        static ApkDownloadResult cancelled() {
-            return new ApkDownloadResult(false, true, null);
-        }
-
-        static ApkDownloadResult error(String message) {
-            return new ApkDownloadResult(false, false, message);
-        }
-    }
-
-    private static final int APK_READ_TIMEOUT_MS = 30_000;
-    private static final int MAX_REDIRECTS = 8;
-
     private AppUpdateClient() {}
 
     static FetchResult fetchLatestRelease(String installedVersion, String ifNoneMatchEtag,
                                             String[] deviceAbis) {
-        final String cleanVer = sanitizeHeaderValue(installedVersion);
-        final String uaVer = cleanVer.isEmpty() ? "0.0.1" : cleanVer;
-        final String trimmedEtag = sanitizeHeaderValue(ifNoneMatchEtag);
+        final String uaVer = (installedVersion == null || installedVersion.trim().isEmpty())
+                ? "0.0.1" : installedVersion.trim();
+        final String trimmedEtag = ifNoneMatchEtag == null ? "" : ifNoneMatchEtag.trim();
         HttpURLConnection conn = null;
         try {
             URL currentUrl = new URL(GITHUB_LATEST_RELEASE_URL);
@@ -375,17 +341,6 @@ final class AppUpdateClient {
         }
     }
 
-    private static String sanitizeHeaderValue(String raw) {
-        if (raw == null) return "";
-        final StringBuilder sb = new StringBuilder(raw.length());
-        for (int i = 0; i < raw.length(); i++) {
-            final char c = raw.charAt(i);
-            if (c <= 0x1F || c == 0x7F) continue;
-            sb.append(c);
-        }
-        return sb.toString().trim();
-    }
-
     private static String readFully(InputStream in) throws IOException {
         if (in == null) return "";
         final ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -402,152 +357,5 @@ final class AppUpdateClient {
             }
         }
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    static ApkDownloadResult downloadApkToFile(
-            String apkUrl,
-            long expectedSizeBytes,
-            long maxBytes,
-            String installedVersion,
-            File destPartFile,
-            AtomicBoolean cancelled,
-            ApkProgressListener progressListener) {
-        if (!isTrustedGitHubUrl(apkUrl)) {
-            return ApkDownloadResult.error("Untrusted update download URL rejected");
-        }
-        if (destPartFile == null) {
-            return ApkDownloadResult.error("Invalid update file destination");
-        }
-
-        final String cleanVer = sanitizeHeaderValue(installedVersion);
-        final String uaVer = cleanVer.isEmpty() ? "0.0.1" : cleanVer;
-        HttpURLConnection conn = null;
-        try {
-            URL currentUrl = new URL(apkUrl.trim());
-            int redirects = 0;
-            int code;
-            while (true) {
-                if (cancelled != null && cancelled.get()) {
-                    return ApkDownloadResult.cancelled();
-                }
-                if (!isTrustedGitHubUrl(currentUrl.toString())) {
-                    return ApkDownloadResult.error("Untrusted update download redirect rejected");
-                }
-                conn = (HttpURLConnection) currentUrl.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                conn.setReadTimeout(APK_READ_TIMEOUT_MS);
-                conn.setUseCaches(false);
-                conn.setRequestProperty("Accept", "*/*");
-                conn.setRequestProperty("User-Agent", "SpoonGecko/" + uaVer + " (Android)");
-
-                code = conn.getResponseCode();
-                if (code == HttpURLConnection.HTTP_MOVED_PERM
-                        || code == HttpURLConnection.HTTP_MOVED_TEMP
-                        || code == HttpURLConnection.HTTP_SEE_OTHER
-                        || code == 307 || code == 308) {
-                    final String location = conn.getHeaderField("Location");
-                    conn.disconnect();
-                    conn = null;
-                    if (location == null || location.trim().isEmpty() || redirects >= MAX_REDIRECTS) {
-                        return ApkDownloadResult.error("Invalid update download redirect");
-                    }
-                    final URL nextUrl = new URL(currentUrl, location.trim());
-                    if (!isTrustedGitHubUrl(nextUrl.toString())) {
-                        return ApkDownloadResult.error("Untrusted update download redirect rejected");
-                    }
-                    currentUrl = nextUrl;
-                    redirects++;
-                    continue;
-                }
-                break;
-            }
-
-            if (cancelled != null && cancelled.get()) {
-                return ApkDownloadResult.cancelled();
-            }
-            if (code < 200 || code >= 300) {
-                return ApkDownloadResult.error("Download failed (HTTP " + code + ")");
-            }
-
-            final long contentLength = conn.getContentLengthLong();
-            final long totalBytes = contentLength > 0L ? contentLength : expectedSizeBytes;
-            if (maxBytes > 0L && totalBytes > maxBytes) {
-                return ApkDownloadResult.error("Update APK exceeds maximum allowed size");
-            }
-
-            final File parent = destPartFile.getParentFile();
-            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-                return ApkDownloadResult.error("Could not prepare internal update folder");
-            }
-
-            long downloaded = 0L;
-            long lastReportMs = 0L;
-            long speedWindowStartMs = android.os.SystemClock.elapsedRealtime();
-            long speedWindowBytes = 0L;
-            long currentSpeed = 0L;
-
-            if (progressListener != null) {
-                progressListener.onProgress(0L, totalBytes, 0L);
-            }
-
-            try (InputStream in = conn.getInputStream();
-                 FileOutputStream out = new FileOutputStream(destPartFile, false)) {
-                final byte[] buf = new byte[32768];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (cancelled != null && cancelled.get()) {
-                        return ApkDownloadResult.cancelled();
-                    }
-                    downloaded += n;
-                    if (maxBytes > 0L && downloaded > maxBytes) {
-                        return ApkDownloadResult.error("Update APK exceeds maximum allowed size");
-                    }
-                    out.write(buf, 0, n);
-
-                    final long now = android.os.SystemClock.elapsedRealtime();
-                    final long elapsedWindow = now - speedWindowStartMs;
-                    if (elapsedWindow >= 500L) {
-                        currentSpeed = ((downloaded - speedWindowBytes) * 1000L) / elapsedWindow;
-                        speedWindowStartMs = now;
-                        speedWindowBytes = downloaded;
-                    }
-                    if (progressListener != null && (now - lastReportMs >= 150L)) {
-                        lastReportMs = now;
-                        progressListener.onProgress(downloaded, totalBytes, currentSpeed);
-                    }
-                }
-                out.flush();
-            }
-
-            if (cancelled != null && cancelled.get()) {
-                return ApkDownloadResult.cancelled();
-            }
-            if (downloaded <= 0L) {
-                return ApkDownloadResult.error("Downloaded update file is empty");
-            }
-            if (contentLength > 0L && downloaded != contentLength) {
-                return ApkDownloadResult.error("Incomplete update download");
-            }
-            if (progressListener != null) {
-                progressListener.onProgress(downloaded, totalBytes > 0L ? totalBytes : downloaded, currentSpeed);
-            }
-            return ApkDownloadResult.ok();
-        } catch (IOException e) {
-            if (cancelled != null && cancelled.get()) {
-                return ApkDownloadResult.cancelled();
-            }
-            final String msg = e.getMessage();
-            return ApkDownloadResult.error(msg != null && !msg.trim().isEmpty()
-                    ? msg.trim() : "Network error during update download");
-        } catch (RuntimeException e) {
-            if (cancelled != null && cancelled.get()) {
-                return ApkDownloadResult.cancelled();
-            }
-            return ApkDownloadResult.error("Update download failed");
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
     }
 }

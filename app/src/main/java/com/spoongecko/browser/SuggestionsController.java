@@ -131,8 +131,8 @@ public final class SuggestionsController {
             final int[] availSize = computeParentAvailSize(v);
             final int availW = availSize[0];
             final int availH = availSize[1];
-            if ((availH > 0 && Math.abs(availH - lastParentAvailHeight) > 2)
-                    || (availW > 0 && Math.abs(availW - lastParentAvailWidth) > 2)) {
+            if ((availH > 0 && availH != lastParentAvailHeight)
+                    || (availW > 0 && availW != lastParentAvailWidth)) {
                 v.removeCallbacks(fitHeightRunnable);
                 v.post(fitHeightRunnable);
             }
@@ -271,7 +271,7 @@ public final class SuggestionsController {
             }
         }
 
-        final int measureWidth = parentInnerWidth > 0 ? parentInnerWidth : list.getWidth();
+        final int measureWidth = list.getWidth() > 0 ? list.getWidth() : parentInnerWidth;
         final int widthSpec = View.MeasureSpec.makeMeasureSpec(
                 Math.max(0, measureWidth),
                 measureWidth > 0 ? View.MeasureSpec.EXACTLY : View.MeasureSpec.UNSPECIFIED);
@@ -286,7 +286,7 @@ public final class SuggestionsController {
         }
         final ViewGroup.LayoutParams lp = list.getLayoutParams();
         final int target = total == 0 ? maxAllowed : Math.min(total, maxAllowed);
-        if (lp != null && Math.abs(lp.height - target) > 2) {
+        if (lp.height != target) {
             lp.height = target;
             list.setLayoutParams(lp);
         }

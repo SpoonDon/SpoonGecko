@@ -97,4 +97,8 @@ final class DownloadRequest {
         return new DownloadRequest(uri, referrer, null, null, filename, method, headers,
                 body, allowHttpErrors, -1L, null, null, false);
     }
+
+    boolean isRetryable() {
+        return stream == null && body == null && (method == null || "GET".equalsIgnoreCase(method));
+    }
 }

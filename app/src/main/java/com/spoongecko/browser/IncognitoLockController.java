@@ -122,6 +122,11 @@ final class IncognitoLockController {
         }
     }
 
+    static void forceLock() {
+        clearPendingAuthState();
+        unlockedThisSession = false;
+    }
+
     static boolean handleActivityResult(int requestCode, int resultCode) {
         if (requestCode != REQ_INCOGNITO_UNLOCK) return false;
         clearPendingAuthState();
