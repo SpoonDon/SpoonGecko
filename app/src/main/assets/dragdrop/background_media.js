@@ -69,18 +69,23 @@
     return isXray ? new pageWin.Object() : {};
   }
 
-  const docProto = pageWin.Document && pageWin.Document.prototype;
-  const origHiddenDesc = !isXray && docProto ? Object.getOwnPropertyDescriptor(docProto, "hidden") : null;
-  const origVisDesc = !isXray && docProto ? Object.getOwnPropertyDescriptor(docProto, "visibilityState") : null;
-  const origWebkitHiddenDesc = !isXray && docProto ? Object.getOwnPropertyDescriptor(docProto, "webkitHidden") : null;
-  const origWebkitVisDesc = !isXray && docProto ? Object.getOwnPropertyDescriptor(docProto, "webkitVisibilityState") : null;
-  const origMozHiddenDesc = !isXray && docProto ? Object.getOwnPropertyDescriptor(docProto, "mozHidden") : null;
+  // Read native getters from the content script's Xray Document.prototype (or saved pre-patch
+  // descriptors if non-Xray) so calling nativeHidden() never recurses into our page getter.
+  const xrayDocProto = typeof Document !== "undefined" ? Document.prototype : null;
+  const pageDocProto = pageWin.Document && pageWin.Document.prototype;
+  const nativeHiddenDesc = xrayDocProto
+    ? Object.getOwnPropertyDescriptor(xrayDocProto, "hidden")
+    : (pageDocProto ? Object.getOwnPropertyDescriptor(pageDocProto, "hidden") : null);
+  const nativeVisDesc = xrayDocProto
+    ? Object.getOwnPropertyDescriptor(xrayDocProto, "visibilityState")
+    : (pageDocProto ? Object.getOwnPropertyDescriptor(pageDocProto, "visibilityState") : null);
 
-  const origHiddenGet = origHiddenDesc && typeof origHiddenDesc.get === "function" ? origHiddenDesc.get : null;
-  const origVisGet = origVisDesc && typeof origVisDesc.get === "function" ? origVisDesc.get : null;
-  const origWebkitHiddenGet = origWebkitHiddenDesc && typeof origWebkitHiddenDesc.get === "function" ? origWebkitHiddenDesc.get : null;
-  const origWebkitVisGet = origWebkitVisDesc && typeof origWebkitVisDesc.get === "function" ? origWebkitVisDesc.get : null;
-  const origMozHiddenGet = origMozHiddenDesc && typeof origMozHiddenDesc.get === "function" ? origMozHiddenDesc.get : null;
+  const origHiddenGet = nativeHiddenDesc && typeof nativeHiddenDesc.get === "function"
+    ? nativeHiddenDesc.get
+    : null;
+  const origVisGet = nativeVisDesc && typeof nativeVisDesc.get === "function"
+    ? nativeVisDesc.get
+    : null;
 
   function nativeHidden() {
     try {
@@ -107,27 +112,6 @@
       if (first) trackedMedia.delete(first);
     }
     trackedMedia.add(el);
-    try {
-      el.addEventListener("ended", () => {
-        lastMediaEndedAt = Date.now();
-        manualForegroundPause = false;
-      }, true);
-      el.addEventListener("play", () => {
-        lastMediaPlayAt = Date.now();
-        manualForegroundPause = false;
-      }, true);
-      el.addEventListener("playing", () => {
-        lastMediaPlayAt = Date.now();
-        manualForegroundPause = false;
-      }, true);
-      el.addEventListener("pause", () => {
-        try {
-          if (!nativeHidden() && !el.ended) {
-            manualForegroundPause = true;
-          }
-        } catch (ignored) {}
-      }, true);
-    } catch (ignored) {}
   }
 
   function isElementPlaying(el) {
@@ -171,8 +155,8 @@
       ? pageWin.Object.defineProperty
       : Object.defineProperty;
     const targets = [];
-    if (docProto) targets.push(docProto);
     if (pageWin.document) targets.push(pageWin.document);
+    if (pageDocProto) targets.push(pageDocProto);
     for (let i = 0; i < targets.length; i++) {
       try {
         const desc = toPageObj();
@@ -192,56 +176,39 @@
   defineDocGetter("visibilityState", function () {
     return shouldKeepVisible() ? "visible" : nativeVisibilityState();
   });
-  defineDocGetter("webkitHidden", function () {
-    if (shouldKeepVisible()) return false;
-    try {
-      if (isXray && "webkitHidden" in document) return !!document.webkitHidden;
-      if (origWebkitHiddenGet) return !!origWebkitHiddenGet.call(document);
-    } catch (ignored) {}
-    return nativeHidden();
-  });
-  defineDocGetter("webkitVisibilityState", function () {
-    if (shouldKeepVisible()) return "visible";
-    try {
-      if (isXray && "webkitVisibilityState" in document) return document.webkitVisibilityState;
-      if (origWebkitVisGet) return origWebkitVisGet.call(document);
-    } catch (ignored) {}
-    return nativeVisibilityState();
-  });
-  defineDocGetter("mozHidden", function () {
-    if (shouldKeepVisible()) return false;
-    try {
-      if (isXray && "mozHidden" in document) return !!document.mozHidden;
-      if (origMozHiddenGet) return !!origMozHiddenGet.call(document);
-    } catch (ignored) {}
-    return nativeHidden();
-  });
 
-  // Hook HTMLMediaElement.prototype.play so off-DOM `new Audio()` instances are tracked too.
+  // Only patch vendor-prefixed visibility properties if the page/engine actually exposes them.
   try {
-    const mediaProto = pageWin.HTMLMediaElement && pageWin.HTMLMediaElement.prototype;
-    const origPlay = mediaProto && typeof mediaProto.play === "function" ? mediaProto.play : null;
-    if (mediaProto && origPlay) {
-      const defProp = (pageWin.Object && pageWin.Object.defineProperty)
-        ? pageWin.Object.defineProperty
-        : Object.defineProperty;
-      const desc = toPageObj();
-      desc.value = toPageFn(function () {
+    if ("webkitHidden" in document) {
+      const origWebkitHiddenDesc = xrayDocProto
+        ? Object.getOwnPropertyDescriptor(xrayDocProto, "webkitHidden")
+        : null;
+      const origWebkitHiddenGet = origWebkitHiddenDesc && origWebkitHiddenDesc.get;
+      defineDocGetter("webkitHidden", function () {
+        if (shouldKeepVisible()) return false;
         try {
-          lastMediaPlayAt = Date.now();
-          manualForegroundPause = false;
-          trackElement(this);
+          if (isXray) return !!document.webkitHidden;
+          if (origWebkitHiddenGet) return !!origWebkitHiddenGet.call(document);
         } catch (ignored) {}
-        return origPlay.apply(this, arguments);
+        return nativeHidden();
       });
-      desc.writable = true;
-      desc.configurable = true;
-      desc.enumerable = true;
-      defProp(mediaProto, "play", desc);
+    }
+    if ("webkitVisibilityState" in document) {
+      const origWebkitVisDesc = xrayDocProto
+        ? Object.getOwnPropertyDescriptor(xrayDocProto, "webkitVisibilityState")
+        : null;
+      const origWebkitVisGet = origWebkitVisDesc && origWebkitVisDesc.get;
+      defineDocGetter("webkitVisibilityState", function () {
+        if (shouldKeepVisible()) return "visible";
+        try {
+          if (isXray) return document.webkitVisibilityState;
+          if (origWebkitVisGet) return origWebkitVisGet.call(document);
+        } catch (ignored) {}
+        return nativeVisibilityState();
+      });
     }
   } catch (ignored) {}
 
-  // Capture DOM media lifecycle events across the document.
   function isMediaNode(target) {
     if (!target) return false;
     const tag = target.tagName;
@@ -285,27 +252,20 @@
     } catch (ignored) {}
   }, true);
 
-  // Stop page visibilitychange listeners from pausing mobile players or blocking autoplay.
-  const onVisibilityEvent = toPageFn(function (e) {
+  // Stop visibilitychange listeners on window/document in capture phase when media is active.
+  function onVisibilityEvent(e) {
     try {
       if (hasActiveMedia()) {
-        if (nativeHidden()) {
-          e.stopImmediatePropagation();
-        }
+        e.stopImmediatePropagation();
       }
     } catch (ignored) {}
-  });
+  }
 
-  const visEvents = ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange"];
-  for (let i = 0; i < visEvents.length; i++) {
-    try {
-      pageWin.addEventListener(visEvents[i], onVisibilityEvent, true);
-    } catch (ignored) {}
-    try {
-      if (pageWin.document) {
-        pageWin.document.addEventListener(visEvents[i], onVisibilityEvent, true);
-      }
-    } catch (ignored) {}
+  window.addEventListener("visibilitychange", onVisibilityEvent, true);
+  document.addEventListener("visibilitychange", onVisibilityEvent, true);
+  if ("webkitHidden" in document || "webkitVisibilityState" in document) {
+    window.addEventListener("webkitvisibilitychange", onVisibilityEvent, true);
+    document.addEventListener("webkitvisibilitychange", onVisibilityEvent, true);
   }
 
   // Keep YouTube's internal idle timestamp fresh while playing in background so it doesn't
