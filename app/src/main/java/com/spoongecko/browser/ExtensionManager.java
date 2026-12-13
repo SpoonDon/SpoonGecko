@@ -185,7 +185,8 @@ public final class ExtensionManager {
                             .enhancedTrackingProtectionLevel(BrowserSettings.getTrackingLevel(app).etpLevel)
                             .build())
                     .trustedRecursiveResolverMode(BrowserSettings.effectiveTrrMode(app))
-                    .lowMemoryDetection(true)
+                    .lowMemoryDetection(BrowserSettings.getRamPersistenceMode(app)
+                            != BrowserSettings.RamPersistenceMode.AGGRESSIVE)
                     .remoteDebuggingEnabled(false)
                     // --- WebExtensions ---
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs

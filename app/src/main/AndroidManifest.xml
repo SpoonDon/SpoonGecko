@@ -246,7 +246,7 @@
 
         <!-- Receives Android PackageInstaller session callbacks for self-updates. -->
         <receiver
-            android:name=".AppUpdateInstallReceiver"
+            android:name=".AppUpdateManager$InstallReceiver"
             android:exported="false" />
     </application>
 </manifest>

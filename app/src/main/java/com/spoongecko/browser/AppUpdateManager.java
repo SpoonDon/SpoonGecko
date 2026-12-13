@@ -7,6 +7,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -65,7 +66,40 @@ import java.util.function.Consumer;
  * scheduling, internal APK update downloads, signature verification, OEM-safe
  * unknown-apps permission recovery, and automatic PackageInstaller prompts.
  */
-final class AppUpdateManager {
+public final class AppUpdateManager {
+
+    /**
+     * Unexported receiver for Android {@link PackageInstaller} session commit callbacks
+     * during SpoonGecko's in-app self-update installation. Embedded here so builds do not
+     * depend on an extra top-level receiver file.
+     */
+    public static final class InstallReceiver extends BroadcastReceiver {
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (context == null || intent == null) return;
+            if (!ACTION_INSTALL_STATUS.equals(intent.getAction())) return;
+
+            final int sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+            final int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            final String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            final Intent confirmIntent = extractConfirmIntent(intent);
+
+            onPackageInstallerStatus(context, sessionId, status, message, confirmIntent);
+        }
+
+        private static Intent extractConfirmIntent(Intent intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                return intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+            }
+            return extractLegacyConfirmIntent(intent);
+        }
+
+        @SuppressWarnings("deprecation")
+        private static Intent extractLegacyConfirmIntent(Intent intent) {
+            return intent.getParcelableExtra(Intent.EXTRA_INTENT);
+        }
+    }
 
     private static final String TAG = "SpoonGecko";
     private static final String CHANNEL_ID = "spoongecko_app_updates";
@@ -1213,7 +1247,7 @@ final class AppUpdateManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 piFlags |= PendingIntent.FLAG_MUTABLE;
             }
-            final Intent statusIntent = new Intent(appCtx, AppUpdateInstallReceiver.class)
+            final Intent statusIntent = new Intent(appCtx, InstallReceiver.class)
                     .setAction(ACTION_INSTALL_STATUS)
                     .setPackage(appCtx.getPackageName());
             final PendingIntent callback = PendingIntent.getBroadcast(
