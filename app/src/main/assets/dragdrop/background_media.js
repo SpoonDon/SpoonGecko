@@ -5,28 +5,6 @@
   const pageWin = window.wrappedJSObject ? window.wrappedJSObject : window;
   const isXray = pageWin !== window && typeof exportFunction === "function";
 
-  const MEDIA_HOST_SUFFIXES = [
-    "youtube.com",
-    "youtu.be",
-    "youtube-nocookie.com",
-    "vimeo.com",
-    "dailymotion.com",
-    "twitch.tv",
-    "soundcloud.com",
-    "mixcloud.com",
-    "bandcamp.com",
-    "bilibili.com",
-    "kick.com",
-    "rumble.com",
-    "odysee.com",
-    "spotify.com",
-    "deezer.com",
-    "tidal.com",
-    "music.apple.com",
-    "podcasts.apple.com",
-    "nicovideo.jp"
-  ];
-
   const ENDED_GRACE_MS = 90000;
   const PLAY_INTENT_GRACE_MS = 15000;
 
@@ -43,19 +21,6 @@
     }
   }
 
-  function isKnownMediaHost() {
-    const host = getHostname();
-    if (!host) return false;
-    for (let i = 0; i < MEDIA_HOST_SUFFIXES.length; i++) {
-      const suffix = MEDIA_HOST_SUFFIXES[i];
-      if (host === suffix || host.endsWith("." + suffix)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  const knownMediaHost = isKnownMediaHost();
   const isYouTubeHost = (() => {
     const host = getHostname();
     return host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be";
@@ -123,7 +88,6 @@
   }
 
   function hasActiveMedia() {
-    if (knownMediaHost) return true;
     const now = Date.now();
     for (const el of trackedMedia) {
       if (isElementPlaying(el)) return true;
@@ -133,7 +97,6 @@
       for (let i = 0; i < mediaEls.length; i++) {
         const el = mediaEls[i];
         if (isElementPlaying(el)) return true;
-        if (el.autoplay) return true;
       }
     } catch (ignored) {}
     if (!manualForegroundPause && lastMediaPlayAt > 0 && (now - lastMediaPlayAt) <= PLAY_INTENT_GRACE_MS) {
@@ -157,6 +120,7 @@
     const targets = [];
     if (pageWin.document) targets.push(pageWin.document);
     if (pageDocProto) targets.push(pageDocProto);
+    let patched = false;
     for (let i = 0; i < targets.length; i++) {
       try {
         const desc = toPageObj();
@@ -164,10 +128,10 @@
         desc.configurable = true;
         desc.enumerable = true;
         defProp(targets[i], prop, desc);
-        return true;
+        patched = true;
       } catch (ignored) {}
     }
-    return false;
+    return patched;
   }
 
   defineDocGetter("hidden", function () {
@@ -217,9 +181,11 @@
 
   document.addEventListener("play", (e) => {
     if (!isMediaNode(e.target)) return;
-    lastMediaPlayAt = Date.now();
-    manualForegroundPause = false;
     trackElement(e.target);
+    if (isElementPlaying(e.target)) {
+      lastMediaPlayAt = Date.now();
+      manualForegroundPause = false;
+    }
   }, true);
 
   document.addEventListener("playing", (e) => {
@@ -231,9 +197,11 @@
 
   document.addEventListener("seeking", (e) => {
     if (!isMediaNode(e.target)) return;
-    lastMediaPlayAt = Date.now();
-    manualForegroundPause = false;
     trackElement(e.target);
+    if (isElementPlaying(e.target) || (!manualForegroundPause && lastMediaPlayAt > 0)) {
+      lastMediaPlayAt = Date.now();
+      manualForegroundPause = false;
+    }
   }, true);
 
   document.addEventListener("ended", (e) => {
@@ -273,7 +241,7 @@
   if (isYouTubeHost) {
     setInterval(() => {
       try {
-        if (nativeHidden() && typeof pageWin._lact === "number") {
+        if (nativeHidden() && hasActiveMedia() && typeof pageWin._lact === "number") {
           pageWin._lact = pageWin.Date ? pageWin.Date.now() : Date.now();
         }
       } catch (ignored) {}

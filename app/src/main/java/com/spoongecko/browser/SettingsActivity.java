@@ -48,7 +48,7 @@ import java.util.function.Consumer;
 public class SettingsActivity extends Activity {
 
     static final int RESULT_RETURN_TO_BROWSER = RESULT_FIRST_USER + 1;
-    private static final int REQ_EXTENSIONS = 4301;
+    private static final int REQ_EXTENSIONS = 4401;
 
     private int sourceWindowId = -1;
     private TextView valSearchEngine;
@@ -99,7 +99,10 @@ public class SettingsActivity extends Activity {
                 ? getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
                 : -1;
 
-        ExtensionManager.get().initialize(this);
+        try {
+            ExtensionManager.get().initialize(this);
+        } catch (Throwable ignored) {
+        }
         PageTranslator.get().ensureContext(this);
 
         historyStore = new HistoryStore(this);
@@ -475,7 +478,10 @@ public class SettingsActivity extends Activity {
         if (version == null) version = readGeckoBuildConfigField("MOZILLA_VERSION");
         if (version == null) version = readGeckoBuildConfigField("GRE_MILESTONE");
         if (version == null) {
-            version = extractRvVersion(GeckoSession.getDefaultUserAgent());
+            try {
+                version = extractRvVersion(GeckoSession.getDefaultUserAgent());
+            } catch (Throwable ignored) {
+            }
         }
         final String buildId = readGeckoBuildConfigField("MOZ_APP_BUILDID");
         if (version == null || version.isEmpty()) {
@@ -546,7 +552,10 @@ public class SettingsActivity extends Activity {
         }
         showGlassOptionDialog("Media autoplay", labels, selected, idx -> {
             BrowserSettings.setAutoplayPolicy(this, policies[idx]);
-            BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
+            try {
+                BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
+            } catch (Throwable ignored) {
+            }
             refreshValues();
         });
     }
@@ -562,7 +571,10 @@ public class SettingsActivity extends Activity {
         }
         showGlassOptionDialog("Enhanced Tracking Protection", labels, selected, idx -> {
             BrowserSettings.setTrackingLevel(this, levels[idx]);
-            BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
+            try {
+                BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
+            } catch (Throwable ignored) {
+            }
             refreshValues();
         });
     }
@@ -1025,7 +1037,10 @@ public class SettingsActivity extends Activity {
             }
             BrowserSettings.setDnsConfig(this, selectedMode[0], selectedProvider[0],
                     customUrl, bootstrap, allowLocal[0]);
-            BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
+            try {
+                BrowserSettings.applyRuntimeSettings(this, ExtensionManager.ensureRuntime(this));
+            } catch (Throwable ignored) {
+            }
             refreshValues();
             dialog.dismiss();
             Toast.makeText(this, "DNS settings updated", Toast.LENGTH_SHORT).show();

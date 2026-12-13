@@ -593,25 +593,29 @@ final class BrowserSettings {
         if (ctx == null) return;
         final AutoplayPolicy policy = getAutoplayPolicy(ctx);
         final int autoplayDefault;
+        final int blockingPolicy;
         final boolean blockUntilForeground;
         switch (policy) {
             case ALLOW_ALL:
                 autoplayDefault = 0; // Allow audio & video autoplay
+                blockingPolicy = 0;  // Sticky user activation
                 blockUntilForeground = false;
                 break;
             case BLOCK_ALL:
-                autoplayDefault = 5; // Block all autoplay
+                autoplayDefault = 5; // Block all autoplay unless activated
+                blockingPolicy = 1;  // Transient activation prevents unrequested/background autoplay
                 blockUntilForeground = true;
                 break;
             case ALLOW_MUTED:
             default:
-                autoplayDefault = 1; // Block unactivated audible autoplay, allow muted & activated chains
-                blockUntilForeground = false;
+                autoplayDefault = 1; // Block audible autoplay, allow muted autoplay
+                blockingPolicy = 1;  // Transient activation keeps audible autoplay blocked after unrelated taps
+                blockUntilForeground = true;
                 break;
         }
         setPrefQuietly("media.autoplay.default", autoplayDefault);
         setPrefQuietly("media.block-autoplay-until-in-foreground", blockUntilForeground);
-        setPrefQuietly("media.autoplay.blocking_policy", 0);
+        setPrefQuietly("media.autoplay.blocking_policy", blockingPolicy);
     }
 
     static void applyDnsPrefs(Context ctx) {

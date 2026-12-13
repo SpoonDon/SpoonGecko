@@ -1,7 +1,5 @@
 package com.spoongecko.browser;
 
-import android.os.Build;
-
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 
@@ -41,19 +39,13 @@ final class DesktopMode {
         s.setViewportMode(desktop
                 ? GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
-        s.setUserAgentOverride(buildUserAgent(desktop));
+        s.setUserAgentOverride(desktop ? buildDesktopUserAgent() : null);
     }
 
-    private static String buildUserAgent(boolean desktop) {
+    private static String buildDesktopUserAgent() {
         final String ffVersion = extractCleanFirefoxVersion();
-        if (desktop) {
-            return "Mozilla/5.0 (X11; Linux x86_64; rv:" + ffVersion
-                    + ") Gecko/20100101 Firefox/" + ffVersion;
-        }
-        return "Mozilla/5.0 (Android " + sanitizedAndroidRelease()
-                + "; Mobile; rv:" + ffVersion
-                + ") Gecko/" + ffVersion
-                + " Firefox/" + ffVersion;
+        return "Mozilla/5.0 (X11; Linux x86_64; rv:" + ffVersion
+                + ") Gecko/20100101 Firefox/" + ffVersion;
     }
 
     private static String extractCleanFirefoxVersion() {
@@ -63,7 +55,7 @@ final class DesktopMode {
                 final Matcher m = RV_MAJOR_PATTERN.matcher(def);
                 if (m.find()) {
                     final int major = Integer.parseInt(m.group(1));
-                    if (major >= 100 && major <= 250) {
+                    if (major >= 120 && major <= 142) {
                         return major + ".0";
                     }
                 }
@@ -71,22 +63,6 @@ final class DesktopMode {
         } catch (Throwable ignored) {
         }
         return FALLBACK_FIREFOX_VERSION;
-    }
-
-    private static String sanitizedAndroidRelease() {
-        final String rel = Build.VERSION.RELEASE;
-        if (rel == null) return "14";
-        final StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < rel.length(); i++) {
-            final char c = rel.charAt(i);
-            if ((c >= '0' && c <= '9') || c == '.') {
-                sb.append(c);
-            } else {
-                break;
-            }
-        }
-        final String cleaned = sb.toString();
-        return cleaned.isEmpty() ? "14" : cleaned;
     }
 
     /**

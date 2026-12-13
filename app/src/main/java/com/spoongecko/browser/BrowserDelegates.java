@@ -104,10 +104,11 @@ public final class BrowserDelegates {
     public void attach(final Tab tab) {
         final boolean[] disarmedTop = {false};
         final int[] lastProgress = {-1};
-        attachProgress(tab, disarmedTop, lastProgress);
+        final String[] lastBaseLocation = {baseLocationWithoutFragment(tab.url)};
+        attachProgress(tab, disarmedTop, lastProgress, lastBaseLocation);
         attachContent(tab);
         attachPermission(tab);
-        attachNavigation(tab);
+        attachNavigation(tab, disarmedTop, lastBaseLocation);
         // [H1] Without a PromptDelegate, alert()/confirm()/prompt(), <select>
         // menus, <input type=file>, HTTP auth and share requests all did nothing.
         tab.session.setPromptDelegate(prompts);
@@ -129,7 +130,8 @@ public final class BrowserDelegates {
         tab.session.setMediaSessionDelegate(MediaPlaybackController.get().delegateFor(activity, tab));
     }
 
-    private void attachProgress(final Tab tab, final boolean[] disarmedTop, final int[] lastProgress) {
+    private void attachProgress(final Tab tab, final boolean[] disarmedTop,
+                                final int[] lastProgress, final String[] lastBaseLocation) {
         tab.session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
             @Override
             public void onSessionStateChange(GeckoSession sess, GeckoSession.SessionState st) {
@@ -148,6 +150,7 @@ public final class BrowserDelegates {
                 tab.isLoading = true;
                 tab.loadProgress = 0;
                 disarmedTop[0] = false;
+                lastBaseLocation[0] = baseLocationWithoutFragment(url);
                 lastProgress[0] = 0;
                 activity.runOnUiThread(() -> host.onPageStarted(tab, url));
             }
@@ -341,7 +344,8 @@ public final class BrowserDelegates {
         });
     }
 
-    private void attachNavigation(final Tab tab) {
+    private void attachNavigation(final Tab tab, final boolean[] disarmedTop,
+                                  final String[] lastBaseLocation) {
         tab.session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override
             public void onCanGoBack(GeckoSession sess, boolean value) {
@@ -377,6 +381,18 @@ public final class BrowserDelegates {
                 // the URL bar must receive THAT, not the raw url — otherwise
                 // every fresh tab left "about:blank" sitting in the bar.
                 tab.url = isBlank ? "" : url;
+                if (isBlank) {
+                    lastBaseLocation[0] = "";
+                    tab.scrollY = 0;
+                    disarmedTop[0] = false;
+                } else if (!url.startsWith("about:")) {
+                    final String baseLoc = baseLocationWithoutFragment(url);
+                    if (!baseLoc.equals(lastBaseLocation[0])) {
+                        lastBaseLocation[0] = baseLoc;
+                        tab.scrollY = 0;
+                        disarmedTop[0] = false;
+                    }
+                }
                 if (!isBlank && !TextUtils.isEmpty(tab.externalAppBypassHost)) {
                     final String locHost = ExternalAppOpener.normalizeHost(url);
                     if (locHost == null
@@ -544,6 +560,16 @@ public final class BrowserDelegates {
                                 && !bypassedForTab && !redirectBypassActive) {
                             final Uri parsedWebUri = ExternalAppOpener.parseSafeExternalUri(uri);
                             if (parsedWebUri != null) {
+                                final List<ExternalAppOpener.TargetApp> cachedApps =
+                                        ExternalAppOpener.getCachedSpecializedApps(parsedWebUri);
+                                if (cachedApps != null) {
+                                    if (cachedApps.isEmpty()) {
+                                        return null;
+                                    }
+                                    final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
+                                    host.handleExternalAppNavigation(tab, uri, cachedApps, decision);
+                                    return decision;
+                                }
                                 final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
                                 ExternalAppOpener.querySpecializedAppsAsync(activity, parsedWebUri, specializedApps -> {
                                     if (specializedApps != null && !specializedApps.isEmpty()) {
@@ -711,6 +737,12 @@ public final class BrowserDelegates {
             }
         }
         return null;
+    }
+
+    private static String baseLocationWithoutFragment(String url) {
+        if (url == null) return "";
+        final int hash = url.indexOf('#');
+        return hash >= 0 ? url.substring(0, hash) : url;
     }
 
     private static String pickManifestIcon(JSONObject manifest, String baseUrl) {

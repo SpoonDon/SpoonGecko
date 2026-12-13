@@ -261,7 +261,7 @@
                 android:id="@+id/geckoview"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:background="@color/glass_bg_void" />
+                android:background="@android:color/transparent" />
         </com.spoongecko.browser.PullToRefreshLayout>
 
         <!-- Dark Glassmorphic Home Panel (Full Screen) -->

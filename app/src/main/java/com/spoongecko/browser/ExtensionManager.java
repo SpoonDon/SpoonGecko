@@ -211,7 +211,30 @@ public final class ExtensionManager {
             return null;
         }
         final File yaml = new File(dir, "geckoview.yaml");
-        final String yamlSig = "v3";
+        final BrowserSettings.AutoplayPolicy autoplayPolicy =
+                BrowserSettings.getAutoplayPolicy(context);
+        final int autoplayDefault;
+        final int blockingPolicy;
+        final boolean blockUntilForeground;
+        switch (autoplayPolicy) {
+            case ALLOW_ALL:
+                autoplayDefault = 0;
+                blockingPolicy = 0;
+                blockUntilForeground = false;
+                break;
+            case BLOCK_ALL:
+                autoplayDefault = 5;
+                blockingPolicy = 1;
+                blockUntilForeground = true;
+                break;
+            case ALLOW_MUTED:
+            default:
+                autoplayDefault = 1;
+                blockingPolicy = 1;
+                blockUntilForeground = true;
+                break;
+        }
+        final String yamlSig = "v4_" + autoplayPolicy.key;
         final SharedPreferences yamlPrefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (yaml.isFile() && yaml.length() > 0L
@@ -225,8 +248,9 @@ public final class ExtensionManager {
                     + "  browser.zoom.updateBackgroundTabs: false\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
-                    + "  media.block-autoplay-until-in-foreground: false\n"
-                    + "  media.autoplay.blocking_policy: 0\n"
+                    + "  media.autoplay.default: " + autoplayDefault + "\n"
+                    + "  media.block-autoplay-until-in-foreground: " + blockUntilForeground + "\n"
+                    + "  media.autoplay.blocking_policy: " + blockingPolicy + "\n"
                     + "  datareporting.policy.dataSubmissionEnabled: false\n"
                     + "  datareporting.healthreport.uploadEnabled: false\n"
                     + "  toolkit.telemetry.enabled: false\n"

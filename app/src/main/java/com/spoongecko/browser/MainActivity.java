@@ -517,7 +517,6 @@ public class MainActivity extends Activity
                 return false;
             });
         }
-        geckoView.setBackgroundColor(android.graphics.Color.BLACK);
         history = new HistoryStore(this);
         bookmarks = BookmarkRepository.get(this);
 
@@ -1624,20 +1623,25 @@ public class MainActivity extends Activity
         final Tab previous = lastActiveTab;
         lastActiveTab = tab;
         if (previous != null && previous != tab) {
-            if (previous.session != null && previous.session.isOpen()) {
+            if (previous.session != null && previous.session.isOpen()
+                    && !shouldKeepSessionActiveInBackground(previous)) {
                 previous.session.setActive(false);
             }
             updatePriority(previous);
         }
-        if (geckoView != null) {
-            final GeckoSession attached = geckoView.getSession();
-            if (attached != null && attached != tab.session) {
-                geckoView.releaseSession();
-            }
+        final GeckoSession attached = geckoView != null ? geckoView.getSession() : null;
+        if (attached != null && attached != tab.session) {
+            geckoView.releaseSession();
         }
         openSessionIfNeeded(tab);
-        geckoView.setSession(tab.session);
-        tab.session.setActive(!isActiveTabPrivacyLocked() && isTabForegrounded());
+        if (geckoView != null && geckoView.getSession() != tab.session) {
+            geckoView.setSession(tab.session);
+        }
+        if (tab.hasContent && screen != null) {
+            screen.removeFlashGuard();
+        }
+        tab.session.setActive((!isActiveTabPrivacyLocked() && isTabForegrounded())
+                || shouldKeepSessionActiveInBackground(tab));
         CompositorController cc = tab.session.getCompositorController();
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
         suggestions.hide();
@@ -1781,8 +1785,28 @@ public class MainActivity extends Activity
     private static void refreshAllPriorities() {
         for (MainActivity window : new ArrayList<>(WINDOWS)) {
             if (window.destroying || window.tabManager == null) continue;
-            for (Tab t : window.tabManager.getTabs()) window.updatePriority(t);
+            final Tab active = window.tabManager.getActiveTab();
+            for (Tab t : window.tabManager.getTabs()) {
+                window.updatePriority(t);
+                if (t.session != null && t.session.isOpen() && !t.awaitingOpen) {
+                    final boolean isForegroundActive = (t == active)
+                            && window.started && !window.isFinishing()
+                            && !(t.isPrivate && IncognitoLockController.isLocked(window));
+                    t.session.setActive(isForegroundActive
+                            || window.shouldKeepSessionActiveInBackground(t));
+                }
+            }
         }
+    }
+
+    private boolean shouldKeepSessionActiveInBackground(Tab t) {
+        if (t == null || t.awaitingOpen || t.session == null || !t.session.isOpen()) {
+            return false;
+        }
+        if (t.isPrivate && IncognitoLockController.isLocked(this)) {
+            return false;
+        }
+        return MediaPlaybackController.get().wantsHighPriority(t.session);
     }
 
     /**
@@ -3807,8 +3831,11 @@ public class MainActivity extends Activity
             t = tabManager.getActiveTab();
         }
         if (t != null && !t.awaitingOpen && t.session.isOpen()) {
+            if (geckoView != null && geckoView.getSession() != t.session) {
+                geckoView.setSession(t.session);
+            }
             final boolean privLocked = t.isPrivate && IncognitoLockController.isLocked(this);
-            t.session.setActive(!privLocked);
+            t.session.setActive(!privLocked || shouldKeepSessionActiveInBackground(t));
             updatePriority(t);
         }
         updateIncognitoLockUi();
@@ -3993,7 +4020,7 @@ public class MainActivity extends Activity
                 hibernateIdleBackgroundTabs(keepWarm);
             }
             if (t != null && t.session.isOpen()) {
-                t.session.setActive(false);
+                t.session.setActive(shouldKeepSessionActiveInBackground(t));
                 backgroundTrimWarnings = 0;
                 final boolean dropHold = ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER
                         || lowMem
@@ -4756,7 +4783,8 @@ public class MainActivity extends Activity
                 geckoView.setVisibility(View.VISIBLE);
             }
             if (active != null && !active.awaitingOpen && active.session.isOpen()) {
-                active.session.setActive(isTabForegrounded());
+                active.session.setActive(isTabForegrounded()
+                        || shouldKeepSessionActiveInBackground(active));
             }
         }
         updateToolbarState();

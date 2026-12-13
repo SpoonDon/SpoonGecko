@@ -66,6 +66,7 @@ public class PullToRefreshLayout extends FrameLayout {
     private long firstDownwardMoveTime = -1L;
     private boolean gotDownDetail = false;
     private boolean gotMoveDetail = false;
+    private boolean downHandledContent = false;
     private boolean detailSafe = false;
     private boolean armed = false;
     private boolean disarmed = true;
@@ -182,11 +183,12 @@ public class PullToRefreshLayout extends FrameLayout {
                         detailSafe = false;
                     }
                 } else if (actionMasked == MotionEvent.ACTION_MOVE
-                        && gotDownDetail
-                        && detailSafe
+                        && !downHandledContent
+                        && ((gotDownDetail && detailSafe) || (!gotDownDetail && canPullNow()))
                         && firstDownwardMoveTime >= 0L
                         && eventTime >= firstDownwardMoveTime) {
                     gotMoveDetail = true;
+                    detailSafe = true;
                 }
             }
         });
@@ -235,36 +237,43 @@ public class PullToRefreshLayout extends FrameLayout {
         setRefreshing(false);
     }
 
-    private static boolean isDetailSafeForPull(PanZoomController.InputResultDetail detail) {
-        final int handled = detail.handledResult();
-        // Content JS (e.g. custom scrollers, touch-action: none, interactive previews) or
-        // ignored touches must never be hijacked by pull-to-refresh.
-        if (handled == PanZoomController.INPUT_RESULT_HANDLED_CONTENT
-                || handled == PanZoomController.INPUT_RESULT_IGNORED) {
-            return false;
+    private static boolean isNeverPullDetail(PanZoomController.InputResultDetail detail) {
+        if (detail.handledResult() == PanZoomController.INPUT_RESULT_IGNORED) {
+            return true;
         }
-        // Any scrollable container (root page, inner div, or iframe) with content above must scroll.
-        if ((detail.scrollableDirections() & PanZoomController.SCROLLABLE_FLAG_TOP) != 0) {
-            return false;
-        }
-        return true;
+        return (detail.scrollableDirections() & PanZoomController.SCROLLABLE_FLAG_TOP) != 0;
     }
 
     private void handleInputResultDetail(long downTime, int actionMasked, long eventTime,
                                          PanZoomController.InputResultDetail detail) {
         if (downTime != activeDownTime || disarmed || pulling || refreshing) return;
-        if (!isDetailSafeForPull(detail)) {
+        if (isNeverPullDetail(detail)) {
             disarmed = true;
             detailSafe = false;
             return;
         }
+        if (detail.handledResult() == PanZoomController.INPUT_RESULT_HANDLED_CONTENT) {
+            if (actionMasked == MotionEvent.ACTION_DOWN) {
+                // SPAs commonly install document-level touchstart listeners at top of page;
+                // defer the decision to ACTION_MOVE before rejecting the pull outright.
+                gotDownDetail = true;
+                downHandledContent = true;
+                detailSafe = false;
+            } else {
+                disarmed = true;
+                detailSafe = false;
+            }
+            return;
+        }
         if (actionMasked == MotionEvent.ACTION_DOWN) {
             gotDownDetail = true;
+            downHandledContent = false;
             detailSafe = true;
         } else if (actionMasked == MotionEvent.ACTION_MOVE
                 && firstDownwardMoveTime >= 0L
                 && eventTime >= firstDownwardMoveTime) {
             gotMoveDetail = true;
+            detailSafe = true;
         }
     }
 
@@ -282,6 +291,7 @@ public class PullToRefreshLayout extends FrameLayout {
                 firstDownwardMoveTime = -1L;
                 gotDownDetail = false;
                 gotMoveDetail = false;
+                downHandledContent = false;
                 detailSafe = false;
                 pulling = false;
                 currentRawPull = 0f;
@@ -346,9 +356,11 @@ public class PullToRefreshLayout extends FrameLayout {
                 }
 
                 // Wait for GeckoView InputResultDetail confirmation (with an override for fast
-                // downward pulls once ACTION_DOWN has already been verified safe).
-                final boolean moveConfirmed = gotMoveDetail || dy >= fastPullOverrideSlop;
-                if (!gotDownDetail || !moveConfirmed || !detailSafe) {
+                // downward pulls unless ACTION_DOWN reported JS content handling that needs MOVE).
+                final boolean confirmedSafe = (gotMoveDetail && detailSafe)
+                        || (gotDownDetail && detailSafe && dy >= fastPullOverrideSlop)
+                        || (!gotDownDetail && !gotMoveDetail && !downHandledContent && dy >= fastPullOverrideSlop);
+                if (!confirmedSafe) {
                     return false;
                 }
 

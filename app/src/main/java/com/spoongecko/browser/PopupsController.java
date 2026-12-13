@@ -197,16 +197,18 @@ public final class PopupsController {
         menuPopup = popup;
 
         final Runnable computeAndApply = () -> {
-            if (activity.isFinishing() || activity.isDestroyed() || !menuAnchor.isAttachedToWindow()) {
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()
+                    || menuAnchor == null || !menuAnchor.isAttachedToWindow()
+                    || menuAnchor.getWindowToken() == null) {
                 return;
             }
             final int windowW = DialogFit.windowWidth(activity);
             final int windowH = DialogFit.windowHeight(activity);
             final Rect visible = DialogFit.visibleBounds(activity);
             final int safeLeft = Math.max(dp(8), visible.left + dp(8));
-            final int safeRight = Math.min(windowW - dp(8), visible.right - dp(8));
+            final int safeRight = Math.max(safeLeft + dp(140), Math.min(windowW - dp(8), visible.right - dp(8)));
             final int safeTop = Math.max(dp(16), visible.top + dp(8));
-            final int safeBottom = Math.min(windowH - dp(16), visible.bottom - dp(8));
+            final int safeBottom = Math.max(safeTop + dp(48), Math.min(windowH - dp(16), visible.bottom - dp(8)));
 
             final int popupW = Math.min(baseMenuWidth, Math.max(dp(140), safeRight - safeLeft));
             final int contentW = Math.max(dp(80), popupW - pad * 2);
@@ -239,24 +241,41 @@ public final class PopupsController {
                 scroll.scrollTo(0, 0);
             }
 
-            if (!popup.isShowing()) {
-                lastPlacement[0] = x;
-                lastPlacement[1] = y;
-                lastPlacement[2] = popupW;
-                lastPlacement[3] = popupH;
-                popup.setWidth(popupW);
-                popup.setHeight(popupH);
-                popup.showAtLocation(menuAnchor, Gravity.TOP | Gravity.LEFT, x, y);
-            } else if (x != lastPlacement[0] || y != lastPlacement[1]
-                    || popupW != lastPlacement[2] || popupH != lastPlacement[3]) {
-                lastPlacement[0] = x;
-                lastPlacement[1] = y;
-                lastPlacement[2] = popupW;
-                lastPlacement[3] = popupH;
-                popup.update(x, y, popupW, popupH);
+            try {
+                if (!popup.isShowing()) {
+                    lastPlacement[0] = x;
+                    lastPlacement[1] = y;
+                    lastPlacement[2] = popupW;
+                    lastPlacement[3] = popupH;
+                    popup.setWidth(popupW);
+                    popup.setHeight(popupH);
+                    popup.showAtLocation(menuAnchor, Gravity.TOP | Gravity.LEFT, x, y);
+                } else if (x != lastPlacement[0] || y != lastPlacement[1]
+                        || popupW != lastPlacement[2] || popupH != lastPlacement[3]) {
+                    lastPlacement[0] = x;
+                    lastPlacement[1] = y;
+                    lastPlacement[2] = popupW;
+                    lastPlacement[3] = popupH;
+                    popup.update(x, y, popupW, popupH);
+                }
+            } catch (RuntimeException ignored) {
+                if (menuPopup == popup) menuPopup = null;
             }
         };
 
+        if (menuAnchor == null || !menuAnchor.isAttachedToWindow() || menuAnchor.getWindowToken() == null) {
+            if (menuPopup == popup) menuPopup = null;
+            if (menuAnchor != null) {
+                menuAnchor.post(() -> {
+                    if (activity != null && !activity.isFinishing() && !activity.isDestroyed()
+                            && menuAnchor.isAttachedToWindow() && menuAnchor.getWindowToken() != null
+                            && (menuPopup == null || !menuPopup.isShowing())) {
+                        openMenu();
+                    }
+                });
+            }
+            return;
+        }
         computeAndApply.run();
         if (!popup.isShowing()) {
             if (menuPopup == popup) menuPopup = null;

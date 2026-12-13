@@ -29,6 +29,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -53,6 +54,8 @@ final class ExternalAppOpener {
     private static final String TAG = "SpoonGecko";
     private static final String PROBE_HOST = "spoongecko-probe.invalid";
     private static final long BROWSER_CACHE_TTL_MS = 60_000L;
+    private static final long SPECIALIZED_CACHE_TTL_MS = 60_000L;
+    private static final int SPECIALIZED_CACHE_MAX = 128;
 
     private static final class BrowserCacheSnapshot {
         final Set<String> packages;
@@ -64,8 +67,25 @@ final class ExternalAppOpener {
         }
     }
 
+    private static final class SpecializedCacheEntry {
+        final List<TargetApp> apps;
+        final long capturedAtMs;
+
+        SpecializedCacheEntry(List<TargetApp> apps, long capturedAtMs) {
+            this.apps = apps;
+            this.capturedAtMs = capturedAtMs;
+        }
+    }
+
     private static volatile BrowserCacheSnapshot browserCacheSnapshot;
     private static volatile boolean warmingBrowserCache = false;
+    private static final Map<String, SpecializedCacheEntry> SPECIALIZED_CACHE =
+            new LinkedHashMap<String, SpecializedCacheEntry>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, SpecializedCacheEntry> eldest) {
+                    return size() > SPECIALIZED_CACHE_MAX;
+                }
+            };
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService QUERY_EXECUTOR = createQueryExecutor();
 
@@ -232,6 +252,41 @@ final class ExternalAppOpener {
         }
     }
 
+    private static String specializedCacheKey(Uri uri) {
+        if (uri == null || !isHttpOrHttps(uri.getScheme())) return null;
+        final String host = uri.getHost();
+        if (host == null || host.trim().isEmpty()) return null;
+        final String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        final String normHost = host.trim().toLowerCase(Locale.ROOT);
+        final String path = uri.getPath();
+        String bucket = "";
+        if (path != null && !path.isEmpty() && !"/".equals(path)) {
+            final int start = path.charAt(0) == '/' ? 1 : 0;
+            final int slash = path.indexOf('/', start);
+            bucket = slash > start ? path.substring(0, slash) : path;
+        }
+        return scheme + "://" + normHost + bucket;
+    }
+
+    static List<TargetApp> getCachedSpecializedApps(Uri uri) {
+        final String key = specializedCacheKey(uri);
+        if (key == null) return null;
+        final SpecializedCacheEntry entry;
+        synchronized (SPECIALIZED_CACHE) {
+            entry = SPECIALIZED_CACHE.get(key);
+        }
+        if (entry == null) return null;
+        if ((SystemClock.elapsedRealtime() - entry.capturedAtMs) >= SPECIALIZED_CACHE_TTL_MS) {
+            synchronized (SPECIALIZED_CACHE) {
+                if (SPECIALIZED_CACHE.get(key) == entry) {
+                    SPECIALIZED_CACHE.remove(key);
+                }
+            }
+            return null;
+        }
+        return entry.apps;
+    }
+
     static List<TargetApp> querySpecializedApps(Context context, Uri uri) {
         if (context == null || uri == null || !isHttpOrHttps(uri.getScheme())) {
             return new ArrayList<>();
@@ -246,11 +301,24 @@ final class ExternalAppOpener {
             MAIN_HANDLER.post(() -> callback.accept(new ArrayList<>()));
             return;
         }
+        final List<TargetApp> cached = getCachedSpecializedApps(uri);
+        if (cached != null) {
+            MAIN_HANDLER.post(() -> callback.accept(cached));
+            return;
+        }
         final Context appCtx = context.getApplicationContext();
+        final String cacheKey = specializedCacheKey(uri);
         try {
             QUERY_EXECUTOR.execute(() -> {
                 final List<TargetApp> apps = querySupportedApps(appCtx, uri, true, false);
-                MAIN_HANDLER.post(() -> callback.accept(apps));
+                final List<TargetApp> snapshot = Collections.unmodifiableList(new ArrayList<>(apps));
+                if (cacheKey != null) {
+                    final long now = SystemClock.elapsedRealtime();
+                    synchronized (SPECIALIZED_CACHE) {
+                        SPECIALIZED_CACHE.put(cacheKey, new SpecializedCacheEntry(snapshot, now));
+                    }
+                }
+                MAIN_HANDLER.post(() -> callback.accept(snapshot));
             });
         } catch (RuntimeException e) {
             MAIN_HANDLER.post(() -> callback.accept(new ArrayList<>()));
