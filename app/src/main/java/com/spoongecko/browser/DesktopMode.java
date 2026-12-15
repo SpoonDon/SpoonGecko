@@ -3,9 +3,6 @@ package com.spoongecko.browser;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
 
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
 /**
  * "Desktop site" for a single tab.
  *
@@ -25,9 +22,6 @@ import java.util.regex.Pattern;
  */
 final class DesktopMode {
 
-    private static final String FALLBACK_FIREFOX_VERSION = "138.0";
-    private static final Pattern RV_MAJOR_PATTERN = Pattern.compile("rv:(\\d+)(?:\\.\\d+)?");
-
     private DesktopMode() {}
 
     static void apply(GeckoSession session, boolean desktop) {
@@ -39,30 +33,7 @@ final class DesktopMode {
         s.setViewportMode(desktop
                 ? GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
-        s.setUserAgentOverride(desktop ? buildDesktopUserAgent() : null);
-    }
-
-    private static String buildDesktopUserAgent() {
-        final String ffVersion = extractCleanFirefoxVersion();
-        return "Mozilla/5.0 (X11; Linux x86_64; rv:" + ffVersion
-                + ") Gecko/20100101 Firefox/" + ffVersion;
-    }
-
-    private static String extractCleanFirefoxVersion() {
-        try {
-            final String def = GeckoSession.getDefaultUserAgent();
-            if (def != null && !def.isEmpty()) {
-                final Matcher m = RV_MAJOR_PATTERN.matcher(def);
-                if (m.find()) {
-                    final int major = Integer.parseInt(m.group(1));
-                    if (major >= 120 && major <= 142) {
-                        return major + ".0";
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return FALLBACK_FIREFOX_VERSION;
+        s.setUserAgentOverride(null);
     }
 
     /**
