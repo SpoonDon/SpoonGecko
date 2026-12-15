@@ -632,9 +632,17 @@ public class SettingsActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(8);
             row.setOnClickListener(v -> {
+                final boolean geckoCacheModeChanged =
+                        (current == BrowserSettings.RamPersistenceMode.AGGRESSIVE)
+                        != (mode == BrowserSettings.RamPersistenceMode.AGGRESSIVE);
                 BrowserSettings.setRamPersistenceMode(this, mode);
                 refreshValues();
                 dialogRef[0].dismiss();
+                if (geckoCacheModeChanged && ExtensionManager.isRuntimeCreated()) {
+                    Toast.makeText(this,
+                            "Priority updated; restart SpoonGecko for Gecko cache policy",
+                            Toast.LENGTH_SHORT).show();
+                }
             });
             content.addView(row, lp);
         }

@@ -200,6 +200,10 @@ public final class ExtensionManager {
         return em.runtime;
     }
 
+    public static synchronized boolean isRuntimeCreated() {
+        return INSTANCE.runtime != null;
+    }
+
     /**
      * Writes geckoview.yaml into the cache dir on startup so Gecko reads
      * upload-picker and runtime preferences before any page loads.
