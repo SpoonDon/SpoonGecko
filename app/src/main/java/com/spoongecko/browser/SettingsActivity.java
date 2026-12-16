@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
@@ -17,6 +18,7 @@ import android.text.TextWatcher;
 import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -49,6 +51,7 @@ public class SettingsActivity extends Activity {
 
     static final int RESULT_RETURN_TO_BROWSER = RESULT_FIRST_USER + 1;
     private static final int REQ_EXTENSIONS = 4401;
+    private static final String REPO_URL = "https://github.com/SpoonDon/SpoonGecko";
 
     private int sourceWindowId = -1;
     private TextView valSearchEngine;
@@ -225,6 +228,41 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_oem_ram_persistence).setOnClickListener(v -> showOemRamPersistenceDialog());
         findViewById(R.id.row_app_update_check).setOnClickListener(v -> checkForAppUpdate());
         findViewById(R.id.row_app_update_interval).setOnClickListener(v -> pickAppUpdateInterval());
+
+        final View aboutCard = findViewById(R.id.card_about_info);
+        final View plabanBadge = findViewById(R.id.btn_copyright_plaban);
+        if (plabanBadge != null) {
+            plabanBadge.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                openUrlInBrowser(REPO_URL);
+            });
+            if (aboutCard != null) {
+                aboutCard.post(() -> expandTouchTarget(aboutCard, plabanBadge, 48));
+            }
+        }
+    }
+
+    private void expandTouchTarget(View parent, View target, int minSizeDp) {
+        final Rect hit = new Rect();
+        target.getHitRect(hit);
+        View walk = (View) target.getParent();
+        while (walk != null && walk != parent) {
+            hit.offset(walk.getLeft(), walk.getTop());
+            final android.view.ViewParent next = walk.getParent();
+            walk = next instanceof View ? (View) next : null;
+        }
+        final int minPx = dp(minSizeDp);
+        if (hit.width() < minPx) {
+            final int extraX = (minPx - hit.width() + 1) / 2;
+            hit.left -= extraX;
+            hit.right += extraX;
+        }
+        if (hit.height() < minPx) {
+            final int extraY = (minPx - hit.height() + 1) / 2;
+            hit.top -= extraY;
+            hit.bottom += extraY;
+        }
+        parent.setTouchDelegate(new TouchDelegate(hit, target));
     }
 
     private void wireSwitchRow(int rowId, Switch sw, Consumer<Boolean> onChanged) {

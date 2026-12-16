@@ -342,4 +342,7 @@
     <string name="ext_sub_enable_failed">Could not enable %1$s</string>
     <string name="ext_sub_open_failed">Could not open %1$s</string>
     <string name="ext_sub_invalid_url">Invalid or unsupported subscription link</string>
+
+    <!-- About -->
+    <string name="about_repo_link_desc">Open SpoonGecko GitHub repository</string>
 </resources>

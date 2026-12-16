@@ -1458,6 +1458,7 @@
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/glass_divider" />
 
                 <LinearLayout
+                    android:id="@+id/card_about_info"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:minHeight="56dp"
@@ -1481,6 +1482,7 @@
                             android:textStyle="bold" />
 
                         <TextView
+                            android:id="@+id/btn_copyright_plaban"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:paddingStart="10dp"
@@ -1488,6 +1490,9 @@
                             android:paddingTop="3dp"
                             android:paddingBottom="3dp"
                             android:text="&#169; Plaban"
+                            android:contentDescription="@string/about_repo_link_desc"
+                            android:clickable="true"
+                            android:focusable="true"
                             android:textColor="@color/glass_accent_blue_text"
                             android:textSize="11sp"
                             android:textStyle="bold"
