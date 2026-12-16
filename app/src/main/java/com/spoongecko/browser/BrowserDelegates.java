@@ -89,6 +89,7 @@ public final class BrowserDelegates {
         void onFaviconDiscovered(Tab tab, String pageUrl, String iconUrl, String fallbackUrl);
         void onPageFaviconFallback(Tab tab, String pageUrl);
         void onTabTitleChanged(Tab tab);
+        GeckoSession.PrintDelegate createPrintDelegate(Tab tab);
     }
 
     private final Activity activity;
@@ -128,6 +129,10 @@ public final class BrowserDelegates {
         });
         // [MEDIA] Lets audio/video keep playing in the background: see MediaPlaybackController.
         tab.session.setMediaSessionDelegate(MediaPlaybackController.get().delegateFor(activity, tab));
+        final GeckoSession.PrintDelegate printDelegate = host.createPrintDelegate(tab);
+        if (printDelegate != null) {
+            tab.session.setPrintDelegate(printDelegate);
+        }
     }
 
     private void attachProgress(final Tab tab, final boolean[] disarmedTop,

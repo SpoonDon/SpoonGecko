@@ -308,4 +308,38 @@
     <string name="app_update_perm_still_denied">Turn on \"Install unknown apps\" for SpoonGecko to install the update</string>
     <string name="app_update_verify_failed">Update verification failed: untrusted or mismatched APK</string>
     <string name="app_update_install_failed">Could not start update installer</string>
+
+    <!-- Printing & PDF options -->
+    <string name="menu_print_or_save_pdf">Print / Save as PDF</string>
+    <string name="menu_pdf_options">Print / Download PDF</string>
+    <string name="pdf_print_dialog_title">Print or export PDF</string>
+    <string name="pdf_print_preparing">Preparing PDF\u2026</string>
+    <string name="pdf_print_action_format">Print / PDF layout</string>
+    <string name="pdf_print_action_format_desc">Choose paper size, pages, or save as PDF</string>
+    <string name="pdf_print_action_save">Save as PDF</string>
+    <string name="pdf_print_action_save_desc">Save a copy to Downloads</string>
+    <string name="pdf_print_action_viewer">Open in PDF viewer</string>
+    <string name="pdf_print_action_viewer_desc">Open with an installed PDF viewer app</string>
+    <string name="pdf_print_no_viewer_badge">None</string>
+    <string name="pdf_print_no_viewer_warning">No PDF viewer app is installed on this device</string>
+    <string name="pdf_print_no_service">System print service is unavailable on this device</string>
+    <string name="pdf_print_failed">Could not generate PDF for printing</string>
+    <string name="pdf_print_open_failed">Could not open PDF in viewer app</string>
+    <string name="pdf_print_viewer_title">Open PDF with</string>
+    <string name="pdf_print_default_job">Web page</string>
+
+    <!-- Extension filter list subscription links -->
+    <string name="ext_sub_dialog_title">Filter list subscription</string>
+    <string name="ext_sub_title_label">List: %1$s</string>
+    <string name="ext_sub_badge_ready">Extension</string>
+    <string name="ext_sub_badge_disabled">Disabled</string>
+    <string name="ext_sub_copy_url">Copy filter URL</string>
+    <string name="ext_sub_copied_hint">Filter list URL copied. Paste it under Import / Custom filters in %1$s.</string>
+    <string name="ext_sub_copied_toast">Filter list URL copied</string>
+    <string name="ext_sub_none_title">No supported blocker installed</string>
+    <string name="ext_sub_none_message">Install or enable an ad-blocking extension (such as uBlock Origin or AdGuard) or a compatible app to subscribe to this filter list.</string>
+    <string name="ext_sub_open_extensions">Extensions</string>
+    <string name="ext_sub_enable_failed">Could not enable %1$s</string>
+    <string name="ext_sub_open_failed">Could not open %1$s</string>
+    <string name="ext_sub_invalid_url">Invalid or unsupported subscription link</string>
 </resources>

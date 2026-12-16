@@ -102,6 +102,10 @@
             <data android:mimeType="application/vnd.android.package-archive" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/pdf" />
+        </intent>
+        <intent>
             <action android:name="android.provider.action.PICK_IMAGES" />
         </intent>
         <intent>

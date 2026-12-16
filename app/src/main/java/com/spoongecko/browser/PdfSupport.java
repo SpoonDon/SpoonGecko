@@ -1,49 +1,88 @@
 package com.spoongecko.browser;
 
 import android.app.Activity;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.PorterDuff;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
+import android.text.TextUtils;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.mozilla.geckoview.GeckoPreferenceController;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoViewPrintDocumentAdapter;
 import org.mozilla.geckoview.WebResponse;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * [PDF] PDF viewing and saving.
- *
- *  - Viewing: GeckoView ships Mozilla's PDF viewer (pdf.js) but with it switched OFF, so a PDF
- *    link either did nothing useful or went straight to a download. {@link #enableViewer(android.content.Context)}
- *    switches it on; the viewer then opens PDFs inside the page, with its own zoom, search and
- *    Download button (that button reaches the app's downloader like any other download).
- *  - Saving: a PDF address is downloaded as the original file; any other page can be saved as a
- *    PDF ("Save page as PDF"). Both go through DownloadEngine, so they get the same notification,
- *    progress and Downloads folder as every other download.
+ * [PDF] PDF viewing, printing (window.print() / PrintManager), saving, and opening in external PDF viewers.
  */
 final class PdfSupport {
 
+    interface TabInfoProvider {
+        String getTitle();
+        String getUrl();
+        boolean isPrivate();
+    }
+
     private static final String TAG = "SpoonGecko";
     private static final int MAX_TITLE_NAME = 80;
+    private static final long STALE_PDF_AGE_MS = 60L * 60L * 1000L;
+    private static final AtomicInteger PDF_SEQ = new AtomicInteger(1);
+    private static final ExecutorService PDF_IO = createExecutor();
+
+    private static ExecutorService createExecutor() {
+        final ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 2, 20L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            final Thread t = new Thread(r, "spoongecko-pdf");
+            t.setDaemon(true);
+            return t;
+        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     private PdfSupport() { }
 
     // ------------------------------------------------------------------
-    // Viewer
+    // Built-in viewer setting
     // ------------------------------------------------------------------
 
-    /**
-     * Turns on GeckoView's PDF viewer. The preference is stored in the profile, so it is set on
-     * every start (cheap, and it also repairs a profile where it was changed). Needs the runtime to
-     * exist. If the viewer does not appear the very first time after an update, close the app once
-     * and open it again: Gecko registers the viewer when it starts.
-     */
-    static void enableViewer(android.content.Context context) {
+    static void enableViewer(Context context) {
         setViewerEnabled(BrowserSettings.isPdfViewerEnabled(context));
     }
 
@@ -61,8 +100,620 @@ final class PdfSupport {
     }
 
     // ------------------------------------------------------------------
-    // Pure helpers
+    // PrintDelegate for GeckoSession (window.print(), PDF.js print, session.printPageContent())
     // ------------------------------------------------------------------
+
+    static GeckoSession.PrintDelegate createPrintDelegate(
+            final Activity activity,
+            final GeckoRuntime runtime,
+            final TabInfoProvider infoProvider) {
+        return new GeckoSession.PrintDelegate() {
+            @Override
+            public void onPrint(GeckoSession session) {
+                if (session != null && session.isOpen()) {
+                    try {
+                        session.didPrintPageContent();
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "didPrintPageContent failed", e);
+                    }
+                }
+            }
+
+            @Override
+            public void onPrint(InputStream stream) {
+                onPrintWithStatus(stream);
+            }
+
+            @Override
+            public GeckoResult<Boolean> onPrintWithStatus(InputStream stream) {
+                final GeckoResult<Boolean> status = new GeckoResult<>();
+                if (stream == null || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                    closeQuietly(stream);
+                    status.complete(Boolean.FALSE);
+                    return status;
+                }
+                final String title = infoProvider != null ? infoProvider.getTitle() : null;
+                final String url = infoProvider != null ? infoProvider.getUrl() : null;
+                final boolean isPrivate = infoProvider != null && infoProvider.isPrivate();
+                final String fileName = fileNameFor(title, url);
+                handlePdfStream(activity, runtime, stream, fileName, url, isPrivate, status, null);
+                return status;
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Menu & external PDF response entry points
+    // ------------------------------------------------------------------
+
+    static void printOrExportPage(final Activity activity, final GeckoRuntime runtime,
+                                  final GeckoSession session, final String title,
+                                  final String url, final boolean isPrivate) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || session == null) {
+            return;
+        }
+        final String name = fileNameFor(title, url);
+        try {
+            toast(activity, activity.getString(R.string.pdf_print_preparing));
+            final GeckoResult<InputStream> pdf = session.saveAsPdf();
+            pdf.accept(stream -> {
+                if (stream == null) {
+                    activity.runOnUiThread(() -> toast(activity, activity.getString(R.string.pdf_print_failed)));
+                    return;
+                }
+                handlePdfStream(activity, runtime, stream, name, url, isPrivate, null, null);
+            }).exceptionally(e -> {
+                Log.w(TAG, "saveAsPdf failed", e);
+                activity.runOnUiThread(() -> toast(activity, activity.getString(R.string.pdf_print_failed)));
+                return null;
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "saveAsPdf could not start", e);
+            toast(activity, activity.getString(R.string.pdf_print_failed));
+        }
+    }
+
+    static boolean handleExternalPdfResponse(final Activity activity, final GeckoRuntime runtime,
+                                             final WebResponse response, final String fallbackTitle,
+                                             final boolean isPrivate, final Runnable onStreamConsumed) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()
+                || response == null || response.body == null) {
+            return false;
+        }
+        final String mime = header(response, "content-type");
+        final String disposition = header(response, "content-disposition");
+        final String headerName = DownloadNames.fromContentDisposition(disposition);
+        String resolvedName;
+        if (headerName != null && !headerName.trim().isEmpty()) {
+            resolvedName = DownloadNames.sanitize(headerName);
+        } else if (looksLikePdfUrl(response.uri)) {
+            resolvedName = fileNameFor(fallbackTitle, response.uri);
+        } else if (!TextUtils.isEmpty(fallbackTitle)) {
+            resolvedName = fileNameFor(fallbackTitle, response.uri);
+        } else {
+            resolvedName = DownloadNames.fileName(response.uri, disposition, mime, null);
+        }
+        if (!resolvedName.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+            resolvedName = cleanName(resolvedName) + ".pdf";
+        }
+        final String fileName = resolvedName;
+        toast(activity, activity.getString(R.string.pdf_print_preparing));
+        handlePdfStream(activity, runtime, response.body, fileName, response.uri,
+                isPrivate, null, onStreamConsumed);
+        return true;
+    }
+
+    static void savePageAsPdf(final Activity activity, final GeckoRuntime runtime,
+                              final GeckoSession session, final String title, final String url) {
+        final String name = fileNameFor(title, url);
+        try {
+            final GeckoResult<?> pdf = session.saveAsPdf();
+            pdf.accept(value -> activity.runOnUiThread(
+                            () -> startDownload(activity, runtime, value, name, url)))
+                    .exceptionally(e -> {
+                        Log.w(TAG, "saving the page as PDF failed", e);
+                        activity.runOnUiThread(() -> toast(activity, "Couldn't save the page as PDF"));
+                        return null;
+                    });
+            toast(activity, "Saving PDF\u2026");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "saving the page as PDF could not start", e);
+            toast(activity, "Couldn't save the page as PDF");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Spooling & interactive Print / Save / PDF Viewer dialog
+    // ------------------------------------------------------------------
+
+    private static void handlePdfStream(
+            final Activity activity,
+            final GeckoRuntime runtime,
+            final InputStream stream,
+            final String fileName,
+            final String sourceUrl,
+            final boolean isPrivate,
+            final GeckoResult<Boolean> printStatus,
+            final Runnable onStreamConsumed) {
+        final Context appCtx = activity.getApplicationContext();
+        try {
+            PDF_IO.execute(() -> {
+                cleanupStaleTempPdfs(appCtx);
+                File spooled = null;
+                try {
+                    spooled = spoolPdfToTempFile(appCtx, stream, fileName);
+                } catch (IOException | RuntimeException e) {
+                    Log.w(TAG, "failed spooling PDF stream", e);
+                } finally {
+                    closeQuietly(stream);
+                }
+                final File finalFile = spooled;
+                final boolean valid = finalFile != null && finalFile.isFile() && finalFile.length() > 0L;
+                activity.runOnUiThread(() -> {
+                    if (onStreamConsumed != null) {
+                        try {
+                            onStreamConsumed.run();
+                        } catch (RuntimeException ignored) { }
+                    }
+                    if (!valid) {
+                        deletePdfEntry(finalFile);
+                        completeStatus(printStatus, new boolean[]{false}, false);
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            toast(activity, activity.getString(R.string.pdf_print_failed));
+                        }
+                        return;
+                    }
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        deletePdfEntry(finalFile);
+                        completeStatus(printStatus, new boolean[]{false}, false);
+                        return;
+                    }
+                    showPdfActionsDialog(activity, runtime, finalFile, fileName, sourceUrl,
+                            isPrivate, printStatus);
+                });
+            });
+        } catch (RuntimeException e) {
+            closeQuietly(stream);
+            completeStatus(printStatus, new boolean[]{false}, false);
+            toast(activity, activity.getString(R.string.pdf_print_failed));
+        }
+    }
+
+    private static void showPdfActionsDialog(
+            final Activity activity,
+            final GeckoRuntime runtime,
+            final File pdfFile,
+            final String fileName,
+            final String sourceUrl,
+            final boolean isPrivate,
+            final GeckoResult<Boolean> printStatus) {
+        final boolean[] statusDone = {false};
+        final boolean[] ownershipTransferred = {false};
+
+        final Uri contentUri;
+        Uri resolvedUri = null;
+        try {
+            resolvedUri = UploadFileProvider.uriForPdfFile(activity, pdfFile);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "could not build PDF content uri", e);
+        }
+        contentUri = resolvedUri;
+        final List<ResolveInfo> viewers = contentUri != null
+                ? queryPdfViewers(activity, contentUri)
+                : new ArrayList<>();
+
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(
+                activity, activity.getString(R.string.pdf_print_dialog_title)));
+
+        final TextView subtitle = BrowserDialogs.glassMessage(activity, fileName);
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = BrowserDialogs.dp(activity, 4);
+        content.addView(subtitle, slp);
+
+        final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
+
+        // 1. Print / PDF formatting menu (Android PrintManager + GeckoViewPrintDocumentAdapter)
+        final LinearLayout printRow = buildActionRow(
+                activity,
+                R.drawable.ic_pdf,
+                activity.getString(R.string.pdf_print_action_format),
+                activity.getString(R.string.pdf_print_action_format_desc),
+                null,
+                false);
+        printRow.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (launchSystemPrint(activity, pdfFile, fileName)) {
+                ownershipTransferred[0] = true;
+                completeStatus(printStatus, statusDone, true);
+                dialog.dismiss();
+            }
+        });
+        addTopSpaced(activity, content, printRow, 12);
+
+        // 2. Save as PDF (DownloadEngine -> Downloads folder)
+        final LinearLayout saveRow = buildActionRow(
+                activity,
+                R.drawable.ic_download,
+                activity.getString(R.string.pdf_print_action_save),
+                activity.getString(R.string.pdf_print_action_save_desc),
+                null,
+                false);
+        saveRow.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (saveTempPdfAsDownload(activity, runtime, pdfFile, fileName, sourceUrl, isPrivate)) {
+                ownershipTransferred[0] = true;
+                completeStatus(printStatus, statusDone, true);
+                dialog.dismiss();
+            }
+        });
+        addTopSpaced(activity, content, saveRow, 8);
+
+        // 3. Open in installed PDF viewer (warns if none installed)
+        final boolean hasViewer = !viewers.isEmpty();
+        final LinearLayout viewerRow = buildActionRow(
+                activity,
+                R.drawable.ic_open_in_app,
+                activity.getString(R.string.pdf_print_action_viewer),
+                hasViewer
+                        ? activity.getString(R.string.pdf_print_action_viewer_desc)
+                        : activity.getString(R.string.pdf_print_no_viewer_warning),
+                hasViewer ? null : activity.getString(R.string.pdf_print_no_viewer_badge),
+                !hasViewer);
+        viewerRow.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (!hasViewer || contentUri == null) {
+                toast(activity, activity.getString(R.string.pdf_print_no_viewer_warning));
+                return;
+            }
+            if (openInPdfViewer(activity, contentUri)) {
+                ownershipTransferred[0] = true;
+                completeStatus(printStatus, statusDone, true);
+                dialog.dismiss();
+            } else {
+                toast(activity, activity.getString(R.string.pdf_print_open_failed));
+            }
+        });
+        addTopSpaced(activity, content, viewerRow, 8);
+
+        final TextView cancelBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 48));
+        clp.topMargin = BrowserDialogs.dp(activity, 14);
+        content.addView(cancelBtn, clp);
+
+        dialog.setOnDismissListener(d -> {
+            completeStatus(printStatus, statusDone, false);
+            if (!ownershipTransferred[0]) {
+                // Delayed cleanup only if PrintManager did not just receive a stream; GeckoViewPrintDocumentAdapter
+                // copies immediately on construction/start so safe to delete if unused, or clean up later if kept.
+                deletePdfEntryLater(pdfFile);
+            }
+        });
+        dialog.show();
+    }
+
+    private static boolean launchSystemPrint(Activity activity, File pdfFile, String fileName) {
+        final PrintManager pm = (PrintManager) activity.getSystemService(Context.PRINT_SERVICE);
+        if (pm == null) {
+            toast(activity, activity.getString(R.string.pdf_print_no_service));
+            return false;
+        }
+        try {
+            final String jobName = !TextUtils.isEmpty(fileName)
+                    ? fileName
+                    : activity.getString(R.string.pdf_print_default_job);
+            final GeckoViewPrintDocumentAdapter adapter =
+                    new GeckoViewPrintDocumentAdapter(pdfFile);
+            pm.print(jobName, adapter, new PrintAttributes.Builder().build());
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "system PrintManager failed", e);
+            toast(activity, activity.getString(R.string.pdf_print_no_service));
+            return false;
+        }
+    }
+
+    private static boolean saveTempPdfAsDownload(
+            Activity activity,
+            GeckoRuntime runtime,
+            File pdfFile,
+            String fileName,
+            String sourceUrl,
+            boolean isPrivate) {
+        try {
+            final String targetUrl = !TextUtils.isEmpty(sourceUrl) ? sourceUrl : "about:blank";
+            final FileInputStream fis = new FileInputStream(pdfFile);
+            final DownloadRequest req = new DownloadRequest(
+                    targetUrl,
+                    null,
+                    "application/pdf",
+                    contentDisposition(fileName),
+                    pdfFile.length(),
+                    fis,
+                    () -> deletePdfEntry(pdfFile),
+                    isPrivate);
+            DownloadEngine.get(activity).enqueue(runtime, req);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "could not save PDF to downloads", e);
+            toast(activity, "Couldn't save the page as PDF");
+            return false;
+        }
+    }
+
+    private static boolean openInPdfViewer(Activity activity, Uri pdfUri) {
+        try {
+            final Intent view = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(pdfUri, "application/pdf")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            view.setClipData(ClipData.newRawUri("", pdfUri));
+            final List<ResolveInfo> viewers = queryPdfViewers(activity, pdfUri);
+            if (viewers.isEmpty()) {
+                toast(activity, activity.getString(R.string.pdf_print_no_viewer_warning));
+                return false;
+            }
+            if (viewers.size() == 1) {
+                final ActivityInfo ai = viewers.get(0).activityInfo;
+                view.setClassName(ai.packageName, ai.name);
+                activity.startActivity(view);
+                return true;
+            }
+            final Intent chooser = Intent.createChooser(
+                    view, activity.getString(R.string.pdf_print_viewer_title));
+            if (chooser == null) return false;
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            chooser.setClipData(ClipData.newRawUri("", pdfUri));
+            activity.startActivity(chooser);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "opening PDF viewer failed", e);
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static List<ResolveInfo> queryPdfViewers(Context context, Uri pdfUri) {
+        final List<ResolveInfo> out = new ArrayList<>();
+        if (context == null || pdfUri == null) return out;
+        final PackageManager pm = context.getPackageManager();
+        if (pm == null) return out;
+        final Intent probe = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(pdfUri, "application/pdf")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        final List<ResolveInfo> resolved;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                resolved = pm.queryIntentActivities(
+                        probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL));
+            } else {
+                resolved = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "queryPdfViewers failed", e);
+            return out;
+        }
+        final String selfPkg = context.getPackageName();
+        for (ResolveInfo ri : resolved) {
+            if (ri == null || ri.activityInfo == null) continue;
+            final ActivityInfo ai = ri.activityInfo;
+            if (!ai.exported || ai.packageName == null || ai.name == null) continue;
+            if (selfPkg != null && selfPkg.equalsIgnoreCase(ai.packageName)) continue;
+            if ("android".equals(ai.packageName) && ai.name.contains("ResolverActivity")) continue;
+            out.add(ri);
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // UI row & stream helpers
+    // ------------------------------------------------------------------
+
+    private static LinearLayout buildActionRow(
+            Activity activity,
+            int iconRes,
+            String title,
+            String subtitle,
+            String badgeText,
+            boolean muted) {
+        final LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(BrowserDialogs.dp(activity, 52));
+        row.setPadding(
+                BrowserDialogs.dp(activity, 12),
+                BrowserDialogs.dp(activity, 10),
+                BrowserDialogs.dp(activity, 12),
+                BrowserDialogs.dp(activity, 10));
+        row.setBackgroundResource(R.drawable.bg_chip);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setAlpha(muted ? 0.65f : 1f);
+
+        final ImageView iv = new ImageView(activity);
+        iv.setImageResource(iconRes);
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        iv.setColorFilter(muted ? 0x99FFFFFF : 0xD9FFFFFF, PorterDuff.Mode.SRC_IN);
+        final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                BrowserDialogs.dp(activity, 22), BrowserDialogs.dp(activity, 22));
+        ilp.setMarginEnd(BrowserDialogs.dp(activity, 12));
+        row.addView(iv, ilp);
+
+        final LinearLayout col = new LinearLayout(activity);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        final TextView titleView = new TextView(activity);
+        titleView.setText(title);
+        titleView.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+        titleView.setTextColor(0xF5FFFFFF);
+        titleView.setTextSize(14f);
+        col.addView(titleView);
+
+        if (!TextUtils.isEmpty(subtitle)) {
+            final TextView subView = new TextView(activity);
+            subView.setText(subtitle);
+            subView.setTypeface(BrowserDialogs.interTypeface(activity));
+            subView.setTextColor(muted ? 0xFFFFB4AB : 0x8CFFFFFF);
+            subView.setTextSize(12f);
+            col.addView(subView);
+        }
+
+        row.addView(col, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!TextUtils.isEmpty(badgeText)) {
+            final TextView badge = new TextView(activity);
+            badge.setText(badgeText);
+            badge.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+            badge.setTextSize(10f);
+            badge.setTextColor(0xFFFFB4AB);
+            badge.setBackgroundResource(R.drawable.bg_glass_button_red);
+            badge.setPadding(
+                    BrowserDialogs.dp(activity, 8),
+                    BrowserDialogs.dp(activity, 2),
+                    BrowserDialogs.dp(activity, 8),
+                    BrowserDialogs.dp(activity, 2));
+            final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.setMarginStart(BrowserDialogs.dp(activity, 8));
+            row.addView(badge, blp);
+        }
+
+        return row;
+    }
+
+    private static void addTopSpaced(Activity activity, LinearLayout parent, View child, int topDp) {
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = BrowserDialogs.dp(activity, topDp);
+        parent.addView(child, lp);
+    }
+
+    private static void completeStatus(GeckoResult<Boolean> status, boolean[] done, boolean ok) {
+        if (status == null || done[0]) return;
+        done[0] = true;
+        status.complete(ok);
+    }
+
+    private static File spoolPdfToTempFile(Context context, InputStream in, String fileName)
+            throws IOException {
+        final File root = UploadFileProvider.pdfsRoot(context);
+        if (!root.exists() && !root.mkdirs() && !root.isDirectory()) {
+            throw new IOException("Could not create pdf cache dir");
+        }
+        final File folder = new File(root,
+                "p-" + System.currentTimeMillis() + "-" + PDF_SEQ.getAndIncrement());
+        if (!folder.mkdirs() && !folder.isDirectory()) {
+            throw new IOException("Could not create pdf entry dir");
+        }
+        final String safeName = (!TextUtils.isEmpty(fileName) && fileName.toLowerCase(Locale.ROOT).endsWith(".pdf"))
+                ? cleanName(fileName) : "document.pdf";
+        final File outFile = new File(folder, safeName);
+        final byte[] buf = new byte[16 * 1024];
+        try (FileOutputStream out = new FileOutputStream(outFile)) {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n > 0) out.write(buf, 0, n);
+            }
+            out.flush();
+        }
+        return outFile;
+    }
+
+    private static void cleanupStaleTempPdfs(Context context) {
+        final File root = UploadFileProvider.pdfsRoot(context);
+        if (!root.isDirectory()) return;
+        final File[] children = root.listFiles();
+        if (children == null) return;
+        final long cutoff = System.currentTimeMillis() - STALE_PDF_AGE_MS;
+        for (File child : children) {
+            if (child != null && child.lastModified() < cutoff) {
+                deleteRecursive(child);
+            }
+        }
+    }
+
+    private static void deletePdfEntryLater(File pdfFile) {
+        if (pdfFile == null) return;
+        try {
+            PDF_IO.execute(() -> {
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException ignored) { }
+                deletePdfEntry(pdfFile);
+            });
+        } catch (RuntimeException ignored) { }
+    }
+
+    private static void deletePdfEntry(File pdfFile) {
+        if (pdfFile == null) return;
+        final File parent = pdfFile.getParentFile();
+        deleteRecursive(pdfFile);
+        if (parent != null && parent.getName().startsWith("p-")) {
+            final File[] rem = parent.listFiles();
+            if (rem == null || rem.length == 0) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.delete();
+            }
+        }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            final File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursive(c);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream == null) return;
+        try {
+            stream.close();
+        } catch (IOException ignored) { }
+    }
+
+    // ------------------------------------------------------------------
+    // Pure URL / filename / response inspection helpers
+    // ------------------------------------------------------------------
+
+    static boolean isPdfResponse(String uri, String mime, String disposition) {
+        if (mime != null) {
+            final String cleanMime = mime.split(";")[0].trim().toLowerCase(Locale.ROOT);
+            if ("application/pdf".equals(cleanMime) || "application/x-pdf".equals(cleanMime)) {
+                return true;
+            }
+        }
+        if (looksLikePdfUrl(uri)) return true;
+        final String guessed = DownloadNames.fileName(uri, disposition, mime, null);
+        return guessed != null && guessed.toLowerCase(Locale.ROOT).endsWith(".pdf");
+    }
+
+    static boolean isAttachmentDisposition(String disposition) {
+        if (disposition == null) return false;
+        final String trimmed = disposition.trim().toLowerCase(Locale.ROOT);
+        return trimmed.startsWith("attachment") || trimmed.contains("attachment;");
+    }
+
+    private static String header(WebResponse response, String lowerCaseName) {
+        if (response == null || response.headers == null) return null;
+        for (java.util.Map.Entry<String, String> e : response.headers.entrySet()) {
+            if (e.getKey() != null
+                    && e.getKey().toLowerCase(Locale.ROOT).equals(lowerCaseName)) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
 
     /** http(s) address whose last path segment ends in ".pdf" (query and fragment ignored). */
     static boolean looksLikePdfUrl(String url) {
@@ -70,10 +721,6 @@ final class PdfSupport {
         return seg != null && seg.toLowerCase(Locale.ROOT).endsWith(".pdf") && seg.length() > 4;
     }
 
-    /**
-     * The name a saved PDF gets: the file's own name for a PDF address; otherwise the page title
-     * (or the site's name when there is no title) plus ".pdf". Always ends in ".pdf".
-     */
     static String fileNameFor(String title, String url) {
         final String fromUrl = lastPathSegment(url);
         if (fromUrl != null && looksLikePdfUrl(url)) return cleanName(fromUrl);
@@ -86,10 +733,6 @@ final class PdfSupport {
         return base + ".pdf";
     }
 
-    /**
-     * A Content-Disposition value that carries any file name unharmed (RFC 5987), so titles in
-     * every language keep their letters. DownloadNames reads this form.
-     */
     static String contentDisposition(String fileName) {
         final byte[] bytes = fileName.getBytes(StandardCharsets.UTF_8);
         final StringBuilder b = new StringBuilder("attachment; filename*=UTF-8''");
@@ -118,7 +761,6 @@ final class PdfSupport {
         return s.isEmpty() ? "page" : s;
     }
 
-    /** Percent-decoded last path segment of an http(s) address; null if there is none. */
     private static String lastPathSegment(String url) {
         if (url == null) return null;
         final String lower = url.toLowerCase(Locale.ROOT);
@@ -133,7 +775,7 @@ final class PdfSupport {
         if (slash < 0) return null;
         String seg = base.substring(base.lastIndexOf('/') + 1);
         final int semi = seg.indexOf(';');
-        if (semi >= 0) seg = seg.substring(0, semi);                 // ;jsessionid=...
+        if (semi >= 0) seg = seg.substring(0, semi);
         if (seg.isEmpty()) return null;
         return new String(percentDecode(seg), StandardCharsets.UTF_8);
     }
@@ -159,33 +801,6 @@ final class PdfSupport {
         return out.toByteArray();
     }
 
-    // ------------------------------------------------------------------
-    // Saving a page as a PDF
-    // ------------------------------------------------------------------
-
-    /**
-     * Prints the page in {@code session} to a PDF and saves it as a download. Must be called on the
-     * UI thread. The result is read by DownloadEngine, which shows the progress notification.
-     */
-    static void savePageAsPdf(final Activity activity, final GeckoRuntime runtime,
-                              final GeckoSession session, final String title, final String url) {
-        final String name = fileNameFor(title, url);
-        try {
-            final GeckoResult<?> pdf = session.saveAsPdf();
-            pdf.accept(value -> activity.runOnUiThread(
-                            () -> startDownload(activity, runtime, value, name, url)))
-                    .exceptionally(e -> {
-                        Log.w(TAG, "saving the page as PDF failed", e);
-                        activity.runOnUiThread(() -> toast(activity, "Couldn't save the page as PDF"));
-                        return null;
-                    });
-            toast(activity, "Saving PDF\u2026");
-        } catch (RuntimeException e) {
-            Log.w(TAG, "saving the page as PDF could not start", e);
-            toast(activity, "Couldn't save the page as PDF");
-        }
-    }
-
     private static void startDownload(Activity activity, GeckoRuntime runtime, Object value,
                                       String name, String url) {
         try {
@@ -207,6 +822,7 @@ final class PdfSupport {
     }
 
     private static void toast(Activity activity, String message) {
+        if (activity == null) return;
         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
     }
 }

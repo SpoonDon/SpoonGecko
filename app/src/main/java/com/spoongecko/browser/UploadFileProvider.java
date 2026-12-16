@@ -26,6 +26,7 @@ public final class UploadFileProvider extends ContentProvider {
 
     private static final String CAPTURE_SUBDIR = "uploads/capture";
     private static final String STAGED_SUBDIR = "uploads";
+    private static final String PDFS_SUBDIR = "pdfs";
     private static final String[] DEFAULT_COLUMNS = {
             OpenableColumns.DISPLAY_NAME,
             OpenableColumns.SIZE
@@ -45,6 +46,10 @@ public final class UploadFileProvider extends ContentProvider {
 
     static Uri uriForDownloadFile(Context context, File file) throws IOException {
         return uriForFileUnder(context, downloadsRoot(context), "downloads", file);
+    }
+
+    static Uri uriForPdfFile(Context context, File file) throws IOException {
+        return uriForFileUnder(context, pdfsRoot(context), "pdfs", file);
     }
 
     private static Uri uriForFileUnder(Context context, File rootDir, String prefix, File file)
@@ -79,6 +84,10 @@ public final class UploadFileProvider extends ContentProvider {
         File dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir == null) dir = new File(context.getFilesDir(), "downloads");
         return dir;
+    }
+
+    static File pdfsRoot(Context context) {
+        return new File(context.getCacheDir(), PDFS_SUBDIR);
     }
 
     @Override
@@ -190,6 +199,9 @@ public final class UploadFileProvider extends ContentProvider {
             readOnly = true;
         } else if ("downloads".equals(kind)) {
             baseRoot = downloadsRoot(context);
+            readOnly = true;
+        } else if ("pdfs".equals(kind)) {
+            baseRoot = pdfsRoot(context);
             readOnly = true;
         } else {
             return null;

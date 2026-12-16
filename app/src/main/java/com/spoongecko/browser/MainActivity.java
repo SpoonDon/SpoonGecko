@@ -2067,6 +2067,10 @@ public class MainActivity extends Activity
     @Override public void onOpenExternalUrlInApp(String url) {
         if (!canOpenExternalUrl(url)) return;
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        if (ExtensionManager.get().handleSubscriptionUri(
+                this, url, t != null && t.isPrivate, null)) {
+            return;
+        }
         final String browserUrl = browserUrlForContextMenu(url);
         final Runnable continueInBrowser = browserUrl != null
                 ? () -> navigateToUrl(browserUrl)
@@ -2363,6 +2367,13 @@ public class MainActivity extends Activity
             tabSwitcher.refresh();
         }
         updateTabGroupBar();
+    }
+    @Override public GeckoSession.PrintDelegate createPrintDelegate(Tab tab) {
+        return PdfSupport.createPrintDelegate(this, sRuntime, new PdfSupport.TabInfoProvider() {
+            @Override public String getTitle() { return tab != null ? tab.title : null; }
+            @Override public String getUrl() { return tab != null ? tab.url : null; }
+            @Override public boolean isPrivate() { return tab != null && tab.isPrivate; }
+        });
     }
 
     /**
@@ -2739,9 +2750,13 @@ public class MainActivity extends Activity
         if (destroying || isFinishing() || isDestroyed()) return;
         try {
             final String trimmed = uri.trim();
+            final boolean isPrivate = tab != null && tab.isPrivate;
+            if (ExtensionManager.get().handleSubscriptionUri(
+                    this, trimmed, isPrivate, () -> closeOrphanExternalTab(tab))) {
+                return;
+            }
             final Uri parsed = Uri.parse(trimmed);
             final String scheme = parsed.getScheme();
-            final boolean isPrivate = tab != null && tab.isPrivate;
             final BrowserSettings.ExternalLinksMode mode = BrowserSettings.getExternalLinksMode(this);
 
             if ("intent".equalsIgnoreCase(scheme)) {
@@ -3054,7 +3069,8 @@ public class MainActivity extends Activity
     @Override
     public boolean onDownloadResponse(final Tab tab, WebResponse response) {
         try {
-            askForNotificationPermissionOnce();
+            final String mime = responseHeader(response, "content-type");
+            final String disposition = responseHeader(response, "content-disposition");
             Runnable whenStreamDone = null;
             if (tab.openedByPage && !tab.hasContent) {
                 // A new window opened only to deliver a file stays empty: return to the page that
@@ -3069,6 +3085,15 @@ public class MainActivity extends Activity
                     if (idx >= 0 && !tab.hasContent) tabManager.closeTab(idx);
                 };
             }
+            if (!BrowserSettings.isPdfViewerEnabled(this)
+                    && response.body != null
+                    && PdfSupport.isPdfResponse(response.uri, mime, disposition)) {
+                if (PdfSupport.handleExternalPdfResponse(
+                        this, sRuntime, response, tab.title, tab.isPrivate, whenStreamDone)) {
+                    return true;
+                }
+            }
+            askForNotificationPermissionOnce();
             DownloadEngine.get(this).enqueue(sRuntime,
                     DownloadEngine.requestFromResponse(response, whenStreamDone, tab.isPrivate));
             return true;
@@ -3076,6 +3101,16 @@ public class MainActivity extends Activity
             Log.w(TAG, "download engine could not start, using the fallback", e);
             return false;
         }
+    }
+
+    private static String responseHeader(WebResponse response, String lowerName) {
+        if (response == null || response.headers == null) return null;
+        for (java.util.Map.Entry<String, String> e : response.headers.entrySet()) {
+            if (e.getKey() != null && e.getKey().toLowerCase(Locale.ROOT).equals(lowerName)) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     /** The user followed a link to a file, or chose Download in the long-press menu. */
@@ -3135,7 +3170,9 @@ public class MainActivity extends Activity
         final String lower = t.url.toLowerCase(java.util.Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null;
         if (ErrorPages.isErrorTitle(t.title)) return null;
-        return PdfSupport.looksLikePdfUrl(t.url) ? "Download PDF" : "Save page as PDF";
+        return PdfSupport.looksLikePdfUrl(t.url)
+                ? "Download PDF"
+                : getString(R.string.menu_print_or_save_pdf);
     }
 
     @Override public void onPdfMenuAction() {
@@ -3145,7 +3182,7 @@ public class MainActivity extends Activity
         if (PdfSupport.looksLikePdfUrl(t.url)) {
             onDownloadLink(t.url, null);   // the original file, through the normal downloader
         } else {
-            PdfSupport.savePageAsPdf(this, sRuntime, t.session, t.title, t.url);
+            PdfSupport.printOrExportPage(this, sRuntime, t.session, t.title, t.url, t.isPrivate);
         }
     }
 
