@@ -317,28 +317,47 @@
                     android:layout_width="match_parent"
                     android:layout_height="20dp" />
 
-                <EditText
-                    android:id="@+id/search_bar"
+                <FrameLayout
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:hint="@string/home_search_hint_default"
-                    android:contentDescription="@string/home_search_hint_default"
-                    android:fontFamily="@font/inter"
-                    android:textColorHint="@color/glass_text_muted"
-                    android:textColor="@color/glass_text_primary"
-                    android:textSize="15sp"
-                    android:gravity="center"
-                    android:ellipsize="end"
-                    android:drawableStart="@drawable/ic_search"
-                    android:drawablePadding="12dp"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="54dp"
-                    android:background="@drawable/bg_glass_search"
-                    android:inputType="text"
-                    android:imeOptions="actionSearch"
-                    android:maxLines="1"
-                    android:singleLine="true"
-                    android:importantForAutofill="no" />
+                    android:layout_height="52dp">
+
+                    <EditText
+                        android:id="@+id/search_bar"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="@string/home_search_hint_default"
+                        android:fontFamily="@font/inter"
+                        android:textColor="@color/glass_text_primary"
+                        android:textSize="15sp"
+                        android:gravity="center_vertical|start"
+                        android:drawableStart="@drawable/ic_search"
+                        android:drawablePadding="12dp"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="20dp"
+                        android:background="@drawable/bg_glass_search"
+                        android:inputType="text"
+                        android:imeOptions="actionSearch"
+                        android:maxLines="1"
+                        android:singleLine="true"
+                        android:importantForAutofill="no" />
+
+                    <TextView
+                        android:id="@+id/search_bar_hint"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:text="@string/home_search_hint_default"
+                        android:fontFamily="@font/inter"
+                        android:textColor="@color/glass_text_muted"
+                        android:textSize="15sp"
+                        android:gravity="center"
+                        android:paddingStart="54dp"
+                        android:paddingEnd="54dp"
+                        android:singleLine="true"
+                        android:ellipsize="end"
+                        android:clickable="false"
+                        android:focusable="false"
+                        android:importantForAccessibility="no" />
+                </FrameLayout>
 
                 <LinearLayout
                     android:id="@+id/home_bookmarks_section"

@@ -181,6 +181,7 @@ public class MainActivity extends Activity
     private ImageView urlSecurityIcon;
     private ImageButton urlActionButton;
     private EditText searchBar;
+    private TextView searchBarHint;
     private View homePanelView;
     private TextView homeModeBadge;
     private View homeBookmarksSection;
@@ -411,6 +412,7 @@ public class MainActivity extends Activity
         urlSecurityIcon = findViewById(R.id.url_security_icon);
         urlActionButton = findViewById(R.id.url_action_button);
         searchBar = findViewById(R.id.search_bar);
+        searchBarHint = findViewById(R.id.search_bar_hint);
         homePanelView = findViewById(R.id.home_panel);
         homeModeBadge = findViewById(R.id.home_mode_badge);
         homeBookmarksSection = findViewById(R.id.home_bookmarks_section);
@@ -420,7 +422,12 @@ public class MainActivity extends Activity
             manageBookmarks.setOnClickListener(v -> onShowBookmarks());
         }
         final String searchHint = BrowserSettings.homeSearchHint(this);
-        searchBar.setHint(searchHint);
+        if (searchBarHint != null) {
+            searchBarHint.setText(searchHint);
+            searchBarHint.setVisibility(searchBar.getText().length() == 0 ? View.VISIBLE : View.GONE);
+        } else {
+            searchBar.setHint(searchHint);
+        }
         searchBar.setContentDescription(searchHint);
         tabButton = findViewById(R.id.tab_button);
         tabCountText = findViewById(R.id.tab_count_text);
@@ -857,6 +864,18 @@ public class MainActivity extends Activity
             return false;
         });
 
+        searchBar.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (searchBarHint != null) {
+                    final int vis = (s == null || s.length() == 0) ? View.VISIBLE : View.GONE;
+                    if (searchBarHint.getVisibility() != vis) {
+                        searchBarHint.setVisibility(vis);
+                    }
+                }
+            }
+        });
         searchBar.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus && suggestions != null && suggestions.isVisible()) {
                 suggestions.hide();
@@ -4392,7 +4411,11 @@ public class MainActivity extends Activity
         refreshHomeBookmarks();
         if (searchBar != null) {
             final String hint = BrowserSettings.homeSearchHint(this);
-            searchBar.setHint(hint);
+            if (searchBarHint != null) {
+                searchBarHint.setText(hint);
+            } else {
+                searchBar.setHint(hint);
+            }
             searchBar.setContentDescription(hint);
         }
         ExtensionManager.get().setCurrentActivity(this);   // for extension prompts/popups
