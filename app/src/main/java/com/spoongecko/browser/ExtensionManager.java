@@ -191,7 +191,7 @@ public final class ExtensionManager {
                             .build())
                     .trustedRecursiveResolverMode(BrowserSettings.effectiveTrrMode(app))
                     .lowMemoryDetection(BrowserSettings.getRamPersistenceMode(app)
-                            != BrowserSettings.RamPersistenceMode.AGGRESSIVE)
+                            == BrowserSettings.RamPersistenceMode.BATTERY_SAVER)
                     .remoteDebuggingEnabled(false)
                     // --- WebExtensions ---
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs

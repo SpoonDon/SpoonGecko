@@ -225,7 +225,7 @@ final class BrowserSettings {
 
     enum RamPersistenceMode {
         BALANCED("balanced", "Smart (Balanced)",
-                "Keeps active and recent tabs ready; frees older tabs under pressure"),
+                "Keeps recent tabs alive across app switches; trims older tabs only under low memory"),
         AGGRESSIVE("aggressive", "Keep tabs alive (OEM persistence)",
                 "Retains background priority longer and keeps more tabs in RAM across app switches"),
         BATTERY_SAVER("battery_saver", "Hibernate idle tabs",

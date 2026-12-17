@@ -671,8 +671,8 @@ public class SettingsActivity extends Activity {
             lp.topMargin = dp(8);
             row.setOnClickListener(v -> {
                 final boolean geckoCacheModeChanged =
-                        (current == BrowserSettings.RamPersistenceMode.AGGRESSIVE)
-                        != (mode == BrowserSettings.RamPersistenceMode.AGGRESSIVE);
+                        (current == BrowserSettings.RamPersistenceMode.BATTERY_SAVER)
+                        != (mode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER);
                 BrowserSettings.setRamPersistenceMode(this, mode);
                 refreshValues();
                 dialogRef[0].dismiss();
