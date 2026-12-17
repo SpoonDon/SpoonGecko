@@ -333,7 +333,7 @@
                         android:drawableStart="@drawable/ic_search"
                         android:drawablePadding="12dp"
                         android:paddingStart="18dp"
-                        android:paddingEnd="20dp"
+                        android:paddingEnd="54dp"
                         android:background="@drawable/bg_glass_search"
                         android:inputType="text"
                         android:imeOptions="actionSearch"

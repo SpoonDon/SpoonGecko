@@ -182,6 +182,7 @@ public class MainActivity extends Activity
     private ImageButton urlActionButton;
     private EditText searchBar;
     private TextView searchBarHint;
+    private boolean searchBarCentered = false;
     private View homePanelView;
     private TextView homeModeBadge;
     private View homeBookmarksSection;
@@ -424,11 +425,11 @@ public class MainActivity extends Activity
         final String searchHint = BrowserSettings.homeSearchHint(this);
         if (searchBarHint != null) {
             searchBarHint.setText(searchHint);
-            searchBarHint.setVisibility(searchBar.getText().length() == 0 ? View.VISIBLE : View.GONE);
         } else {
             searchBar.setHint(searchHint);
         }
         searchBar.setContentDescription(searchHint);
+        syncSearchBarAlignment();
         tabButton = findViewById(R.id.tab_button);
         tabCountText = findViewById(R.id.tab_count_text);
         forwardButton = findViewById(R.id.forward_button);
@@ -868,12 +869,7 @@ public class MainActivity extends Activity
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                if (searchBarHint != null) {
-                    final int vis = (s == null || s.length() == 0) ? View.VISIBLE : View.GONE;
-                    if (searchBarHint.getVisibility() != vis) {
-                        searchBarHint.setVisibility(vis);
-                    }
-                }
+                syncSearchBarAlignment();
             }
         });
         searchBar.setOnFocusChangeListener((v, hasFocus) -> {
@@ -956,6 +952,24 @@ public class MainActivity extends Activity
             ensureActiveForPopup();
             popups.showMenu();
         });
+    }
+
+    private void syncSearchBarAlignment() {
+        if (searchBar == null) return;
+        final Editable text = searchBar.getText();
+        final boolean hasText = text != null && text.length() > 0;
+        if (searchBarHint != null) {
+            final int vis = hasText ? View.GONE : View.VISIBLE;
+            if (searchBarHint.getVisibility() != vis) {
+                searchBarHint.setVisibility(vis);
+            }
+        }
+        if (hasText != searchBarCentered) {
+            searchBarCentered = hasText;
+            searchBar.setGravity(hasText
+                    ? Gravity.CENTER
+                    : (Gravity.CENTER_VERTICAL | Gravity.START));
+        }
     }
 
     private void setupBackHandler() {
@@ -4417,6 +4431,7 @@ public class MainActivity extends Activity
                 searchBar.setHint(hint);
             }
             searchBar.setContentDescription(hint);
+            syncSearchBarAlignment();
         }
         ExtensionManager.get().setCurrentActivity(this);   // for extension prompts/popups
         final boolean claimedExtension = claimSharedServices();   // [WINDOW]
