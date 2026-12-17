@@ -642,8 +642,182 @@
     return dropHandled || inputAssigned;
   }
 
+  let lastCtxTarget = null;
+  let lastCtxTime = 0;
+  let pendingTextSelectRestore = null;
+
+  document.addEventListener("contextmenu", (e) => {
+    lastCtxTarget = e ? e.target : null;
+    lastCtxTime = Date.now();
+  }, { capture: true, passive: true });
+
+  function clearPendingTextSelectRestore() {
+    if (pendingTextSelectRestore) {
+      const fn = pendingTextSelectRestore;
+      pendingTextSelectRestore = null;
+      try { fn(); } catch (ignored) {}
+    }
+  }
+
+  function armTextSelectAt(xRatio, yRatio) {
+    clearPendingTextSelectRestore();
+    const target = resolveTarget(xRatio, yRatio);
+    const docs = [document];
+    if (target.doc && target.doc !== document) {
+      docs.push(target.doc);
+    }
+
+    const savedHrefs = [];
+    const savedHrefSet = [];
+    function collectHrefFrom(node) {
+      let cur = node;
+      while (cur) {
+        if (cur.nodeType === 1 && typeof cur.hasAttribute === "function" && cur.hasAttribute("href")) {
+          if (savedHrefSet.indexOf(cur) === -1) {
+            savedHrefSet.push(cur);
+            savedHrefs.push({ el: cur, href: cur.getAttribute("href") });
+          }
+        }
+        if (cur.parentElement) {
+          cur = cur.parentElement;
+        } else if (cur.parentNode && cur.parentNode.host) {
+          cur = cur.parentNode.host;
+        } else {
+          cur = null;
+        }
+      }
+    }
+
+    if (target.stack) {
+      for (let i = 0; i < target.stack.length; i++) collectHrefFrom(target.stack[i]);
+    }
+    collectHrefFrom(target.el);
+    if (lastCtxTarget && (Date.now() - lastCtxTime) < 15000) {
+      collectHrefFrom(lastCtxTarget);
+    }
+
+    for (let i = 0; i < savedHrefs.length; i++) {
+      try {
+        savedHrefs[i].el.removeAttribute("href");
+      } catch (ignored) {}
+    }
+
+    const savedSelectStyles = [];
+    const savedStyleSet = [];
+    function allowSelectOn(node) {
+      let cur = node;
+      let steps = 0;
+      while (cur && steps < 10) {
+        if (cur.nodeType === 1 && cur.style && savedStyleSet.indexOf(cur) === -1) {
+          let blocked = false;
+          try {
+            const win = (cur.ownerDocument && cur.ownerDocument.defaultView) || target.win || window;
+            const cs = win.getComputedStyle(cur);
+            if (cs && (cs.userSelect === "none" || cs.webkitUserSelect === "none")) {
+              blocked = true;
+            }
+          } catch (ignored) {}
+          if (blocked) {
+            savedStyleSet.push(cur);
+            savedSelectStyles.push({
+              el: cur,
+              usVal: cur.style.getPropertyValue("user-select"),
+              usPri: cur.style.getPropertyPriority("user-select"),
+              wusVal: cur.style.getPropertyValue("-webkit-user-select"),
+              wusPri: cur.style.getPropertyPriority("-webkit-user-select")
+            });
+            try {
+              cur.style.setProperty("user-select", "text", "important");
+              cur.style.setProperty("-webkit-user-select", "text", "important");
+            } catch (ignored) {}
+          }
+        }
+        cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
+        steps++;
+      }
+    }
+    allowSelectOn(target.el);
+    if (lastCtxTarget && (Date.now() - lastCtxTime) < 15000) {
+      allowSelectOn(lastCtxTarget);
+    }
+
+    const blockClick = (e) => {
+      try {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      } catch (ignored) {}
+    };
+    for (let i = 0; i < docs.length; i++) {
+      try {
+        docs[i].addEventListener("click", blockClick, true);
+        docs[i].addEventListener("auxclick", blockClick, true);
+      } catch (ignored) {}
+    }
+
+    let restored = false;
+    let timer = null;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      for (let i = 0; i < docs.length; i++) {
+        try {
+          docs[i].removeEventListener("click", blockClick, true);
+          docs[i].removeEventListener("auxclick", blockClick, true);
+        } catch (ignored) {}
+      }
+      for (let i = 0; i < savedHrefs.length; i++) {
+        const entry = savedHrefs[i];
+        try {
+          if (entry.href !== null && entry.el && !entry.el.hasAttribute("href")) {
+            entry.el.setAttribute("href", entry.href);
+          }
+        } catch (ignored) {}
+      }
+      for (let i = 0; i < savedSelectStyles.length; i++) {
+        const st = savedSelectStyles[i];
+        try {
+          if (st.usVal) st.el.style.setProperty("user-select", st.usVal, st.usPri);
+          else st.el.style.removeProperty("user-select");
+          if (st.wusVal) st.el.style.setProperty("-webkit-user-select", st.wusVal, st.wusPri);
+          else st.el.style.removeProperty("-webkit-user-select");
+        } catch (ignored) {}
+      }
+      if (pendingTextSelectRestore === restore) {
+        pendingTextSelectRestore = null;
+      }
+    };
+    pendingTextSelectRestore = restore;
+    timer = setTimeout(restore, 1400);
+    return true;
+  }
+
   function handleMessage(msg) {
     if (!msg || !msg.type) return;
+
+    if (msg.type === "prepareTextSelect") {
+      const xRatio = typeof msg.xRatio === "number" ? msg.xRatio : 0.5;
+      const yRatio = typeof msg.yRatio === "number" ? msg.yRatio : 0.5;
+      let armed = false;
+      try {
+        armed = armTextSelectAt(xRatio, yRatio);
+      } catch (ignored) {
+        armed = false;
+      }
+      if (port) {
+        try {
+          port.postMessage({
+            type: "textSelectArmed",
+            reqId: msg.reqId || "",
+            armed: armed
+          });
+        } catch (ignored) {}
+      }
+      return;
+    }
 
     if (msg.type === "abort") {
       if (msg.dropId) pendingDrops.delete(msg.dropId);

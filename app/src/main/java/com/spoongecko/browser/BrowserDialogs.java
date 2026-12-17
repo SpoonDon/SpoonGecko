@@ -378,4 +378,41 @@ public final class BrowserDialogs {
                 reject);
         track(d);
     }
+
+    public void showSelectableTextDialog(String text, Runnable onSearch) {
+        if (activity.isFinishing() || activity.isDestroyed() || TextUtils.isEmpty(text)) return;
+        final LinearLayout content = glassContent(activity);
+        content.addView(glassTitle(activity, activity.getString(R.string.selectable_text_dialog_title)));
+
+        final TextView body = new TextView(activity);
+        body.setText(text);
+        body.setTextColor(0xF5FFFFFF);
+        body.setTextSize(14.5f);
+        body.setLineSpacing(0f, 1.3f);
+        body.setTypeface(interTypeface(activity));
+        body.setTextIsSelectable(true);
+        body.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
+        body.setBackgroundResource(R.drawable.bg_glass_input);
+        final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(activity, 10);
+        content.addView(body, blp);
+
+        final Dialog d = createGlassDialog(activity, content, true, 0.88f);
+        final TextView copyBtn = glassButton(activity, "Copy all", BTN_PRIMARY);
+        final TextView searchBtn = onSearch != null ? glassButton(activity, "Search", BTN_NEUTRAL) : null;
+        copyBtn.setOnClickListener(v -> {
+            PopupsController.copyToClipboard(activity, text, "Text");
+            d.dismiss();
+        });
+        if (searchBtn != null) {
+            searchBtn.setOnClickListener(v -> {
+                d.dismiss();
+                onSearch.run();
+            });
+        }
+        content.addView(glassButtonRow(activity, searchBtn, copyBtn));
+        track(d);
+        d.show();
+    }
 }

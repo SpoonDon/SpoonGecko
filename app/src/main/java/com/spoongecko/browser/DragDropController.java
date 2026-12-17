@@ -62,6 +62,21 @@ final class DragDropController {
     private static final int CHUNK_BYTES = 384 * 1024;
     private static final long MAX_IPC_DROP_BYTES = 48L * 1024 * 1024;
     private static final long DROP_RESULT_TIMEOUT_MS = 2500L;
+    private static final long TEXT_SELECT_ARM_TIMEOUT_MS = 350L;
+
+    interface TextSelectCallback {
+        void onResult(boolean armed);
+    }
+
+    private static final class PendingTextSelect {
+        final TextSelectCallback callback;
+        final Runnable timeoutTask;
+
+        PendingTextSelect(TextSelectCallback callback, Runnable timeoutTask) {
+            this.callback = callback;
+            this.timeoutTask = timeoutTask;
+        }
+    }
 
     private static final class PendingDropOutcome {
         final String label;
@@ -96,6 +111,7 @@ final class DragDropController {
     private final Map<GeckoSession, WebExtension.Port> portsBySession =
             Collections.synchronizedMap(new WeakHashMap<>());
     private final Map<String, PendingDropOutcome> pendingOutcomes = new HashMap<>();
+    private final Map<String, PendingTextSelect> pendingTextSelects = new HashMap<>();
 
     interface FaviconListener {
         void onFaviconMessage(GeckoSession session, String pageUrl, String iconUrl, String fallbackUrl);
@@ -176,11 +192,61 @@ final class DragDropController {
             main.removeCallbacks(out.timeoutTask);
         }
         pendingOutcomes.clear();
+        for (PendingTextSelect pts : new ArrayList<>(pendingTextSelects.values())) {
+            main.removeCallbacks(pts.timeoutTask);
+        }
+        pendingTextSelects.clear();
         for (GeckoSession s : new ArrayList<>(portsBySession.keySet())) {
             ExtensionManager.get().detachDropHelper(s);
         }
         portsBySession.clear();
         worker.shutdownNow();
+    }
+
+    void prepareTextSelect(GeckoSession session, float xRatio, float yRatio,
+                           TextSelectCallback callback) {
+        if (callback == null) return;
+        if (destroyed || session == null) {
+            callback.onResult(false);
+            return;
+        }
+        final WebExtension.Port port = portsBySession.get(session);
+        if (port == null) {
+            callback.onResult(false);
+            return;
+        }
+        final String reqId = UUID.randomUUID().toString();
+        final JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "prepareTextSelect");
+            msg.put("reqId", reqId);
+            msg.put("xRatio", xRatio);
+            msg.put("yRatio", yRatio);
+        } catch (Exception e) {
+            callback.onResult(false);
+            return;
+        }
+        final Runnable timeout = () -> {
+            final PendingTextSelect removed = pendingTextSelects.remove(reqId);
+            if (removed != null && !destroyed) {
+                removed.callback.onResult(false);
+            }
+        };
+        pendingTextSelects.put(reqId, new PendingTextSelect(callback, timeout));
+        main.postDelayed(timeout, TEXT_SELECT_ARM_TIMEOUT_MS);
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                port.postMessage(msg);
+            } else {
+                postOnMain(port, msg);
+            }
+        } catch (RuntimeException e) {
+            final PendingTextSelect removed = pendingTextSelects.remove(reqId);
+            if (removed != null) {
+                main.removeCallbacks(removed.timeoutTask);
+                removed.callback.onResult(false);
+            }
+        }
     }
 
     private void installBanner() {
@@ -666,6 +732,19 @@ final class DragDropController {
                     }
                 });
             }
+            return;
+        }
+        if ("textSelectArmed".equals(type)) {
+            final String reqId = obj.optString("reqId", "");
+            final boolean armed = obj.optBoolean("armed", false);
+            main.post(() -> {
+                final PendingTextSelect pending = pendingTextSelects.remove(reqId);
+                if (pending == null) return;
+                main.removeCallbacks(pending.timeoutTask);
+                if (!destroyed) {
+                    pending.callback.onResult(armed);
+                }
+            });
             return;
         }
         if (!"dropResult".equals(type)) return;

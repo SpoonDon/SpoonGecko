@@ -86,6 +86,8 @@ public final class PopupsController {
         void onToggleBookmark();
         /** [BOOKMARKS] Show the saved bookmarks dialog. */
         void onShowBookmarks();
+        /** [SELECT] Trigger native text selection at a long-pressed context-menu point. */
+        default void onSelectTextAt(int screenX, int screenY, String fallbackText) {}
     }
 
     private final Activity activity;
@@ -380,6 +382,9 @@ public final class PopupsController {
         addContextHeader(container, headerTarget);
         addDivider(container);
 
+        final String copyableText = firstNonEmptyTrimmed(
+                element.linkText, element.title, element.altText);
+
         if (hasLink) {
             addMenuItem(container, R.drawable.ic_new_tab, "Open link in new tab", null, false, false,
                     () -> host.onOpenInNewTab(link));
@@ -397,6 +402,16 @@ public final class PopupsController {
                     () -> host.onDownloadUrl(link));
             addMenuItem(container, R.drawable.ic_copy, "Copy link", null, false, false,
                     () -> copyToClipboard(activity, link));
+            if (!copyableText.isEmpty()) {
+                addMenuItem(container, R.drawable.ic_copy,
+                        activity.getString(R.string.context_copy_link_text),
+                        null, false, false, () -> copyToClipboard(activity, copyableText, "Text"));
+            }
+            if (!hasSrc || !copyableText.isEmpty()) {
+                addMenuItem(container, R.drawable.ic_select_text,
+                        activity.getString(R.string.context_select_text),
+                        null, false, false, () -> host.onSelectTextAt(x, y, copyableText));
+            }
             addMenuItem(container, R.drawable.ic_share, "Share link", null, false, false,
                     () -> shareText(activity, link));
         }
@@ -583,11 +598,26 @@ public final class PopupsController {
         });
     }
 
+    private static String firstNonEmptyTrimmed(String... candidates) {
+        if (candidates == null) return "";
+        for (String c : candidates) {
+            if (c != null) {
+                final String trimmed = c.trim();
+                if (!trimmed.isEmpty()) return trimmed;
+            }
+        }
+        return "";
+    }
+
     public static void copyToClipboard(Activity activity, String text) {
+        copyToClipboard(activity, text, "URL");
+    }
+
+    public static void copyToClipboard(Activity activity, String text, String label) {
         ClipboardManager cm = (ClipboardManager)
                 activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return;
-        cm.setPrimaryClip(ClipData.newPlainText("URL", text));
+        cm.setPrimaryClip(ClipData.newPlainText(label != null ? label : "Text", text));
         Toast.makeText(activity, "Copied", Toast.LENGTH_SHORT).show();
     }
 

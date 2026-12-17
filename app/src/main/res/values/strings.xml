@@ -345,4 +345,9 @@
 
     <!-- About -->
     <string name="about_repo_link_desc">Open SpoonGecko GitHub repository</string>
+
+    <!-- Link text selection / copy -->
+    <string name="context_copy_link_text">Copy link text</string>
+    <string name="context_select_text">Select text</string>
+    <string name="selectable_text_dialog_title">Select text</string>
 </resources>

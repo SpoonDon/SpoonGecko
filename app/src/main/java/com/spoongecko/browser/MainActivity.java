@@ -274,6 +274,13 @@ public class MainActivity extends Activity
      */
     private static Boolean sLowRamTier;
     private boolean backgroundPriorityRetained = false;
+    private Runnable pendingSyntheticLongPressStart;
+    private Runnable pendingSyntheticLongPressUp;
+    private boolean dispatchingSyntheticTouch = false;
+    private boolean syntheticTouchDown = false;
+    private long syntheticTouchDownTime = 0L;
+    private float syntheticTouchX = 0f;
+    private float syntheticTouchY = 0f;
     /** [PERF] Cached toolbar chrome state to avoid re-applying identical insets/backgrounds on resume. */
     private Boolean appliedBottomToolbar;
     private Boolean appliedPrivateChrome;
@@ -508,7 +515,12 @@ public class MainActivity extends Activity
         }
 
         if (geckoView instanceof BrowserGeckoView) {
-            ((BrowserGeckoView) geckoView).setOnTouchStartListener(this::clearBarFocusIfFocused);
+            ((BrowserGeckoView) geckoView).setOnTouchStartListener(() -> {
+                if (!dispatchingSyntheticTouch) {
+                    cancelSyntheticLongPress();
+                }
+                clearBarFocusIfFocused();
+            });
         }
         if (homePanelView != null) {
             homePanelView.setOnTouchListener((v, ev) -> {
@@ -2406,6 +2418,131 @@ public class MainActivity extends Activity
                                           GeckoSession.ContentDelegate.ContextElement element) {
         popups.showContextMenu(x, y, element);
     }
+
+    @Override public void onSelectTextAt(int screenX, int screenY, String fallbackText) {
+        if (destroying || isFinishing() || isDestroyed()
+                || geckoView == null || !geckoView.isAttachedToWindow()
+                || tabManager == null) {
+            return;
+        }
+        final Tab active = tabManager.getActiveTab();
+        if (active == null || active.session == null || !active.session.isOpen()) {
+            return;
+        }
+        final int[] onScreen = new int[2];
+        geckoView.getLocationOnScreen(onScreen);
+        final int w = Math.max(1, geckoView.getWidth());
+        final int h = Math.max(1, geckoView.getHeight());
+        final float localX = Math.max(1f, Math.min(w - 1f, screenX - onScreen[0]));
+        final float localY = Math.max(1f, Math.min(h - 1f, screenY - onScreen[1]));
+        final float xRatio = Math.max(0f, Math.min(1f, localX / w));
+        final float yRatio = Math.max(0f, Math.min(1f, localY / h));
+
+        final Runnable fallback = () -> {
+            if (destroying || isFinishing() || isDestroyed()) return;
+            if (!TextUtils.isEmpty(fallbackText) && dialogs != null) {
+                dialogs.showSelectableTextDialog(fallbackText,
+                        () -> searchSelectedText(fallbackText));
+            } else {
+                Toast.makeText(this, "No selectable text here", Toast.LENGTH_SHORT).show();
+            }
+        };
+
+        if (dragDrop == null) {
+            fallback.run();
+            return;
+        }
+
+        cancelSyntheticLongPress();
+        dragDrop.prepareTextSelect(active.session, xRatio, yRatio, armed -> {
+            if (destroying || isFinishing() || isDestroyed()
+                    || tabManager == null || tabManager.getActiveTab() != active) {
+                return;
+            }
+            if (!armed) {
+                fallback.run();
+                return;
+            }
+            pendingSyntheticLongPressStart = () -> {
+                pendingSyntheticLongPressStart = null;
+                if (destroying || isFinishing() || isDestroyed()
+                        || geckoView == null || !geckoView.isAttachedToWindow()
+                        || tabManager == null || tabManager.getActiveTab() != active) {
+                    return;
+                }
+                geckoView.requestFocus();
+                final long downTime = SystemClock.uptimeMillis();
+                syntheticTouchDownTime = downTime;
+                syntheticTouchX = localX;
+                syntheticTouchY = localY;
+                syntheticTouchDown = true;
+
+                final MotionEvent down = MotionEvent.obtain(
+                        downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0);
+                down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                dispatchingSyntheticTouch = true;
+                try {
+                    geckoView.dispatchTouchEvent(down);
+                } finally {
+                    dispatchingSyntheticTouch = false;
+                    down.recycle();
+                }
+
+                final long holdMs = ViewConfiguration.getLongPressTimeout() + 140L;
+                pendingSyntheticLongPressUp = () -> {
+                    pendingSyntheticLongPressUp = null;
+                    if (!syntheticTouchDown) return;
+                    syntheticTouchDown = false;
+                    if (destroying || isFinishing() || isDestroyed()
+                            || geckoView == null || !geckoView.isAttachedToWindow()) {
+                        return;
+                    }
+                    final MotionEvent up = MotionEvent.obtain(
+                            downTime, downTime + holdMs, MotionEvent.ACTION_UP,
+                            localX, localY, 0);
+                    up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                    dispatchingSyntheticTouch = true;
+                    try {
+                        geckoView.dispatchTouchEvent(up);
+                    } finally {
+                        dispatchingSyntheticTouch = false;
+                        up.recycle();
+                    }
+                };
+                uiHandler.postDelayed(pendingSyntheticLongPressUp, holdMs);
+            };
+            geckoView.post(pendingSyntheticLongPressStart);
+        });
+    }
+
+    private void cancelSyntheticLongPress() {
+        if (pendingSyntheticLongPressStart != null) {
+            if (geckoView != null) geckoView.removeCallbacks(pendingSyntheticLongPressStart);
+            uiHandler.removeCallbacks(pendingSyntheticLongPressStart);
+            pendingSyntheticLongPressStart = null;
+        }
+        if (pendingSyntheticLongPressUp != null) {
+            uiHandler.removeCallbacks(pendingSyntheticLongPressUp);
+            pendingSyntheticLongPressUp = null;
+        }
+        if (syntheticTouchDown && geckoView != null && geckoView.isAttachedToWindow()) {
+            syntheticTouchDown = false;
+            final long now = SystemClock.uptimeMillis();
+            final MotionEvent cancel = MotionEvent.obtain(
+                    syntheticTouchDownTime, now, MotionEvent.ACTION_CANCEL,
+                    syntheticTouchX, syntheticTouchY, 0);
+            cancel.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            dispatchingSyntheticTouch = true;
+            try {
+                geckoView.dispatchTouchEvent(cancel);
+            } finally {
+                dispatchingSyntheticTouch = false;
+                cancel.recycle();
+            }
+        } else {
+            syntheticTouchDown = false;
+        }
+    }
     @Override public void setFullScreen(boolean fullScreen) {
         // [FIND] The find bar must not float over a fullscreen video.
         if (fullScreen && findInPage != null && findInPage.isVisible()) findInPage.close();
@@ -4106,6 +4243,7 @@ public class MainActivity extends Activity
     }
 
     @Override protected void onPause() {
+        cancelSyntheticLongPress();
         AppUpdateManager.onActivityPaused(this);
         if (prompts != null) prompts.onPause();
         resumed = false;
@@ -4318,6 +4456,7 @@ public class MainActivity extends Activity
         if (bookmarksDialog != null) bookmarksDialog.dismiss();   // [BOOKMARKS]
         if (bookmarkSync != null) bookmarkSync.destroy();
         if (prompts != null) prompts.dismissAll();   // [UPLOAD] cancels a file pick that is still waiting
+        cancelSyntheticLongPress();
         if (dragDrop != null) dragDrop.destroy();
         // [FIX] A dialog that is still up when the window goes away leaks its window ("Activity
         // has leaked window" in the log). The permission and site dialogs are tracked for exactly
