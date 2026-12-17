@@ -24,6 +24,12 @@ public class SearchSelectionDelegate extends BasicSelectionActionDelegate {
         void onSearch(String text);
     }
 
+    /** Notified when GeckoView opens its native selection toolbar for non-empty text. */
+    public interface SelectionListener {
+        void onSelectionShown(GeckoSession session,
+                              GeckoSession.SelectionActionDelegate.Selection selection);
+    }
+
     /** Id of the custom action. It must differ from every built-in GeckoView action id. */
     private static final String ACTION_SEARCH = "com.spoongecko.browser.action.SEARCH_SELECTION";
 
@@ -31,12 +37,30 @@ public class SearchSelectionDelegate extends BasicSelectionActionDelegate {
     private static final int MAX_QUERY_CHARS = 400;
 
     private final SearchHandler handler;
+    private final SelectionListener selectionListener;
 
     public SearchSelectionDelegate(Activity activity, SearchHandler handler) {
+        this(activity, handler, null);
+    }
+
+    public SearchSelectionDelegate(Activity activity, SearchHandler handler,
+                                   SelectionListener selectionListener) {
         super(activity);
         // NOTE: the base constructor runs first, so getAllActions() / isActionAvailable() below
         // must never rely on fields of this class (they only use the base class's mSelection).
         this.handler = handler;
+        this.selectionListener = selectionListener;
+    }
+
+    @Override
+    public void onShowActionRequest(GeckoSession session,
+                                    GeckoSession.SelectionActionDelegate.Selection selection) {
+        super.onShowActionRequest(session, selection);
+        if (selectionListener != null && selection != null
+                && (selection.flags & FLAG_IS_COLLAPSED) == 0
+                && selection.text != null && !selection.text.trim().isEmpty()) {
+            selectionListener.onSelectionShown(session, selection);
+        }
     }
 
     /** All actions in menu order: the built-in ones, with "Search" right after "Copy". */

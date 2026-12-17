@@ -274,8 +274,17 @@ public class MainActivity extends Activity
      */
     private static Boolean sLowRamTier;
     private boolean backgroundPriorityRetained = false;
+    private static final String PREF_SCRIPT_CHANGE_UPDATE_MODE =
+            "layout.accessiblecaret.script_change_update_mode";
     private Runnable pendingSyntheticLongPressStart;
     private Runnable pendingSyntheticLongPressUp;
+    private Runnable pendingSelectTextStep;
+    private Runnable pendingSelectTextFallback;
+    private Runnable pendingRestoreCaretPrefTask;
+    private long selectTextAttemptSeq = 0L;
+    private long waitingSelectionAttemptId = 0L;
+    private GeckoSession waitingSelectionSession;
+    private boolean scriptCaretPrefModified = false;
     private boolean dispatchingSyntheticTouch = false;
     private boolean syntheticTouchDown = false;
     private long syntheticTouchDownTime = 0L;
@@ -611,6 +620,7 @@ public class MainActivity extends Activity
         sRuntime = ensureRuntime(this);
         applySelectionColor();   // [SELECT] visible text-selection highlight on dark pages
         applyZoomIsolationPrefs();   // [ZOOM] keep pinch/page zoom isolated per tab
+        restoreScriptCaretPref();   // [SELECT] clear any leftover temporary caret pref
         PdfSupport.enableViewer(this);   // [PDF] GeckoView ships its PDF viewer switched off
         PageTranslator.enableOffers(sRuntime);   // [TRANSLATE] the engine may offer to translate pages
 
@@ -994,7 +1004,11 @@ public class MainActivity extends Activity
     private void attachDelegates(Tab tab) {
         delegates.attach(tab);
         tab.session.setSelectionActionDelegate(
-                new SearchSelectionDelegate(this, this::searchSelectedText));
+                new SearchSelectionDelegate(this, this::searchSelectedText, (session, selection) -> {
+                    if (waitingSelectionAttemptId != 0L && session == waitingSelectionSession) {
+                        onNativeSelectionActionShown();
+                    }
+                }));
         PageTranslator.get().attach(tab);   // [TRANSLATE]
         ExtensionManager.get().registerTabSession(tab.session);
         if (dragDrop != null) dragDrop.attachSession(tab.session);
@@ -2454,68 +2468,267 @@ public class MainActivity extends Activity
         }
 
         cancelSyntheticLongPress();
-        dragDrop.prepareTextSelect(active.session, xRatio, yRatio, armed -> {
-            if (destroying || isFinishing() || isDestroyed()
-                    || tabManager == null || tabManager.getActiveTab() != active) {
-                return;
-            }
-            if (!armed) {
-                fallback.run();
-                return;
-            }
-            pendingSyntheticLongPressStart = () -> {
-                pendingSyntheticLongPressStart = null;
+        final long attemptId = ++selectTextAttemptSeq;
+        waitingSelectionAttemptId = attemptId;
+        waitingSelectionSession = active.session;
+
+        final boolean[] stepStarted = {false};
+        final Runnable beginStep = new Runnable() {
+            @Override
+            public void run() {
+                if (stepStarted[0]) return;
+                stepStarted[0] = true;
+                uiHandler.removeCallbacks(this);
+                if (geckoView != null) geckoView.removeCallbacks(this);
                 if (destroying || isFinishing() || isDestroyed()
                         || geckoView == null || !geckoView.isAttachedToWindow()
-                        || tabManager == null || tabManager.getActiveTab() != active) {
+                        || tabManager == null || tabManager.getActiveTab() != active
+                        || waitingSelectionAttemptId != attemptId) {
                     return;
                 }
                 geckoView.requestFocus();
-                final long downTime = SystemClock.uptimeMillis();
-                syntheticTouchDownTime = downTime;
-                syntheticTouchX = localX;
-                syntheticTouchY = localY;
-                syntheticTouchDown = true;
+                active.session.setFocused(true);
 
-                final MotionEvent down = MotionEvent.obtain(
-                        downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0);
-                down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-                dispatchingSyntheticTouch = true;
-                try {
-                    geckoView.dispatchTouchEvent(down);
-                } finally {
-                    dispatchingSyntheticTouch = false;
-                    down.recycle();
-                }
-
-                final long holdMs = ViewConfiguration.getLongPressTimeout() + 140L;
-                pendingSyntheticLongPressUp = () -> {
-                    pendingSyntheticLongPressUp = null;
-                    if (!syntheticTouchDown) return;
-                    syntheticTouchDown = false;
+                dragDrop.prepareTextSelect(active.session, xRatio, yRatio, true, result -> {
                     if (destroying || isFinishing() || isDestroyed()
-                            || geckoView == null || !geckoView.isAttachedToWindow()) {
+                            || tabManager == null || tabManager.getActiveTab() != active
+                            || waitingSelectionAttemptId != attemptId) {
                         return;
                     }
-                    final MotionEvent up = MotionEvent.obtain(
-                            downTime, downTime + holdMs, MotionEvent.ACTION_UP,
-                            localX, localY, 0);
-                    up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-                    dispatchingSyntheticTouch = true;
-                    try {
-                        geckoView.dispatchTouchEvent(up);
-                    } finally {
-                        dispatchingSyntheticTouch = false;
-                        up.recycle();
+                    if (result == null || !result.armed) {
+                        waitingSelectionAttemptId = 0L;
+                        waitingSelectionSession = null;
+                        scheduleRestoreScriptCaretPref(0L);
+                        fallback.run();
+                        return;
                     }
-                };
-                uiHandler.postDelayed(pendingSyntheticLongPressUp, holdMs);
+
+                    final int curW = Math.max(1, geckoView.getWidth());
+                    final int curH = Math.max(1, geckoView.getHeight());
+                    final float targetX = result.hasExactPoint
+                            ? Math.max(1f, Math.min(curW - 1f, result.exactXRatio * curW))
+                            : localX;
+                    final float targetY = result.hasExactPoint
+                            ? Math.max(1f, Math.min(curH - 1f, result.exactYRatio * curH))
+                            : localY;
+
+                    if (result.selected) {
+                        // Wait briefly for GeckoView AccessibleCaret + ShowSelectionAction from JS selection;
+                        // if the native selection toolbar does not appear, fall through to synthetic long-press.
+                        pendingSelectTextStep = () -> {
+                            pendingSelectTextStep = null;
+                            if (waitingSelectionAttemptId != attemptId
+                                    || destroying || isFinishing() || isDestroyed()
+                                    || tabManager == null || tabManager.getActiveTab() != active) {
+                                return;
+                            }
+                            scheduleRestoreScriptCaretPref(0L);
+                            dragDrop.clearTextSelection(active.session);
+                            pendingSelectTextStep = () -> {
+                                pendingSelectTextStep = null;
+                                if (waitingSelectionAttemptId != attemptId) return;
+                                startSyntheticLongPress(active, targetX, targetY, attemptId, fallback);
+                            };
+                            uiHandler.postDelayed(pendingSelectTextStep, 40L);
+                        };
+                        uiHandler.postDelayed(pendingSelectTextStep, 240L);
+                    } else {
+                        scheduleRestoreScriptCaretPref(0L);
+                        startSyntheticLongPress(active, targetX, targetY, attemptId, fallback);
+                    }
+                });
+            }
+        };
+
+        enableScriptSelectionCarets(() -> uiHandler.post(() -> {
+            if (waitingSelectionAttemptId != attemptId || stepStarted[0]) return;
+            if (geckoView != null) geckoView.postDelayed(beginStep, 35L);
+            else uiHandler.postDelayed(beginStep, 35L);
+        }));
+        pendingSelectTextStep = beginStep;
+        uiHandler.postDelayed(beginStep, 120L);
+    }
+
+    private void startSyntheticLongPress(Tab active, float localX, float localY,
+                                         long attemptId, Runnable fallback) {
+        if (destroying || isFinishing() || isDestroyed()
+                || geckoView == null || !geckoView.isAttachedToWindow()
+                || tabManager == null || tabManager.getActiveTab() != active
+                || waitingSelectionAttemptId != attemptId) {
+            return;
+        }
+        pendingSyntheticLongPressStart = () -> {
+            pendingSyntheticLongPressStart = null;
+            if (destroying || isFinishing() || isDestroyed()
+                    || geckoView == null || !geckoView.isAttachedToWindow()
+                    || tabManager == null || tabManager.getActiveTab() != active
+                    || waitingSelectionAttemptId != attemptId) {
+                return;
+            }
+            geckoView.requestFocus();
+            active.session.setFocused(true);
+
+            final int[] onScreen = new int[2];
+            geckoView.getLocationOnScreen(onScreen);
+            final long downTime = SystemClock.uptimeMillis();
+            syntheticTouchDownTime = downTime;
+            syntheticTouchX = localX;
+            syntheticTouchY = localY;
+            syntheticTouchDown = true;
+
+            final MotionEvent down = obtainFingerTouchEvent(
+                    downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, onScreen);
+            dispatchingSyntheticTouch = true;
+            try {
+                geckoView.dispatchTouchEvent(down);
+            } finally {
+                dispatchingSyntheticTouch = false;
+                down.recycle();
+            }
+
+            final long holdMs = Math.max(ViewConfiguration.getLongPressTimeout() + 250L, 750L);
+            pendingSyntheticLongPressUp = () -> {
+                pendingSyntheticLongPressUp = null;
+                if (!syntheticTouchDown) return;
+                syntheticTouchDown = false;
+                if (destroying || isFinishing() || isDestroyed()
+                        || geckoView == null || !geckoView.isAttachedToWindow()) {
+                    return;
+                }
+                final int[] upOnScreen = new int[2];
+                geckoView.getLocationOnScreen(upOnScreen);
+                final MotionEvent up = obtainFingerTouchEvent(
+                        downTime, downTime + holdMs, MotionEvent.ACTION_UP,
+                        localX, localY, upOnScreen);
+                dispatchingSyntheticTouch = true;
+                try {
+                    geckoView.dispatchTouchEvent(up);
+                } finally {
+                    dispatchingSyntheticTouch = false;
+                    up.recycle();
+                }
             };
-            geckoView.post(pendingSyntheticLongPressStart);
-        });
+            uiHandler.postDelayed(pendingSyntheticLongPressUp, holdMs);
+
+            pendingSelectTextFallback = () -> {
+                pendingSelectTextFallback = null;
+                if (waitingSelectionAttemptId != attemptId) return;
+                waitingSelectionAttemptId = 0L;
+                waitingSelectionSession = null;
+                scheduleRestoreScriptCaretPref(0L);
+                fallback.run();
+            };
+            uiHandler.postDelayed(pendingSelectTextFallback, holdMs + 350L);
+        };
+        geckoView.post(pendingSyntheticLongPressStart);
+    }
+
+    private static MotionEvent obtainFingerTouchEvent(long downTime, long eventTime, int action,
+                                                      float localX, float localY, int[] onScreen) {
+        final int offX = onScreen != null ? onScreen[0] : 0;
+        final int offY = onScreen != null ? onScreen[1] : 0;
+        final MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
+        props[0] = new MotionEvent.PointerProperties();
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+
+        final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
+        coords[0] = new MotionEvent.PointerCoords();
+        coords[0].x = offX + localX;
+        coords[0].y = offY + localY;
+        coords[0].pressure = 1.0f;
+        coords[0].size = 0.1f;
+        coords[0].touchMajor = 24f;
+        coords[0].touchMinor = 24f;
+
+        final MotionEvent ev = MotionEvent.obtain(
+                downTime, eventTime, action,
+                1, props, coords,
+                0, 0, 1.0f, 1.0f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        if (offX != 0 || offY != 0) {
+            ev.offsetLocation(-offX, -offY);
+        }
+        return ev;
+    }
+
+    private void onNativeSelectionActionShown() {
+        waitingSelectionAttemptId = 0L;
+        waitingSelectionSession = null;
+        if (pendingSelectTextStep != null) {
+            if (geckoView != null) geckoView.removeCallbacks(pendingSelectTextStep);
+            uiHandler.removeCallbacks(pendingSelectTextStep);
+            pendingSelectTextStep = null;
+        }
+        if (pendingSelectTextFallback != null) {
+            uiHandler.removeCallbacks(pendingSelectTextFallback);
+            pendingSelectTextFallback = null;
+        }
+        if (pendingSyntheticLongPressStart != null) {
+            if (geckoView != null) geckoView.removeCallbacks(pendingSyntheticLongPressStart);
+            uiHandler.removeCallbacks(pendingSyntheticLongPressStart);
+            pendingSyntheticLongPressStart = null;
+        }
+        scheduleRestoreScriptCaretPref(150L);
+    }
+
+    private void enableScriptSelectionCarets(Runnable onDone) {
+        if (pendingRestoreCaretPrefTask != null) {
+            uiHandler.removeCallbacks(pendingRestoreCaretPrefTask);
+            pendingRestoreCaretPrefTask = null;
+        }
+        scriptCaretPrefModified = true;
+        try {
+            GeckoPreferenceController.setGeckoPref(
+                    PREF_SCRIPT_CHANGE_UPDATE_MODE, 2,
+                    GeckoPreferenceController.PREF_BRANCH_USER)
+                    .accept(v -> onDone.run(), err -> onDone.run());
+        } catch (RuntimeException e) {
+            onDone.run();
+        }
+    }
+
+    private void scheduleRestoreScriptCaretPref(long delayMs) {
+        if (!scriptCaretPrefModified) return;
+        if (pendingRestoreCaretPrefTask != null) {
+            uiHandler.removeCallbacks(pendingRestoreCaretPrefTask);
+            pendingRestoreCaretPrefTask = null;
+        }
+        if (delayMs <= 0L) {
+            restoreScriptCaretPref();
+            return;
+        }
+        pendingRestoreCaretPrefTask = () -> {
+            pendingRestoreCaretPrefTask = null;
+            restoreScriptCaretPref();
+        };
+        uiHandler.postDelayed(pendingRestoreCaretPrefTask, delayMs);
+    }
+
+    private void restoreScriptCaretPref() {
+        scriptCaretPrefModified = false;
+        if (pendingRestoreCaretPrefTask != null) {
+            uiHandler.removeCallbacks(pendingRestoreCaretPrefTask);
+            pendingRestoreCaretPrefTask = null;
+        }
+        try {
+            GeckoPreferenceController.clearGeckoUserPref(PREF_SCRIPT_CHANGE_UPDATE_MODE);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void cancelSyntheticLongPress() {
+        waitingSelectionAttemptId = 0L;
+        waitingSelectionSession = null;
+        if (pendingSelectTextStep != null) {
+            if (geckoView != null) geckoView.removeCallbacks(pendingSelectTextStep);
+            uiHandler.removeCallbacks(pendingSelectTextStep);
+            pendingSelectTextStep = null;
+        }
+        if (pendingSelectTextFallback != null) {
+            uiHandler.removeCallbacks(pendingSelectTextFallback);
+            pendingSelectTextFallback = null;
+        }
         if (pendingSyntheticLongPressStart != null) {
             if (geckoView != null) geckoView.removeCallbacks(pendingSyntheticLongPressStart);
             uiHandler.removeCallbacks(pendingSyntheticLongPressStart);
@@ -2525,13 +2738,17 @@ public class MainActivity extends Activity
             uiHandler.removeCallbacks(pendingSyntheticLongPressUp);
             pendingSyntheticLongPressUp = null;
         }
+        if (scriptCaretPrefModified) {
+            restoreScriptCaretPref();
+        }
         if (syntheticTouchDown && geckoView != null && geckoView.isAttachedToWindow()) {
             syntheticTouchDown = false;
+            final int[] onScreen = new int[2];
+            geckoView.getLocationOnScreen(onScreen);
             final long now = SystemClock.uptimeMillis();
-            final MotionEvent cancel = MotionEvent.obtain(
+            final MotionEvent cancel = obtainFingerTouchEvent(
                     syntheticTouchDownTime, now, MotionEvent.ACTION_CANCEL,
-                    syntheticTouchX, syntheticTouchY, 0);
-            cancel.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                    syntheticTouchX, syntheticTouchY, onScreen);
             dispatchingSyntheticTouch = true;
             try {
                 geckoView.dispatchTouchEvent(cancel);

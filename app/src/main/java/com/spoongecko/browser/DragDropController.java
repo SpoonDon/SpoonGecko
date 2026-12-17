@@ -62,18 +62,40 @@ final class DragDropController {
     private static final int CHUNK_BYTES = 384 * 1024;
     private static final long MAX_IPC_DROP_BYTES = 48L * 1024 * 1024;
     private static final long DROP_RESULT_TIMEOUT_MS = 2500L;
-    private static final long TEXT_SELECT_ARM_TIMEOUT_MS = 350L;
+    private static final long TEXT_SELECT_ARM_TIMEOUT_MS = 500L;
+
+    static final class TextSelectResult {
+        final boolean armed;
+        final boolean selected;
+        final boolean hasExactPoint;
+        final float exactXRatio;
+        final float exactYRatio;
+
+        TextSelectResult(boolean armed, boolean selected, boolean hasExactPoint,
+                         float exactXRatio, float exactYRatio) {
+            this.armed = armed;
+            this.selected = selected;
+            this.hasExactPoint = hasExactPoint;
+            this.exactXRatio = exactXRatio;
+            this.exactYRatio = exactYRatio;
+        }
+    }
 
     interface TextSelectCallback {
-        void onResult(boolean armed);
+        void onResult(TextSelectResult result);
     }
 
     private static final class PendingTextSelect {
         final TextSelectCallback callback;
+        final float fallbackXRatio;
+        final float fallbackYRatio;
         final Runnable timeoutTask;
 
-        PendingTextSelect(TextSelectCallback callback, Runnable timeoutTask) {
+        PendingTextSelect(TextSelectCallback callback, float fallbackXRatio,
+                          float fallbackYRatio, Runnable timeoutTask) {
             this.callback = callback;
+            this.fallbackXRatio = fallbackXRatio;
+            this.fallbackYRatio = fallbackYRatio;
             this.timeoutTask = timeoutTask;
         }
     }
@@ -204,15 +226,16 @@ final class DragDropController {
     }
 
     void prepareTextSelect(GeckoSession session, float xRatio, float yRatio,
-                           TextSelectCallback callback) {
+                           boolean selectWord, TextSelectCallback callback) {
         if (callback == null) return;
+        final TextSelectResult fail = new TextSelectResult(false, false, false, xRatio, yRatio);
         if (destroyed || session == null) {
-            callback.onResult(false);
+            callback.onResult(fail);
             return;
         }
         final WebExtension.Port port = portsBySession.get(session);
         if (port == null) {
-            callback.onResult(false);
+            callback.onResult(fail);
             return;
         }
         final String reqId = UUID.randomUUID().toString();
@@ -222,17 +245,19 @@ final class DragDropController {
             msg.put("reqId", reqId);
             msg.put("xRatio", xRatio);
             msg.put("yRatio", yRatio);
+            msg.put("selectWord", selectWord);
         } catch (Exception e) {
-            callback.onResult(false);
+            callback.onResult(fail);
             return;
         }
         final Runnable timeout = () -> {
             final PendingTextSelect removed = pendingTextSelects.remove(reqId);
             if (removed != null && !destroyed) {
-                removed.callback.onResult(false);
+                removed.callback.onResult(new TextSelectResult(
+                        false, false, false, removed.fallbackXRatio, removed.fallbackYRatio));
             }
         };
-        pendingTextSelects.put(reqId, new PendingTextSelect(callback, timeout));
+        pendingTextSelects.put(reqId, new PendingTextSelect(callback, xRatio, yRatio, timeout));
         main.postDelayed(timeout, TEXT_SELECT_ARM_TIMEOUT_MS);
         try {
             if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -244,8 +269,24 @@ final class DragDropController {
             final PendingTextSelect removed = pendingTextSelects.remove(reqId);
             if (removed != null) {
                 main.removeCallbacks(removed.timeoutTask);
-                removed.callback.onResult(false);
+                removed.callback.onResult(fail);
             }
+        }
+    }
+
+    void clearTextSelection(GeckoSession session) {
+        if (destroyed || session == null) return;
+        final WebExtension.Port port = portsBySession.get(session);
+        if (port == null) return;
+        final JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "clearTextSelection");
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                port.postMessage(msg);
+            } else {
+                postOnMain(port, msg);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -737,12 +778,24 @@ final class DragDropController {
         if ("textSelectArmed".equals(type)) {
             final String reqId = obj.optString("reqId", "");
             final boolean armed = obj.optBoolean("armed", false);
+            final boolean selected = obj.optBoolean("selected", false);
+            final boolean hasExactPoint = obj.optBoolean("hasExactPoint", false);
+            final double rawExactX = obj.optDouble("exactXRatio", Double.NaN);
+            final double rawExactY = obj.optDouble("exactYRatio", Double.NaN);
             main.post(() -> {
                 final PendingTextSelect pending = pendingTextSelects.remove(reqId);
                 if (pending == null) return;
                 main.removeCallbacks(pending.timeoutTask);
                 if (!destroyed) {
-                    pending.callback.onResult(armed);
+                    final float exactX = Double.isFinite(rawExactX)
+                            ? (float) Math.max(0.0, Math.min(1.0, rawExactX))
+                            : pending.fallbackXRatio;
+                    final float exactY = Double.isFinite(rawExactY)
+                            ? (float) Math.max(0.0, Math.min(1.0, rawExactY))
+                            : pending.fallbackYRatio;
+                    pending.callback.onResult(new TextSelectResult(
+                            armed, selected, hasExactPoint && Double.isFinite(rawExactX)
+                            && Double.isFinite(rawExactY), exactX, exactY));
                 }
             });
             return;

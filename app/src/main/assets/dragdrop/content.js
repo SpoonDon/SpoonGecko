@@ -176,6 +176,8 @@
 
   window.addEventListener("pagehide", () => {
     pageHidden = true;
+    clearPendingTextSelectRestore();
+    clearPendingStyleRestore();
     disconnectPort();
   });
 
@@ -643,13 +645,43 @@
   }
 
   let lastCtxTarget = null;
+  let lastCtxDoc = null;
+  let lastCtxClientX = null;
+  let lastCtxClientY = null;
   let lastCtxTime = 0;
   let pendingTextSelectRestore = null;
+  let pendingStyleRestore = null;
+  const hookedIframeDocs = new WeakSet();
 
-  document.addEventListener("contextmenu", (e) => {
-    lastCtxTarget = e ? e.target : null;
+  function recordContextMenu(e) {
+    if (!e) return;
+    lastCtxTarget = e.composedTarget || e.target || null;
+    lastCtxDoc = (lastCtxTarget && lastCtxTarget.ownerDocument) || document;
+    lastCtxClientX = typeof e.clientX === "number" ? e.clientX : null;
+    lastCtxClientY = typeof e.clientY === "number" ? e.clientY : null;
     lastCtxTime = Date.now();
-  }, { capture: true, passive: true });
+  }
+
+  function hookIframeContextMenus() {
+    let frames = null;
+    try {
+      frames = document.querySelectorAll("iframe");
+    } catch (ignored) {}
+    if (!frames) return;
+    for (let i = 0; i < frames.length; i++) {
+      try {
+        const innerDoc = frames[i].contentDocument;
+        if (innerDoc && !hookedIframeDocs.has(innerDoc)) {
+          hookedIframeDocs.add(innerDoc);
+          innerDoc.addEventListener("contextmenu", recordContextMenu, { capture: true, passive: true });
+        }
+      } catch (ignored) {}
+    }
+  }
+
+  document.addEventListener("contextmenu", recordContextMenu, { capture: true, passive: true });
+  window.addEventListener("pageshow", hookIframeContextMenus, true);
+  window.addEventListener("load", hookIframeContextMenus, true);
 
   function clearPendingTextSelectRestore() {
     if (pendingTextSelectRestore) {
@@ -659,13 +691,240 @@
     }
   }
 
-  function armTextSelectAt(xRatio, yRatio) {
+  function clearPendingStyleRestore() {
+    if (pendingStyleRestore) {
+      const fn = pendingStyleRestore;
+      pendingStyleRestore = null;
+      try { fn(); } catch (ignored) {}
+    }
+  }
+
+  function clamp01(v) {
+    if (typeof v !== "number" || !isFinite(v)) return 0.5;
+    return Math.max(0, Math.min(1, v));
+  }
+
+  function toTopViewportCoords(doc, cx, cy) {
+    let x = cx;
+    let y = cy;
+    let curWin = doc && doc.defaultView ? doc.defaultView : window;
+    for (let depth = 0; depth < 6 && curWin && curWin !== window; depth++) {
+      try {
+        const frame = curWin.frameElement;
+        if (!frame) break;
+        const rect = frame.getBoundingClientRect();
+        x += rect.left;
+        y += rect.top;
+        curWin = frame.ownerDocument && frame.ownerDocument.defaultView
+          ? frame.ownerDocument.defaultView
+          : null;
+      } catch (ignored) {
+        break;
+      }
+    }
+    const vv = window.visualViewport;
+    const vw = (vv && vv.width > 0) ? vv.width : Math.max(1, window.innerWidth);
+    const vh = (vv && vv.height > 0) ? vv.height : Math.max(1, window.innerHeight);
+    const vOffX = vv ? (vv.offsetLeft || 0) : 0;
+    const vOffY = vv ? (vv.offsetTop || 0) : 0;
+    return {
+      xRatio: clamp01((x - vOffX) / vw),
+      yRatio: clamp01((y - vOffY) / vh)
+    };
+  }
+
+  function resolveContextTarget(xRatio, yRatio) {
+    const freshCtx = lastCtxTarget && (Date.now() - lastCtxTime) < 15000;
+    if (freshCtx && lastCtxDoc && lastCtxDoc.defaultView && lastCtxClientX !== null && lastCtxClientY !== null) {
+      try {
+        const win = lastCtxDoc.defaultView;
+        const stack = [];
+        collectStackAtPoint(lastCtxDoc, lastCtxClientX, lastCtxClientY, stack);
+        const el = lastCtxTarget.isConnected ? lastCtxTarget : (stack[0] || lastCtxDoc.body || lastCtxDoc.documentElement);
+        if (el && stack.indexOf(el) === -1) stack.unshift(el);
+        return {
+          doc: lastCtxDoc,
+          win: win,
+          el: el,
+          stack: stack,
+          cx: lastCtxClientX,
+          cy: lastCtxClientY,
+          hasExactPoint: true
+        };
+      } catch (ignored) {}
+    }
+
+    let target = resolveTarget(xRatio, yRatio);
+    const dpr = window.devicePixelRatio || 1;
+    if (dpr > 1.05 && xRatio * dpr <= 1.0 && yRatio * dpr <= 1.0) {
+      const hasLinkOrText = target && target.el && (
+        (target.el.closest && target.el.closest("a[href]"))
+        || (target.el.textContent && target.el.textContent.trim().length > 0)
+      );
+      if (!hasLinkOrText) {
+        const scaled = resolveTarget(xRatio * dpr, yRatio * dpr);
+        if (scaled && scaled.el && ((scaled.el.closest && scaled.el.closest("a[href]"))
+            || (scaled.el.textContent && scaled.el.textContent.trim().length > 0))) {
+          target = scaled;
+        }
+      }
+    }
+    target.hasExactPoint = false;
+    return target;
+  }
+
+  const WORD_CHAR_RE = /[0-9A-Za-z\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u0900-\u097F\u4E00-\u9FFF'_-]/;
+
+  function findWordBounds(text, offset) {
+    const len = text ? text.length : 0;
+    if (len === 0) return null;
+    const clamped = Math.max(0, Math.min(len, offset));
+
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      try {
+        const seg = new Intl.Segmenter(undefined, { granularity: "word" });
+        let best = null;
+        let bestDist = Infinity;
+        for (const item of seg.segment(text)) {
+          if (!item.isWordLike) continue;
+          const start = item.index;
+          const end = start + item.segment.length;
+          if (clamped >= start && clamped <= end) {
+            return { start: start, end: end };
+          }
+          const dist = clamped < start ? (start - clamped) : (clamped - end);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { start: start, end: end };
+          }
+        }
+        if (best) return best;
+      } catch (ignored) {}
+    }
+
+    let idx = clamped;
+    if (idx >= len || !WORD_CHAR_RE.test(text.charAt(idx))) {
+      if (idx > 0 && WORD_CHAR_RE.test(text.charAt(idx - 1))) {
+        idx = idx - 1;
+      } else {
+        let found = -1;
+        for (let d = 1; d < len; d++) {
+          if (idx + d < len && WORD_CHAR_RE.test(text.charAt(idx + d))) {
+            found = idx + d;
+            break;
+          }
+          if (idx - d >= 0 && WORD_CHAR_RE.test(text.charAt(idx - d))) {
+            found = idx - d;
+            break;
+          }
+        }
+        idx = found;
+      }
+    }
+
+    if (idx >= 0) {
+      let start = idx;
+      let end = idx + 1;
+      while (start > 0 && WORD_CHAR_RE.test(text.charAt(start - 1))) start--;
+      while (end < len && WORD_CHAR_RE.test(text.charAt(end))) end++;
+      if (end > start) return { start: start, end: end };
+    }
+
+    let s = 0;
+    let e = len;
+    while (s < e && /\s/.test(text.charAt(s))) s++;
+    while (e > s && /\s/.test(text.charAt(e - 1))) e--;
+    return e > s ? { start: s, end: e } : null;
+  }
+
+  function findBestTextPoint(doc, rootEl, cx, cy) {
+    try {
+      if (typeof doc.caretPositionFromPoint === "function") {
+        const pos = doc.caretPositionFromPoint(cx, cy);
+        if (pos && pos.offsetNode && pos.offsetNode.nodeType === 3
+            && pos.offsetNode.nodeValue && pos.offsetNode.nodeValue.trim().length > 0) {
+          return { node: pos.offsetNode, offset: pos.offset || 0 };
+        }
+      }
+    } catch (ignored) {}
+
+    try {
+      if (typeof doc.caretRangeFromPoint === "function") {
+        const r = doc.caretRangeFromPoint(cx, cy);
+        if (r && r.startContainer && r.startContainer.nodeType === 3
+            && r.startContainer.nodeValue && r.startContainer.nodeValue.trim().length > 0) {
+          return { node: r.startContainer, offset: r.startOffset || 0 };
+        }
+      }
+    } catch (ignored) {}
+
+    const anchor = (rootEl && rootEl.closest && rootEl.closest("a")) || rootEl;
+    if (!anchor) return null;
+
+    let bestNode = null;
+    let bestDist = Infinity;
+    try {
+      const walker = doc.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (!node.nodeValue || !node.nodeValue.trim()) continue;
+        const r = doc.createRange();
+        r.selectNodeContents(node);
+        const rects = r.getClientRects();
+        if (!rects || rects.length === 0) continue;
+        for (let i = 0; i < rects.length; i++) {
+          const rect = rects[i];
+          if (rect.width <= 0 && rect.height <= 0) continue;
+          const dx = Math.max(rect.left - cx, 0, cx - rect.right);
+          const dy = Math.max(rect.top - cy, 0, cy - rect.bottom);
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestDist) {
+            bestDist = d2;
+            bestNode = node;
+          }
+        }
+      }
+    } catch (ignored) {}
+
+    if (bestNode) {
+      return { node: bestNode, offset: 0 };
+    }
+    return null;
+  }
+
+  function trySelectWordAt(doc, win, rootEl, cx, cy) {
+    if (!doc || !win || typeof win.getSelection !== "function") return false;
+    const hit = findBestTextPoint(doc, rootEl, cx, cy);
+    if (!hit || !hit.node || !hit.node.nodeValue) return false;
+
+    const bounds = findWordBounds(hit.node.nodeValue, hit.offset);
+    if (!bounds || bounds.end <= bounds.start) return false;
+
+    try {
+      const range = doc.createRange();
+      range.setStart(hit.node, bounds.start);
+      range.setEnd(hit.node, bounds.end);
+      const sel = win.getSelection();
+      if (!sel) return false;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return !sel.isCollapsed && String(sel.toString() || "").trim().length > 0;
+    } catch (ignored) {
+      return false;
+    }
+  }
+
+  function armTextSelectAt(xRatio, yRatio, doJsSelect) {
     clearPendingTextSelectRestore();
-    const target = resolveTarget(xRatio, yRatio);
+    clearPendingStyleRestore();
+    hookIframeContextMenus();
+
+    const target = resolveContextTarget(xRatio, yRatio);
     const docs = [document];
     if (target.doc && target.doc !== document) {
       docs.push(target.doc);
     }
+    const topCoords = toTopViewportCoords(target.doc || document, target.cx, target.cy);
 
     const savedHrefs = [];
     const savedHrefSet = [];
@@ -696,18 +955,12 @@
       collectHrefFrom(lastCtxTarget);
     }
 
-    for (let i = 0; i < savedHrefs.length; i++) {
-      try {
-        savedHrefs[i].el.removeAttribute("href");
-      } catch (ignored) {}
-    }
-
     const savedSelectStyles = [];
     const savedStyleSet = [];
     function allowSelectOn(node) {
       let cur = node;
       let steps = 0;
-      while (cur && steps < 10) {
+      while (cur && steps < 12) {
         if (cur.nodeType === 1 && cur.style && savedStyleSet.indexOf(cur) === -1) {
           let blocked = false;
           try {
@@ -739,6 +992,57 @@
     allowSelectOn(target.el);
     if (lastCtxTarget && (Date.now() - lastCtxTime) < 15000) {
       allowSelectOn(lastCtxTarget);
+    }
+
+    if (savedSelectStyles.length > 0) {
+      let styleRestored = false;
+      let styleTimer = null;
+      const armedAt = Date.now();
+      const targetDoc = target.doc || document;
+      const targetWin = target.win || window;
+      const restoreStyles = () => {
+        if (styleRestored) return;
+        styleRestored = true;
+        if (styleTimer) {
+          clearTimeout(styleTimer);
+          styleTimer = null;
+        }
+        try {
+          targetDoc.removeEventListener("selectionchange", onSelectionChanged, true);
+        } catch (ignored) {}
+        for (let i = 0; i < savedSelectStyles.length; i++) {
+          const st = savedSelectStyles[i];
+          try {
+            if (st.usVal) st.el.style.setProperty("user-select", st.usVal, st.usPri);
+            else st.el.style.removeProperty("user-select");
+            if (st.wusVal) st.el.style.setProperty("-webkit-user-select", st.wusVal, st.wusPri);
+            else st.el.style.removeProperty("-webkit-user-select");
+          } catch (ignored) {}
+        }
+        if (pendingStyleRestore === restoreStyles) {
+          pendingStyleRestore = null;
+        }
+      };
+      const onSelectionChanged = () => {
+        if (Date.now() - armedAt < 1200) return;
+        try {
+          const sel = targetWin.getSelection ? targetWin.getSelection() : null;
+          if (!sel || sel.isCollapsed) {
+            restoreStyles();
+          }
+        } catch (ignored) {}
+      };
+      try {
+        targetDoc.addEventListener("selectionchange", onSelectionChanged, true);
+      } catch (ignored) {}
+      pendingStyleRestore = restoreStyles;
+      styleTimer = setTimeout(restoreStyles, 60000);
+    }
+
+    for (let i = 0; i < savedHrefs.length; i++) {
+      try {
+        savedHrefs[i].el.removeAttribute("href");
+      } catch (ignored) {}
     }
 
     const blockClick = (e) => {
@@ -777,22 +1081,41 @@
           }
         } catch (ignored) {}
       }
-      for (let i = 0; i < savedSelectStyles.length; i++) {
-        const st = savedSelectStyles[i];
-        try {
-          if (st.usVal) st.el.style.setProperty("user-select", st.usVal, st.usPri);
-          else st.el.style.removeProperty("user-select");
-          if (st.wusVal) st.el.style.setProperty("-webkit-user-select", st.wusVal, st.wusPri);
-          else st.el.style.removeProperty("-webkit-user-select");
-        } catch (ignored) {}
-      }
       if (pendingTextSelectRestore === restore) {
         pendingTextSelectRestore = null;
       }
     };
     pendingTextSelectRestore = restore;
-    timer = setTimeout(restore, 1400);
-    return true;
+    timer = setTimeout(restore, 2200);
+
+    let selected = false;
+    if (doJsSelect) {
+      const selectRoot = (lastCtxTarget && (Date.now() - lastCtxTime) < 15000 && lastCtxTarget.isConnected)
+        ? lastCtxTarget
+        : target.el;
+      selected = trySelectWordAt(target.doc || document, target.win || window, selectRoot, target.cx, target.cy);
+    }
+
+    return {
+      armed: true,
+      selected: selected,
+      hasExactPoint: !!target.hasExactPoint,
+      exactXRatio: topCoords.xRatio,
+      exactYRatio: topCoords.yRatio
+    };
+  }
+
+  function clearAllSelections() {
+    try {
+      const s = window.getSelection();
+      if (s) s.removeAllRanges();
+    } catch (ignored) {}
+    if (lastCtxDoc && lastCtxDoc.defaultView && lastCtxDoc.defaultView !== window) {
+      try {
+        const s2 = lastCtxDoc.defaultView.getSelection();
+        if (s2) s2.removeAllRanges();
+      } catch (ignored) {}
+    }
   }
 
   function handleMessage(msg) {
@@ -801,21 +1124,35 @@
     if (msg.type === "prepareTextSelect") {
       const xRatio = typeof msg.xRatio === "number" ? msg.xRatio : 0.5;
       const yRatio = typeof msg.yRatio === "number" ? msg.yRatio : 0.5;
-      let armed = false;
+      const doJsSelect = msg.selectWord !== false;
+      let res = {
+        armed: false,
+        selected: false,
+        hasExactPoint: false,
+        exactXRatio: xRatio,
+        exactYRatio: yRatio
+      };
       try {
-        armed = armTextSelectAt(xRatio, yRatio);
-      } catch (ignored) {
-        armed = false;
-      }
+        res = armTextSelectAt(xRatio, yRatio, doJsSelect);
+      } catch (ignored) {}
       if (port) {
         try {
           port.postMessage({
             type: "textSelectArmed",
             reqId: msg.reqId || "",
-            armed: armed
+            armed: !!res.armed,
+            selected: !!res.selected,
+            hasExactPoint: !!res.hasExactPoint,
+            exactXRatio: res.exactXRatio,
+            exactYRatio: res.exactYRatio
           });
         } catch (ignored) {}
       }
+      return;
+    }
+
+    if (msg.type === "clearTextSelection") {
+      clearAllSelections();
       return;
     }
 
