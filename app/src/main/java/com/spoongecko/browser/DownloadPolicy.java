@@ -9,48 +9,52 @@ import java.util.Set;
  * Which navigations should download a file instead of opening it.
  *
  * GeckoView only hands the app a download when the SERVER marks the response
- * as an attachment or the type is one it can't show. A direct link to
- * "song.mp3", "notes.txt" or "movie.mp4" is neither: Gecko happily opens it in
- * its text viewer or media player. There is no GeckoView hook that sees the
- * response type before it is shown, so such links are recognised from the URL
- * instead, at the moment the user follows them.
+ * as an attachment or the type is one it can't show (such as archives,
+ * installers, disk images, or Office/e-book files). A direct link to
+ * "song.mp3", "notes.txt", or "movie.mp4" is neither: Gecko happily opens it in
+ * its text viewer or media player. Only those previewable media and text
+ * extensions are intercepted here (and still verified via response headers so
+ * HTML landing pages like datanodes.to/.../file.zip or .../movie.mp4 open
+ * normally in the tab instead of saving an HTML file).
  *
  * The rule is intentionally narrow, to leave everything that already works
  * alone:
  *   - only navigations started by a PAGE (a tapped link, a script). Anything
  *     the user typed, picked from history or opened explicitly stays as it is,
  *     so a file can still be viewed on purpose;
- *   - only http(s) URLs whose last path segment ends in a known FILE extension;
- *   - PDFs and images are NOT in the list: Gecko's PDF viewer and image viewer
- *     are what people expect for those. (Long-press -> Download still saves
- *     them.)
+ *   - only http(s) URLs whose last path segment ends in a previewable media or
+ *     text file extension;
+ *   - archives, installers, Office/e-book documents, PDFs, and images are NOT
+ *     in the list: non-previewable files already trigger Gecko's download
+ *     delegate with the real server headers/cookies, while landing pages whose
+ *     URLs happen to end in ".zip" or ".apk" load normally in the browser.
  */
 final class DownloadPolicy {
 
     private DownloadPolicy() {}
 
     private static final Set<String> FILE_EXTENSIONS = new HashSet<>(Arrays.asList(
-            // audio
-            "mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "flac", "wma", "aiff", "aif",
-            "mid", "midi", "amr",
-            // video
-            "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "flv", "3gp", "3g2", "mpg", "mpeg",
-            "ogv", "vob",
+            // audio supported inline by Gecko
+            "mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "flac",
+            // video supported inline by Gecko
+            "mp4", "m4v", "webm", "ogv", "mov",
             // text-based files that otherwise open in the text viewer
             "txt", "csv", "tsv", "log", "md", "json", "xml", "yaml", "yml", "ini", "cfg", "conf",
-            "srt", "vtt", "sql", "rtf", "tex", "bib", "ics", "vcf",
-            // documents and e-books
-            "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "mobi",
-            "azw3",
-            // archives, installers, images of disks, fonts
-            "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "apk", "apks", "xapk",
-            "aab", "exe", "msi", "dmg", "pkg", "iso", "img", "bin", "deb", "rpm", "jar", "whl",
-            "ttf", "otf", "torrent"));
+            "srt", "vtt", "sql", "tex", "bib", "ics", "vcf"));
 
-    /** Whether this navigation should be turned into a download. */
-
+    /** Whether this navigation should be checked for auto-download. */
     static boolean shouldInterceptNavigation(android.content.Context context, String url, boolean initiatedByPage) {
         return BrowserSettings.isAutoDownloadLinks(context) && initiatedByPage && isDownloadLinkUrl(url);
+    }
+
+    /** True when response headers indicate an HTML webpage rather than a downloadable file. */
+    static boolean isHtmlPageResponse(String contentType, String contentDisposition) {
+        if (contentDisposition != null
+                && contentDisposition.toLowerCase(Locale.ROOT).contains("attachment")) {
+            return false;
+        }
+        final String mime = DownloadNames.normalizeMime(contentType);
+        return mime == null || "text/html".equals(mime) || "application/xhtml+xml".equals(mime);
     }
 
     /** http(s) URL whose last path segment ends in a file extension from the list above. */

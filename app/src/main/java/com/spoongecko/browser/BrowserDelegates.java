@@ -81,8 +81,8 @@ public final class BrowserDelegates {
          * not take it, in which case the old URL-only download is used.
          */
         boolean onDownloadResponse(Tab tab, WebResponse response);
-        /** [DOWNLOAD] The user followed a link that points at a file: save it instead of opening it. */
-        void onDownloadLink(String url, String referrer);
+        /** [DOWNLOAD] A page started a navigation matching a previewable file extension: verify headers before downloading vs opening in tab. */
+        void handleDownloadNavigation(Tab tab, String url, String referrer, GeckoResult<AllowOrDeny> result);
         /** [POPUP] The new tab has been handed to GeckoView, which opens its session itself. */
         void onNewSessionReturned(Tab tab);
         void onTabScrollChanged(Tab tab, int scrollX, int scrollY);
@@ -202,6 +202,8 @@ public final class BrowserDelegates {
                     tab.pendingHttpsBypassHost = null;
                     tab.externalAppBypassUntilMs = 0L;
                 }
+                tab.downloadBypassUrl = null;
+                tab.downloadBypassRedirectUrl = null;
                 final String loadedUrl = (success && !tab.hasLoadError) ? tab.url : null;
                 activity.runOnUiThread(() -> {
                     if (tab == host.getTabManager().getActiveTab()) {
@@ -529,21 +531,17 @@ public final class BrowserDelegates {
                     final boolean pageInitiatedNav = !request.isDirectNavigation || upgradedPageNav;
                     final String effectiveTriggerUri = request.triggerUri != null
                             ? request.triggerUri : upgradedTrigger;
-                    // [DOWNLOAD] A link a PAGE started that points at a file (audio, video, text,
-                    // archive ...) is a download, not something for the viewer or player to open.
+                    // [DOWNLOAD] A link a PAGE started that points at a previewable media/text file
+                    // (mp3, mp4, txt, ...) is verified via headers so real files download instead of
+                    // opening the inline viewer, while HTML landing pages still open in the tab.
                     // Typed addresses and loads the app starts itself are never touched.
                     if (DownloadPolicy.shouldInterceptNavigation(activity, uri,
-                            pageInitiatedNav && effectiveTriggerUri != null)) {
-                        tab.pendingLoadUrl = null;
-                        tab.isLoading = false;
-                        final String referrer = effectiveTriggerUri;
-                        activity.runOnUiThread(() -> {
-                            if (tab == host.getTabManager().getActiveTab()) {
-                                host.setProgressBarVisible(false);
-                            }
-                            host.onDownloadLink(uri, referrer);
-                        });
-                        return GeckoResult.deny();
+                            pageInitiatedNav && effectiveTriggerUri != null)
+                            && !uri.equals(tab.downloadBypassUrl)
+                            && !uri.equals(tab.downloadBypassRedirectUrl)) {
+                        final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
+                        host.handleDownloadNavigation(tab, uri, effectiveTriggerUri, decision);
+                        return decision;
                     }
                     if (ExternalAppOpener.isHttpOrHttps(scheme)
                             && pageInitiatedNav
@@ -615,6 +613,8 @@ public final class BrowserDelegates {
                 final String pendingFallback = sanitizeFailedUri(tab.pendingLoadUrl);
                 final String failedTarget = rawUri != null ? rawUri : pendingFallback;
                 tab.pendingLoadUrl = null;
+                tab.downloadBypassUrl = null;
+                tab.downloadBypassRedirectUrl = null;
                 try {
                     final boolean blocked = ErrorPages.isLocalNetworkBlocked(
                             LocalNetworkAccess.isMissing(activity), failedTarget, error);

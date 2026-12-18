@@ -54,7 +54,9 @@ import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoView;
+import org.mozilla.geckoview.GeckoWebExecutor;
 import org.mozilla.geckoview.StorageController;
+import org.mozilla.geckoview.WebRequest;
 import org.mozilla.geckoview.WebResponse;
 
 import java.io.File;
@@ -63,6 +65,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity
         implements ComponentCallbacks2, TabManager.Listener,
@@ -3494,8 +3497,116 @@ public class MainActivity extends Activity
         return null;
     }
 
-    /** The user followed a link to a file, or chose Download in the long-press menu. */
+    private GeckoWebExecutor downloadProbeExecutor;
+
+    private GeckoWebExecutor getDownloadProbeExecutor() {
+        if (downloadProbeExecutor == null && sRuntime != null) {
+            downloadProbeExecutor = new GeckoWebExecutor(sRuntime);
+        }
+        return downloadProbeExecutor;
+    }
+
+    /**
+     * Checks response headers for a navigation matching {@link DownloadPolicy} before either
+     * allowing the page to open normally in the tab (e.g., an HTML landing/redirect page) or
+     * handing the actual media/text file stream to {@link DownloadEngine}.
+     */
     @Override
+    public void handleDownloadNavigation(
+            final Tab tab,
+            final String url,
+            final String referrer,
+            final GeckoResult<AllowOrDeny> result) {
+        if (result == null) return;
+        if (destroying || isFinishing() || isDestroyed()
+                || tab == null || tabManager == null || !tabManager.getTabs().contains(tab)
+                || sRuntime == null || url == null || url.isEmpty()) {
+            result.complete(AllowOrDeny.ALLOW);
+            return;
+        }
+        final GeckoWebExecutor exec = getDownloadProbeExecutor();
+        if (exec == null) {
+            result.complete(AllowOrDeny.ALLOW);
+            return;
+        }
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final Runnable timeoutTask = () -> {
+            if (settled.compareAndSet(false, true)) {
+                tab.downloadBypassUrl = url;
+                result.complete(AllowOrDeny.ALLOW);
+            }
+        };
+        uiHandler.postDelayed(timeoutTask, 8000L);
+        try {
+            final WebRequest.Builder req = new WebRequest.Builder(url).method("GET");
+            if (referrer != null && !referrer.isEmpty()) {
+                req.referrer(referrer);
+            }
+            final int flags = tab.isPrivate ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE : 0;
+            exec.fetch(req.build(), flags).accept(resp -> {
+                uiHandler.removeCallbacks(timeoutTask);
+                if (!settled.compareAndSet(false, true)) {
+                    if (resp != null) DownloadCore.closeQuietly(resp.body);
+                    return;
+                }
+                if (destroying || isFinishing() || isDestroyed()
+                        || tabManager == null || !tabManager.getTabs().contains(tab)) {
+                    if (resp != null) DownloadCore.closeQuietly(resp.body);
+                    result.complete(AllowOrDeny.DENY);
+                    return;
+                }
+                if (resp == null || resp.body == null
+                        || resp.statusCode < 200 || resp.statusCode >= 400) {
+                    if (resp != null) DownloadCore.closeQuietly(resp.body);
+                    tab.downloadBypassUrl = url;
+                    if (resp != null && resp.uri != null) {
+                        tab.downloadBypassRedirectUrl = resp.uri;
+                    }
+                    result.complete(AllowOrDeny.ALLOW);
+                    return;
+                }
+                final String mime = responseHeader(resp, "content-type");
+                final String disp = responseHeader(resp, "content-disposition");
+                if (DownloadPolicy.isHtmlPageResponse(mime, disp)) {
+                    DownloadCore.closeQuietly(resp.body);
+                    tab.downloadBypassUrl = url;
+                    if (resp.uri != null) {
+                        tab.downloadBypassRedirectUrl = resp.uri;
+                    }
+                    result.complete(AllowOrDeny.ALLOW);
+                    return;
+                }
+                if (TextUtils.equals(tab.pendingLoadUrl, url)) {
+                    tab.pendingLoadUrl = null;
+                }
+                tab.isLoading = false;
+                tab.loadProgress = 0;
+                if (tab == tabManager.getActiveTab()) {
+                    screen.setProgressBarVisible(false);
+                }
+                result.complete(AllowOrDeny.DENY);
+                if (!onDownloadResponse(tab, resp)) {
+                    DownloadCore.closeQuietly(resp.body);
+                    downloadFile(resp.uri != null ? resp.uri : url, mime, disp);
+                }
+                restoreHomePanelIfActiveTabEmpty(tab);
+            }, error -> {
+                uiHandler.removeCallbacks(timeoutTask);
+                if (settled.compareAndSet(false, true)) {
+                    tab.downloadBypassUrl = url;
+                    result.complete(AllowOrDeny.ALLOW);
+                }
+            });
+        } catch (RuntimeException e) {
+            uiHandler.removeCallbacks(timeoutTask);
+            if (settled.compareAndSet(false, true)) {
+                tab.downloadBypassUrl = url;
+                result.complete(AllowOrDeny.ALLOW);
+            }
+        }
+    }
+
+    /** The user followed a link to a file, or chose Download in the long-press menu. */
     public void onDownloadLink(String url, String referrer) {
         final Tab active = tabManager != null ? tabManager.getActiveTab() : null;
         final boolean isPrivate = active != null && active.isPrivate;

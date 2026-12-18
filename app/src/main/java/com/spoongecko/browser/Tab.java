@@ -103,6 +103,9 @@ public class Tab {
     /** Host explicitly kept in-browser after "Continue in browser" on an external-app link prompt. */
     public String externalAppBypassHost;
     public long externalAppBypassUntilMs = 0L;
+    /** One-shot URLs where a DownloadPolicy probe saw an HTML page instead of a file. */
+    public String downloadBypassUrl;
+    public String downloadBypassRedirectUrl;
 
     public Tab(GeckoSession session) {
         this.session = session;

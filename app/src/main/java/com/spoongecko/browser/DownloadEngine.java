@@ -565,7 +565,8 @@ final class DownloadEngine {
                     b.addHeader("If-Range", e.eTag);
                 }
             }
-            executorFor(job.runtime).fetch(b.build()).accept(
+            final int flags = e.isPrivate ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE : 0;
+            executorFor(job.runtime).fetch(b.build(), flags).accept(
                     resp -> {
                         if (resp == null) { fail(job, "No response"); return; }
                         if (job.cancelled.get()) {
