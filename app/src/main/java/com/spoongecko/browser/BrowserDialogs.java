@@ -256,6 +256,10 @@ public final class BrowserDialogs {
         return d;
     }
 
+    public interface DecisionCallback {
+        void onDecision(boolean allowed, boolean remember);
+    }
+
     // ------------------------------------------------------------------
     // Content permission (geolocation, notifications, autoplay, ...)
     // ------------------------------------------------------------------
@@ -267,6 +271,15 @@ public final class BrowserDialogs {
     public void showContentPermissionDialog(String uri, int type,
                                             GeckoResult<Integer> result,
                                             Runnable onAllowed) {
+        showContentPermissionDialog(uri, type, result, onAllowed, false, false, null);
+    }
+
+    public void showContentPermissionDialog(String uri, int type,
+                                            GeckoResult<Integer> result,
+                                            Runnable onAllowed,
+                                            boolean showRemember,
+                                            boolean isPrivate,
+                                            DecisionCallback onDecision) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
             return;
@@ -307,26 +320,48 @@ public final class BrowserDialogs {
 
         final Runnable hook = onAllowed;
         final boolean[] answered = {false};
-        final Runnable deny = () -> {
-            if (answered[0]) return;
-            answered[0] = true;
-            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
-        };
-        final Dialog d = showGlassMessageDialog(
-                activity,
-                activity.getString(R.string.perm_dialog_title),
+        if (!showRemember || onDecision == null) {
+            final Runnable deny = () -> {
+                if (answered[0]) return;
+                answered[0] = true;
+                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
+            };
+            final Dialog d = showGlassMessageDialog(
+                    activity,
+                    activity.getString(R.string.perm_dialog_title),
+                    activity.getString(R.string.perm_dialog_message, host, activity.getString(whatRes)),
+                    activity.getString(R.string.action_allow),
+                    BTN_PRIMARY,
+                    () -> {
+                        if (answered[0]) return;
+                        answered[0] = true;
+                        result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW);
+                        if (hook != null) hook.run();
+                    },
+                    activity.getString(R.string.action_block),
+                    deny,
+                    deny);
+            track(d);
+            return;
+        }
+
+        final Dialog d = showRememberPermissionDialog(
+                host,
                 activity.getString(R.string.perm_dialog_message, host, activity.getString(whatRes)),
-                activity.getString(R.string.action_allow),
-                BTN_PRIMARY,
-                () -> {
+                isPrivate,
+                remember -> {
                     if (answered[0]) return;
                     answered[0] = true;
+                    onDecision.onDecision(true, remember);
                     result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW);
                     if (hook != null) hook.run();
                 },
-                activity.getString(R.string.action_block),
-                deny,
-                deny);
+                (remember, fromCancel) -> {
+                    if (answered[0]) return;
+                    answered[0] = true;
+                    if (!fromCancel) onDecision.onDecision(false, remember);
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
+                });
         track(d);
     }
 
@@ -337,6 +372,16 @@ public final class BrowserDialogs {
             GeckoSession.PermissionDelegate.MediaSource[] video,
             GeckoSession.PermissionDelegate.MediaSource[] audio,
             GeckoSession.PermissionDelegate.MediaCallback callback) {
+        showMediaPermissionDialog(uri, video, audio, callback, false, false, null);
+    }
+
+    public void showMediaPermissionDialog(String uri,
+            GeckoSession.PermissionDelegate.MediaSource[] video,
+            GeckoSession.PermissionDelegate.MediaSource[] audio,
+            GeckoSession.PermissionDelegate.MediaCallback callback,
+            boolean showRemember,
+            boolean isPrivate,
+            DecisionCallback onDecision) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             callback.reject();
             return;
@@ -356,27 +401,100 @@ public final class BrowserDialogs {
         else { callback.reject(); return; }
 
         final boolean[] answered = {false};
-        final Runnable reject = () -> {
-            if (answered[0]) return;
-            answered[0] = true;
-            callback.reject();
-        };
-        final Dialog d = showGlassMessageDialog(
-                activity,
-                activity.getString(R.string.perm_dialog_title),
+        if (!showRemember || onDecision == null) {
+            final Runnable reject = () -> {
+                if (answered[0]) return;
+                answered[0] = true;
+                callback.reject();
+            };
+            final Dialog d = showGlassMessageDialog(
+                    activity,
+                    activity.getString(R.string.perm_dialog_title),
+                    activity.getString(R.string.perm_dialog_message, host, activity.getString(whatRes)),
+                    activity.getString(R.string.action_allow),
+                    BTN_PRIMARY,
+                    () -> {
+                        if (answered[0]) return;
+                        answered[0] = true;
+                        callback.grant(wantsCamera ? video[0] : null,
+                                wantsMic ? audio[0] : null);
+                    },
+                    activity.getString(R.string.action_block),
+                    reject,
+                    reject);
+            track(d);
+            return;
+        }
+
+        final Dialog d = showRememberPermissionDialog(
+                host,
                 activity.getString(R.string.perm_dialog_message, host, activity.getString(whatRes)),
-                activity.getString(R.string.action_allow),
-                BTN_PRIMARY,
-                () -> {
+                isPrivate,
+                remember -> {
                     if (answered[0]) return;
                     answered[0] = true;
+                    onDecision.onDecision(true, remember);
                     callback.grant(wantsCamera ? video[0] : null,
                             wantsMic ? audio[0] : null);
                 },
-                activity.getString(R.string.action_block),
-                reject,
-                reject);
+                (remember, fromCancel) -> {
+                    if (answered[0]) return;
+                    answered[0] = true;
+                    if (!fromCancel) onDecision.onDecision(false, remember);
+                    callback.reject();
+                });
         track(d);
+    }
+
+    private interface DenyAction {
+        void onDeny(boolean remember, boolean fromCancel);
+    }
+
+    private Dialog showRememberPermissionDialog(
+            String host,
+            CharSequence message,
+            boolean isPrivate,
+            java.util.function.Consumer<Boolean> onAllow,
+            DenyAction onDeny) {
+        final LinearLayout content = glassContent(activity);
+        content.addView(glassTitle(activity, activity.getString(R.string.perm_dialog_title)));
+        final TextView msg = glassMessage(activity, message);
+        final LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(activity, 8);
+        content.addView(msg, mlp);
+
+        final android.widget.CheckBox rememberCb = new android.widget.CheckBox(activity);
+        rememberCb.setText(isPrivate
+                ? activity.getString(R.string.perm_remember_session)
+                : activity.getString(R.string.perm_remember_site, host));
+        rememberCb.setTextColor(0xD9FFFFFF);
+        rememberCb.setTextSize(13f);
+        rememberCb.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF93C5FD));
+        rememberCb.setChecked(false);
+        rememberCb.setMinHeight(dp(activity, 48));
+        final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(activity, 8);
+        content.addView(rememberCb, clp);
+
+        final Dialog d = createGlassDialog(activity, content, true, 0.88f);
+        final TextView blockBtn = glassButton(
+                activity, activity.getString(R.string.action_block), BTN_NEUTRAL);
+        final TextView allowBtn = glassButton(
+                activity, activity.getString(R.string.action_allow), BTN_PRIMARY);
+        blockBtn.setOnClickListener(v -> {
+            onDeny.onDeny(rememberCb.isChecked(), false);
+            d.dismiss();
+        });
+        allowBtn.setOnClickListener(v -> {
+            onAllow.accept(rememberCb.isChecked());
+            d.dismiss();
+        });
+        d.setOnCancelListener(dlg -> onDeny.onDeny(false, true));
+        content.addView(glassButtonRow(activity, blockBtn, allowBtn));
+        d.show();
+        return d;
     }
 
     public void showSelectableTextDialog(String text, Runnable onSearch) {

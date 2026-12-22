@@ -73,6 +73,7 @@ public class SettingsActivity extends Activity {
     private TextView valTracking;
     private TextView valDoh;
     private Switch switchHttpsOnly;
+    private TextView valSitePermissions;
     private Switch switchLockIncognito;
     private TextView valAppUpdateStatus;
     private TextView valAppUpdateInterval;
@@ -89,6 +90,7 @@ public class SettingsActivity extends Activity {
     private BookmarksDialog bookmarksDialog;
     private BookmarkSync bookmarkSync;
     private TranslateDialogs translateDialogs;
+    private SiteSettingsDialogs siteSettingsDialogs;
     private final List<Dialog> activeDialogs = new ArrayList<>();
 
     private final ExtensionManager.Listener extListener = () -> runOnUiThread(this::refreshValues);
@@ -117,6 +119,7 @@ public class SettingsActivity extends Activity {
         });
         bookmarksDialog.setTransferHandlers(bookmarkSync::startImport, bookmarkSync::startExport);
         translateDialogs = new TranslateDialogs(this, PageTranslator.get());
+        siteSettingsDialogs = new SiteSettingsDialogs(this);
 
         findViewById(R.id.btn_settings_back).setOnClickListener(v -> finish());
 
@@ -141,6 +144,7 @@ public class SettingsActivity extends Activity {
         valTracking = findViewById(R.id.val_tracking);
         valDoh = findViewById(R.id.val_doh);
         switchHttpsOnly = findViewById(R.id.switch_https_only);
+        valSitePermissions = findViewById(R.id.val_site_permissions);
         switchLockIncognito = findViewById(R.id.switch_lock_incognito);
         valAppUpdateStatus = findViewById(R.id.val_app_update_status);
         valAppUpdateInterval = findViewById(R.id.val_app_update_interval);
@@ -199,6 +203,8 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_doh).setOnClickListener(v -> showDnsSettingsDialog());
         wireSwitchRow(R.id.row_https_only, switchHttpsOnly, enabled ->
                 BrowserSettings.setHttpsOnlyMode(this, enabled));
+        findViewById(R.id.row_site_permissions).setOnClickListener(v ->
+                siteSettingsDialogs.showAllSitesManager(this::refreshValues));
         wireSwitchRow(R.id.row_lock_incognito, switchLockIncognito, this::onLockIncognitoToggled);
 
         findViewById(R.id.row_bookmarks).setOnClickListener(v ->
@@ -325,6 +331,7 @@ public class SettingsActivity extends Activity {
         }
         activeDialogs.clear();
         if (translateDialogs != null) translateDialogs.dismissAll();
+        if (siteSettingsDialogs != null) siteSettingsDialogs.dismissAll();
         if (historyDialog != null) historyDialog.dismiss();
         if (bookmarksDialog != null) bookmarksDialog.dismiss();
         if (bookmarkSync != null) bookmarkSync.destroy();
@@ -410,6 +417,12 @@ public class SettingsActivity extends Activity {
         setSwitchSilently(switchHttpsOnly,
                 BrowserSettings.isHttpsOnlyMode(this),
                 enabled -> BrowserSettings.setHttpsOnlyMode(this, enabled));
+        if (valSitePermissions != null) {
+            final int siteCount = SitePermissionsStore.countConfiguredHosts(this);
+            valSitePermissions.setText(siteCount == 0
+                    ? getString(R.string.settings_site_permissions_empty)
+                    : getString(R.string.settings_site_permissions_count, siteCount));
+        }
         setSwitchSilently(switchLockIncognito,
                 BrowserSettings.isLockIncognitoEnabled(this),
                 this::onLockIncognitoToggled);

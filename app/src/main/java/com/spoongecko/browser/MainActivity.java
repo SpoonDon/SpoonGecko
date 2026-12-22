@@ -217,6 +217,7 @@ public class MainActivity extends Activity
     private SuggestionsController suggestions;
     private PopupsController popups;
     private BrowserDialogs dialogs;
+    private SiteSettingsDialogs siteSettingsDialogs;
     private BrowserPrompts prompts;
     private BrowserDelegates delegates;
     private DragDropController dragDrop;
@@ -409,6 +410,7 @@ public class MainActivity extends Activity
         setContentView(R.layout.activity_main);
 
         geckoView = findViewById(R.id.geckoview);
+        if (geckoView != null) geckoView.setAutofillEnabled(true);
         pullRefresh = findViewById(R.id.pull_refresh);
         urlBar = findViewById(R.id.url_bar);
         urlFavicon = findViewById(R.id.url_favicon);
@@ -590,6 +592,7 @@ public class MainActivity extends Activity
 
         popups = new PopupsController(this, geckoView, menuButton, this);
         dialogs = new BrowserDialogs(this);
+        siteSettingsDialogs = new SiteSettingsDialogs(this);
         prompts = new BrowserPrompts(this);
         delegates = new BrowserDelegates(this, this, prompts);
         
@@ -1656,6 +1659,7 @@ public class MainActivity extends Activity
         if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateFinishedEntries();
             HttpsOnlyController.clearPrivateSessionExceptions();
+            SitePermissionsStore.clearPrivateSessionOverrides();
         }
         syncIncognitoNotification(this);
         updateIncognitoLockUi();
@@ -2331,6 +2335,14 @@ public class MainActivity extends Activity
         if (t == null) return;
         final boolean on = !t.desktopMode;
         setDesktopMode(t, on);
+        final String currentForRule = !TextUtils.isEmpty(t.pendingLoadUrl) ? t.pendingLoadUrl : t.url;
+        if (currentForRule != null && !currentForRule.isEmpty()
+                && SitePermissionsStore.getDesktopPref(this, currentForRule, t.isPrivate)
+                        != SitePermissionsStore.DesktopPref.DEFAULT) {
+            SitePermissionsStore.setDesktopPref(this, currentForRule,
+                    on ? SitePermissionsStore.DesktopPref.DESKTOP : SitePermissionsStore.DesktopPref.MOBILE,
+                    t.isPrivate);
+        }
         persistAllTabs();   // coalesced save, so the choice survives a restart
         android.widget.Toast.makeText(this, on ? "Desktop site" : "Mobile site",
                 android.widget.Toast.LENGTH_SHORT).show();
@@ -2345,6 +2357,29 @@ public class MainActivity extends Activity
         t.failedUrl = null;
         t.hasLoadError = false;
         DesktopMode.reloadWithNewAgent(t.session, finalTarget);
+    }
+
+    @Override
+    public boolean applyPerSiteDesktopMode(Tab tab, String uri) {
+        if (tab == null || tab.session == null || uri == null || uri.isEmpty()) return false;
+        final SitePermissionsStore.DesktopPref pref =
+                SitePermissionsStore.getDesktopPref(this, uri, tab.isPrivate);
+        if (pref == SitePermissionsStore.DesktopPref.DEFAULT) return false;
+        final boolean desired = pref == SitePermissionsStore.DesktopPref.DESKTOP;
+        if (tab.desktopMode == desired) return false;
+        setDesktopMode(tab, desired);
+        persistAllTabs();
+        final String cleaned = desired ? null : DesktopMode.mobileReloadTarget(uri);
+        final String target = cleaned != null ? cleaned : uri;
+        tab.pendingLoadUrl = target;
+        tab.failedUrl = null;
+        tab.hasLoadError = false;
+        runOnUiThread(() -> {
+            if (!destroying && tab.session != null) {
+                DesktopMode.reloadWithNewAgent(tab.session, target);
+            }
+        });
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -2994,25 +3029,95 @@ public class MainActivity extends Activity
     }
     @Override public void showContentPermissionDialog(
             String uri, int type, org.mozilla.geckoview.GeckoResult<Integer> result) {
+        final Tab active = tabManager != null ? tabManager.getActiveTab() : null;
+        showContentPermissionDialog(active, uri, type, result);
+    }
+
+    @Override public void showContentPermissionDialog(
+            Tab tab, String uri, int type, org.mozilla.geckoview.GeckoResult<Integer> result) {
+        final boolean isPrivate = tab != null && tab.isPrivate;
+        final SitePermissionsStore.Decision saved =
+                SitePermissionsStore.getContentDecision(this, uri, type, isPrivate);
+        if (saved == SitePermissionsStore.Decision.ALLOW) {
+            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW);
+            return;
+        }
+        if (saved == SitePermissionsStore.Decision.BLOCK) {
+            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
+            return;
+        }
         // [AUTOPLAY] GeckoView asks the app about autoplay whenever a page starts media that
         // is not allowed to play by itself (no tap on the page yet): "play video" and "play
-        // audio", on practically every site (ads, banner videos). It expects the app to
-        // answer from its own autoplay setting, not to ask the user: the two dialogs that
-        // appeared one after the other on every page load were exactly these requests.
-        // Every other permission (location, notifications ...) still gets its dialog.
+        // audio", on practically every site (ads, banner videos). When no per-site rule is set,
+        // fall back to the global autoplay setting so no dialog interrupts page loads.
         if (type == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE
                 || type == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE) {
             result.complete(BrowserSettings.autoplayAnswer(this, type));
             return;
         }
-        dialogs.showContentPermissionDialog(uri, type, result);
+        dialogs.showContentPermissionDialog(uri, type, result, null, true, isPrivate,
+                (allowed, remember) -> {
+                    if (remember) {
+                        SitePermissionsStore.setContentDecision(
+                                this, uri, type,
+                                allowed ? SitePermissionsStore.Decision.ALLOW
+                                        : SitePermissionsStore.Decision.BLOCK,
+                                isPrivate);
+                    }
+                });
     }
 
     @Override public void showMediaPermissionDialog(String uri,
             GeckoSession.PermissionDelegate.MediaSource[] video,
             GeckoSession.PermissionDelegate.MediaSource[] audio,
             GeckoSession.PermissionDelegate.MediaCallback callback) {
-        dialogs.showMediaPermissionDialog(uri, video, audio, callback);
+        final Tab active = tabManager != null ? tabManager.getActiveTab() : null;
+        showMediaPermissionDialog(active, uri, video, audio, callback);
+    }
+
+    @Override public void showMediaPermissionDialog(Tab tab, String uri,
+            GeckoSession.PermissionDelegate.MediaSource[] video,
+            GeckoSession.PermissionDelegate.MediaSource[] audio,
+            GeckoSession.PermissionDelegate.MediaCallback callback) {
+        final boolean isPrivate = tab != null && tab.isPrivate;
+        final boolean wantsCamera = video != null && video.length > 0;
+        final boolean wantsMic = audio != null && audio.length > 0;
+        if (!wantsCamera && !wantsMic) {
+            callback.reject();
+            return;
+        }
+        final SitePermissionsStore.Decision cam = wantsCamera
+                ? SitePermissionsStore.getDecision(this, uri, SitePermissionsStore.KEY_CAMERA, isPrivate)
+                : SitePermissionsStore.Decision.ALLOW;
+        final SitePermissionsStore.Decision mic = wantsMic
+                ? SitePermissionsStore.getDecision(this, uri, SitePermissionsStore.KEY_MIC, isPrivate)
+                : SitePermissionsStore.Decision.ALLOW;
+        if ((wantsCamera && cam == SitePermissionsStore.Decision.BLOCK)
+                || (wantsMic && mic == SitePermissionsStore.Decision.BLOCK)) {
+            callback.reject();
+            return;
+        }
+        if ((!wantsCamera || cam == SitePermissionsStore.Decision.ALLOW)
+                && (!wantsMic || mic == SitePermissionsStore.Decision.ALLOW)) {
+            callback.grant(wantsCamera ? video[0] : null, wantsMic ? audio[0] : null);
+            return;
+        }
+        dialogs.showMediaPermissionDialog(uri, video, audio, callback, true, isPrivate,
+                (allowed, remember) -> {
+                    if (remember) {
+                        final SitePermissionsStore.Decision d = allowed
+                                ? SitePermissionsStore.Decision.ALLOW
+                                : SitePermissionsStore.Decision.BLOCK;
+                        if (wantsCamera) {
+                            SitePermissionsStore.setDecision(
+                                    this, uri, SitePermissionsStore.KEY_CAMERA, d, isPrivate);
+                        }
+                        if (wantsMic) {
+                            SitePermissionsStore.setDecision(
+                                    this, uri, SitePermissionsStore.KEY_MIC, d, isPrivate);
+                        }
+                    }
+                });
     }
 
     @Override public void onTabLocationChanged(Tab tab, String url) {
@@ -4869,6 +4974,7 @@ public class MainActivity extends Activity
         // has leaked window" in the log). The permission and site dialogs are tracked for exactly
         // this moment but were never closed, and the two local-network ones were not even kept.
         if (dialogs != null) dialogs.dismissAll();
+        if (siteSettingsDialogs != null) siteSettingsDialogs.dismissAll();
         AppUpdateManager.dismissDialogs(this);
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
@@ -4919,6 +5025,7 @@ public class MainActivity extends Activity
         if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateFinishedEntries();
             HttpsOnlyController.clearPrivateSessionExceptions();
+            SitePermissionsStore.clearPrivateSessionOverrides();
         }
         if (!lastWindow) {
             // The listener may have been this window's: hand it to a window that is still open,
@@ -5097,6 +5204,36 @@ public class MainActivity extends Activity
         }
 
         if ((isHttp || isHttps) && rawHost != null && !rawHost.isEmpty()) {
+            final TextView manageSiteBtn = BrowserDialogs.glassButton(
+                    this, getString(R.string.site_info_manage_permissions), BrowserDialogs.BTN_NEUTRAL);
+            final LinearLayout.LayoutParams mslp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(this, 48));
+            mslp.topMargin = BrowserDialogs.dp(this, 10);
+            manageSiteBtn.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                closeDialog(siteInfoDialog);
+                if (siteSettingsDialogs != null) {
+                    siteSettingsDialogs.showSiteSettings(rawHost, t.isPrivate, newPref -> {
+                        if (newPref == SitePermissionsStore.DesktopPref.DEFAULT) return;
+                        final boolean desired = newPref == SitePermissionsStore.DesktopPref.DESKTOP;
+                        if (t.desktopMode == desired) return;
+                        setDesktopMode(t, desired);
+                        persistAllTabs();
+                        final String reloadUrl = reloadableFailedUrl(t) != null
+                                ? reloadableFailedUrl(t)
+                                : (!TextUtils.isEmpty(t.pendingLoadUrl) ? t.pendingLoadUrl : t.url);
+                        if (reloadUrl == null || reloadUrl.isEmpty()) return;
+                        final String cleaned = desired ? null : DesktopMode.mobileReloadTarget(reloadUrl);
+                        final String finalTarget = cleaned != null ? cleaned : reloadUrl;
+                        t.pendingLoadUrl = finalTarget;
+                        t.failedUrl = null;
+                        t.hasLoadError = false;
+                        DesktopMode.reloadWithNewAgent(t.session, finalTarget);
+                    }, null);
+                }
+            });
+            content.addView(manageSiteBtn, mslp);
+
             final TextView clearSiteBtn = BrowserDialogs.glassButton(
                     this, getString(R.string.site_info_clear_data), BrowserDialogs.BTN_DANGER);
             final LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(
@@ -6022,6 +6159,7 @@ public class MainActivity extends Activity
             }
             IncognitoLockController.unlockForSession();
             HttpsOnlyController.clearPrivateSessionExceptions();
+            SitePermissionsStore.clearPrivateSessionOverrides();
             if (appCtx != null) {
                 DownloadEngine.get(appCtx).clearPrivateFinishedEntries();
                 syncIncognitoNotification(appCtx);

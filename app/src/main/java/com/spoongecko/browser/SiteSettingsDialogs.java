@@ -1,0 +1,403 @@
+package com.spoongecko.browser;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * Dark glass dialogs for managing per-site permissions, desktop mode overrides,
+ * and active HTTPS-Only session exceptions, both for the current site (from Site Info)
+ * and across all configured sites (from Settings).
+ */
+final class SiteSettingsDialogs {
+
+    private final Activity activity;
+    private final List<Dialog> activeDialogs = new ArrayList<>();
+
+    SiteSettingsDialogs(Activity activity) {
+        this.activity = activity;
+    }
+
+    private void track(Dialog d) {
+        activeDialogs.add(d);
+        d.setOnDismissListener(x -> activeDialogs.remove(d));
+    }
+
+    void dismissAll() {
+        for (Dialog d : new ArrayList<>(activeDialogs)) {
+            try {
+                if (d.isShowing()) d.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
+        activeDialogs.clear();
+    }
+
+    void showAllSitesManager(Runnable onChanged) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(activity,
+                activity.getString(R.string.settings_site_permissions_title)));
+
+        final LinearLayout listContainer = new LinearLayout(activity);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout.LayoutParams lcp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lcp.topMargin = BrowserDialogs.dp(activity, 12);
+        content.addView(listContainer, lcp);
+
+        final TextView clearAllBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.site_settings_clear_all), BrowserDialogs.BTN_DANGER);
+        final TextView closeBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.action_close), BrowserDialogs.BTN_PRIMARY);
+        content.addView(BrowserDialogs.glassButtonRow(activity, clearAllBtn, closeBtn));
+
+        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.90f);
+
+        final Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            listContainer.removeAllViews();
+            final List<String> hosts = SitePermissionsStore.getConfiguredHosts(activity);
+            clearAllBtn.setEnabled(!hosts.isEmpty());
+            clearAllBtn.setAlpha(hosts.isEmpty() ? 0.45f : 1f);
+            if (hosts.isEmpty()) {
+                final TextView empty = BrowserDialogs.glassMessage(
+                        activity, activity.getString(R.string.site_settings_empty_list));
+                empty.setPadding(BrowserDialogs.dp(activity, 4),
+                        BrowserDialogs.dp(activity, 8),
+                        BrowserDialogs.dp(activity, 4),
+                        BrowserDialogs.dp(activity, 8));
+                listContainer.addView(empty);
+                return;
+            }
+            for (int i = 0; i < hosts.size(); i++) {
+                final String host = hosts.get(i);
+                final LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setBackgroundResource(R.drawable.bg_glass_row_selector);
+                row.setClickable(true);
+                row.setFocusable(true);
+                final int ph = BrowserDialogs.dp(activity, 12);
+                final int pv = BrowserDialogs.dp(activity, 10);
+                row.setPadding(ph, pv, ph, pv);
+                row.setMinimumHeight(BrowserDialogs.dp(activity, 52));
+
+                final TextView hostTv = new TextView(activity);
+                hostTv.setText(host);
+                hostTv.setTextColor(0xF5FFFFFF);
+                hostTv.setTextSize(14.5f);
+                hostTv.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+                hostTv.setSingleLine(true);
+                hostTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                row.addView(hostTv);
+
+                final String summary = SitePermissionsStore.summaryForHost(activity, host, false);
+                if (!summary.isEmpty()) {
+                    final TextView subTv = new TextView(activity);
+                    subTv.setText(summary);
+                    subTv.setTextColor(0xA6FFFFFF);
+                    subTv.setTextSize(12f);
+                    subTv.setTypeface(BrowserDialogs.interTypeface(activity));
+                    final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    slp.topMargin = BrowserDialogs.dp(activity, 2);
+                    row.addView(subTv, slp);
+                }
+
+                row.setOnClickListener(v -> showSiteSettings(host, false, null, () -> {
+                    render[0].run();
+                    if (onChanged != null) onChanged.run();
+                }));
+
+                listContainer.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                if (i + 1 < hosts.size()) {
+                    final View div = new View(activity);
+                    div.setBackgroundColor(0x1FFFFFFF);
+                    listContainer.addView(div, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, BrowserDialogs.dp(activity, 1))));
+                }
+            }
+        };
+
+        clearAllBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            final Dialog confirm = BrowserDialogs.showGlassMessageDialog(
+                    activity,
+                    activity.getString(R.string.site_settings_clear_all_confirm_title),
+                    activity.getString(R.string.site_settings_clear_all_confirm_msg),
+                    activity.getString(R.string.site_settings_clear_all),
+                    BrowserDialogs.BTN_DANGER,
+                    () -> {
+                        SitePermissionsStore.clearAll(activity);
+                        render[0].run();
+                        if (onChanged != null) onChanged.run();
+                    },
+                    activity.getString(R.string.action_cancel),
+                    null,
+                    null);
+            track(confirm);
+        });
+        closeBtn.setOnClickListener(v -> d.dismiss());
+
+        render[0].run();
+        track(d);
+        d.show();
+    }
+
+    void showSiteSettings(String rawHost,
+                          boolean isPrivate,
+                          Consumer<SitePermissionsStore.DesktopPref> onDesktopChanged,
+                          Runnable onChanged) {
+        final String host = SitePermissionsStore.normalizeHost(rawHost);
+        if (host.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
+
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        final TextView titleTv = BrowserDialogs.glassTitle(activity, host);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        content.addView(titleTv);
+
+        if (isPrivate) {
+            final TextView privNote = BrowserDialogs.glassMessage(
+                    activity, activity.getString(R.string.site_settings_private_note));
+            privNote.setTextColor(0xFFC8B6FF);
+            privNote.setTextSize(12f);
+            final LinearLayout.LayoutParams pnlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pnlp.topMargin = BrowserDialogs.dp(activity, 4);
+            content.addView(privNote, pnlp);
+        }
+
+        // Per-site Desktop Mode selector
+        final TextView deskLabel = new TextView(activity);
+        deskLabel.setText(activity.getString(R.string.site_settings_desktop_title));
+        deskLabel.setTextColor(0xE6FFFFFF);
+        deskLabel.setTextSize(13.5f);
+        deskLabel.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+        final LinearLayout.LayoutParams dllp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dllp.topMargin = BrowserDialogs.dp(activity, 14);
+        content.addView(deskLabel, dllp);
+
+        final LinearLayout deskRow = new LinearLayout(activity);
+        deskRow.setOrientation(LinearLayout.HORIZONTAL);
+        final LinearLayout.LayoutParams drlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drlp.topMargin = BrowserDialogs.dp(activity, 8);
+        content.addView(deskRow, drlp);
+
+        final SitePermissionsStore.DesktopPref[] deskOpts = {
+                SitePermissionsStore.DesktopPref.DEFAULT,
+                SitePermissionsStore.DesktopPref.DESKTOP,
+                SitePermissionsStore.DesktopPref.MOBILE
+        };
+        final int[] deskLabels = {
+                R.string.site_settings_desktop_default,
+                R.string.site_settings_desktop_desktop,
+                R.string.site_settings_desktop_mobile
+        };
+        final TextView[] deskChips = new TextView[deskOpts.length];
+        final Runnable updateDeskChips = () -> {
+            final SitePermissionsStore.DesktopPref cur =
+                    SitePermissionsStore.getDesktopPref(activity, host, isPrivate);
+            for (int i = 0; i < deskOpts.length; i++) {
+                final boolean sel = cur == deskOpts[i];
+                deskChips[i].setBackgroundResource(
+                        sel ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
+                deskChips[i].setTextColor(sel ? 0xFF93C5FD : 0xCCFFFFFF);
+            }
+        };
+        for (int i = 0; i < deskOpts.length; i++) {
+            final SitePermissionsStore.DesktopPref opt = deskOpts[i];
+            final TextView chip = new TextView(activity);
+            chip.setText(activity.getString(deskLabels[i]));
+            chip.setGravity(Gravity.CENTER);
+            chip.setTextSize(12.5f);
+            chip.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            chip.setMinHeight(BrowserDialogs.dp(activity, 48));
+            final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    0, BrowserDialogs.dp(activity, 48), 1f);
+            if (i > 0) clp.setMarginStart(BrowserDialogs.dp(activity, 6));
+            chip.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                SitePermissionsStore.setDesktopPref(activity, host, opt, isPrivate);
+                updateDeskChips.run();
+                if (onDesktopChanged != null) onDesktopChanged.accept(opt);
+                if (onChanged != null) onChanged.run();
+            });
+            deskChips[i] = chip;
+            deskRow.addView(chip, clp);
+        }
+        updateDeskChips.run();
+
+        // Active HTTPS-Only session exception row
+        if (HttpsOnlyController.isHostAllowedForSession(host, isPrivate)) {
+            final LinearLayout httpsRow = new LinearLayout(activity);
+            httpsRow.setOrientation(LinearLayout.HORIZONTAL);
+            httpsRow.setGravity(Gravity.CENTER_VERTICAL);
+            httpsRow.setBackgroundResource(R.drawable.bg_chip);
+            final int hp = BrowserDialogs.dp(activity, 12);
+            httpsRow.setPadding(hp, BrowserDialogs.dp(activity, 8), BrowserDialogs.dp(activity, 8), BrowserDialogs.dp(activity, 8));
+            final LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hlp.topMargin = BrowserDialogs.dp(activity, 12);
+            content.addView(httpsRow, hlp);
+
+            final TextView httpsTv = new TextView(activity);
+            httpsTv.setText(activity.getString(R.string.site_settings_https_exception_title));
+            httpsTv.setTextColor(0xFFF59E0B);
+            httpsTv.setTextSize(12.5f);
+            httpsRow.addView(httpsTv, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            final TextView revokeBtn = BrowserDialogs.glassButton(
+                    activity, activity.getString(R.string.site_settings_https_require),
+                    BrowserDialogs.BTN_PRIMARY);
+            revokeBtn.setTextSize(12f);
+            revokeBtn.setOnClickListener(v -> {
+                HttpsOnlyController.disallowHostForSession(host, isPrivate);
+                httpsRow.setVisibility(View.GONE);
+                if (onChanged != null) onChanged.run();
+            });
+            httpsRow.addView(revokeBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, BrowserDialogs.dp(activity, 48)));
+        }
+
+        // Permissions header
+        final TextView permsHeader = new TextView(activity);
+        permsHeader.setText(activity.getString(R.string.site_settings_permissions_header));
+        permsHeader.setTextColor(0x88FFFFFF);
+        permsHeader.setTextSize(11f);
+        permsHeader.setLetterSpacing(0.08f);
+        permsHeader.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+        final LinearLayout.LayoutParams phlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        phlp.topMargin = BrowserDialogs.dp(activity, 16);
+        phlp.bottomMargin = BrowserDialogs.dp(activity, 4);
+        content.addView(permsHeader, phlp);
+
+        final List<Runnable> permRefreshers = new ArrayList<>();
+        final String[] keys = SitePermissionsStore.managedPermissionKeys();
+        for (int i = 0; i < keys.length; i++) {
+            final String key = keys[i];
+            final boolean isAutoplay = "autoplay_audio".equals(key) || "autoplay_video".equals(key);
+
+            final LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundResource(R.drawable.bg_glass_row_selector);
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setMinimumHeight(BrowserDialogs.dp(activity, 48));
+            final int rp = BrowserDialogs.dp(activity, 8);
+            row.setPadding(rp, BrowserDialogs.dp(activity, 6), rp, BrowserDialogs.dp(activity, 6));
+
+            final TextView labelTv = new TextView(activity);
+            labelTv.setText(activity.getString(SitePermissionsStore.labelResForKey(key)));
+            labelTv.setTextColor(0xF0FFFFFF);
+            labelTv.setTextSize(14f);
+            labelTv.setTypeface(BrowserDialogs.interTypeface(activity));
+            row.addView(labelTv, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            final TextView badge = new TextView(activity);
+            badge.setTextSize(12f);
+            badge.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+            badge.setGravity(Gravity.CENTER);
+            final int bph = BrowserDialogs.dp(activity, 12);
+            final int bpv = BrowserDialogs.dp(activity, 6);
+            badge.setPadding(bph, bpv, bph, bpv);
+            badge.setBackgroundResource(R.drawable.bg_chip);
+            row.addView(badge, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            final Runnable updateBadge = () -> {
+                final SitePermissionsStore.Decision cur =
+                        SitePermissionsStore.getDecision(activity, host, key, isPrivate);
+                if (cur == SitePermissionsStore.Decision.ALLOW) {
+                    badge.setText(activity.getString(R.string.site_settings_state_allow));
+                    badge.setTextColor(0xFF4ADE80);
+                    badge.setBackgroundTintList(ColorStateList.valueOf(0x284ADE80));
+                } else if (cur == SitePermissionsStore.Decision.BLOCK) {
+                    badge.setText(activity.getString(R.string.site_settings_state_block));
+                    badge.setTextColor(0xFFFF6B6B);
+                    badge.setBackgroundTintList(ColorStateList.valueOf(0x28FF6B6B));
+                } else {
+                    badge.setText(activity.getString(
+                            isAutoplay ? R.string.site_settings_state_default
+                                    : R.string.site_settings_state_ask));
+                    badge.setTextColor(0xB3FFFFFF);
+                    badge.setBackgroundTintList(null);
+                }
+            };
+            permRefreshers.add(updateBadge);
+            updateBadge.run();
+
+            row.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                final SitePermissionsStore.Decision cur =
+                        SitePermissionsStore.getDecision(activity, host, key, isPrivate);
+                final SitePermissionsStore.Decision next;
+                if (cur == SitePermissionsStore.Decision.ASK) {
+                    next = SitePermissionsStore.Decision.ALLOW;
+                } else if (cur == SitePermissionsStore.Decision.ALLOW) {
+                    next = SitePermissionsStore.Decision.BLOCK;
+                } else {
+                    next = SitePermissionsStore.Decision.ASK;
+                }
+                SitePermissionsStore.setDecision(activity, host, key, next, isPrivate);
+                updateBadge.run();
+                if (onChanged != null) onChanged.run();
+            });
+
+            content.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (i + 1 < keys.length) {
+                final View div = new View(activity);
+                div.setBackgroundColor(0x14FFFFFF);
+                content.addView(div, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, BrowserDialogs.dp(activity, 1))));
+            }
+        }
+
+        final TextView resetBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.site_settings_reset_host), BrowserDialogs.BTN_DANGER);
+        final TextView doneBtn = BrowserDialogs.glassButton(
+                activity, activity.getString(R.string.action_done), BrowserDialogs.BTN_PRIMARY);
+        content.addView(BrowserDialogs.glassButtonRow(activity, resetBtn, doneBtn));
+
+        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.90f);
+        resetBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            SitePermissionsStore.clearHost(activity, host, isPrivate);
+            updateDeskChips.run();
+            for (Runnable r : permRefreshers) r.run();
+            if (onDesktopChanged != null) onDesktopChanged.accept(SitePermissionsStore.DesktopPref.DEFAULT);
+            if (onChanged != null) onChanged.run();
+            Toast.makeText(activity,
+                    activity.getString(R.string.site_settings_reset_done, host),
+                    Toast.LENGTH_SHORT).show();
+            d.dismiss();
+        });
+        doneBtn.setOnClickListener(v -> d.dismiss());
+
+        track(d);
+        d.show();
+    }
+}

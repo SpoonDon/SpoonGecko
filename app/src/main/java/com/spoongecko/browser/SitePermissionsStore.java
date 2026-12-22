@@ -1,0 +1,386 @@
+package com.spoongecko.browser;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.mozilla.geckoview.GeckoSession;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * Persistent per-site permissions and display preferences for normal tabs, paired
+ * with strictly in-memory session overrides for incognito tabs.
+ *
+ * Uses its own SharedPreferences file ("spoongecko_site_prefs") so global
+ * browser preferences in "spoongecko_prefs" remain untouched.
+ */
+final class SitePermissionsStore {
+
+    private static final String PREFS_NAME = "spoongecko_site_prefs";
+    private static final String KEY_HOSTS = "configured_hosts";
+    private static final String SEP = "|";
+
+    static final String KEY_CAMERA = "camera";
+    static final String KEY_MIC = "mic";
+    static final String KEY_DESKTOP = "desktop_mode";
+
+    enum Decision {
+        ASK(0),
+        ALLOW(1),
+        BLOCK(2);
+
+        final int code;
+
+        Decision(int code) {
+            this.code = code;
+        }
+
+        static Decision fromCode(int code) {
+            if (code == ALLOW.code) return ALLOW;
+            if (code == BLOCK.code) return BLOCK;
+            return ASK;
+        }
+    }
+
+    enum DesktopPref {
+        DEFAULT(0),
+        DESKTOP(1),
+        MOBILE(2);
+
+        final int code;
+
+        DesktopPref(int code) {
+            this.code = code;
+        }
+
+        static DesktopPref fromCode(int code) {
+            if (code == DESKTOP.code) return DESKTOP;
+            if (code == MOBILE.code) return MOBILE;
+            return DEFAULT;
+        }
+    }
+
+    /** In-memory overrides for incognito tabs (never written to disk). */
+    private static final Map<String, Map<String, Integer>> PRIVATE_OVERRIDES =
+            Collections.synchronizedMap(new HashMap<>());
+
+    private SitePermissionsStore() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    static String normalizeHost(String urlOrHost) {
+        if (urlOrHost == null) return "";
+        String host = urlOrHost.contains("://") ? LocalAddress.hostOf(urlOrHost) : urlOrHost;
+        if (host == null) return "";
+        host = host.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
+            host = host.substring(1, host.length() - 1);
+        }
+        return host;
+    }
+
+    static String contentKey(int geckoPermissionType) {
+        switch (geckoPermissionType) {
+            case GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION:
+                return "geo";
+            case GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION:
+                return "notif";
+            case GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE:
+                return "autoplay_audio";
+            case GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE:
+                return "autoplay_video";
+            case GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE:
+                return "persist_storage";
+            case GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS:
+                return "drm";
+            case GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS:
+                return "storage_access";
+            case GeckoSession.PermissionDelegate.PERMISSION_TRACKING:
+                return "tracking";
+            case GeckoSession.PermissionDelegate.PERMISSION_XR:
+                return "xr";
+            case GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS:
+                return "local_device";
+            case GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS:
+                return "local_network";
+            default:
+                return null;
+        }
+    }
+
+    static int labelResForKey(String key) {
+        if (KEY_CAMERA.equals(key)) return R.string.site_perm_camera;
+        if (KEY_MIC.equals(key)) return R.string.site_perm_mic;
+        if ("geo".equals(key)) return R.string.site_perm_location;
+        if ("notif".equals(key)) return R.string.site_perm_notifications;
+        if ("autoplay_audio".equals(key)) return R.string.site_perm_autoplay_audio;
+        if ("autoplay_video".equals(key)) return R.string.site_perm_autoplay_video;
+        if ("persist_storage".equals(key)) return R.string.site_perm_storage;
+        if ("drm".equals(key)) return R.string.site_perm_drm;
+        if ("storage_access".equals(key)) return R.string.site_perm_cookies;
+        if ("local_network".equals(key)) return R.string.site_perm_local_network;
+        if ("local_device".equals(key)) return R.string.site_perm_local_device;
+        if ("xr".equals(key)) return R.string.site_perm_xr;
+        if ("tracking".equals(key)) return R.string.site_perm_tracking;
+        return R.string.perm_generic;
+    }
+
+    static String[] managedPermissionKeys() {
+        return new String[]{
+                "geo",
+                "notif",
+                KEY_CAMERA,
+                KEY_MIC,
+                "autoplay_audio",
+                "autoplay_video",
+                "persist_storage",
+                "drm",
+                "storage_access",
+                "local_network",
+                "local_device",
+                "xr"
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Read / Write
+    // ------------------------------------------------------------------
+
+    static Decision getContentDecision(Context ctx, String urlOrHost, int type, boolean isPrivate) {
+        final String key = contentKey(type);
+        if (key == null) return Decision.ASK;
+        return getDecision(ctx, urlOrHost, key, isPrivate);
+    }
+
+    static void setContentDecision(Context ctx, String urlOrHost, int type, Decision d, boolean isPrivate) {
+        final String key = contentKey(type);
+        if (key == null) return;
+        setDecision(ctx, urlOrHost, key, d, isPrivate);
+    }
+
+    static Decision getDecision(Context ctx, String urlOrHost, String key, boolean isPrivate) {
+        if (ctx == null || key == null || key.isEmpty()) return Decision.ASK;
+        final String host = normalizeHost(urlOrHost);
+        if (host.isEmpty()) return Decision.ASK;
+        if (isPrivate) {
+            synchronized (PRIVATE_OVERRIDES) {
+                final Map<String, Integer> map = PRIVATE_OVERRIDES.get(host);
+                if (map == null) return Decision.ASK;
+                final Integer v = map.get(key);
+                return v == null ? Decision.ASK : Decision.fromCode(v);
+            }
+        }
+        return Decision.fromCode(prefs(ctx).getInt(prefKey(host, key), Decision.ASK.code));
+    }
+
+    static void setDecision(Context ctx, String urlOrHost, String key, Decision d, boolean isPrivate) {
+        if (ctx == null || key == null || key.isEmpty()) return;
+        final String host = normalizeHost(urlOrHost);
+        if (host.isEmpty()) return;
+        final Decision safe = d == null ? Decision.ASK : d;
+        if (isPrivate) {
+            synchronized (PRIVATE_OVERRIDES) {
+                if (safe == Decision.ASK) {
+                    final Map<String, Integer> map = PRIVATE_OVERRIDES.get(host);
+                    if (map != null) {
+                        map.remove(key);
+                        if (map.isEmpty()) PRIVATE_OVERRIDES.remove(host);
+                    }
+                } else {
+                    PRIVATE_OVERRIDES.computeIfAbsent(host, h -> new HashMap<>())
+                            .put(key, safe.code);
+                }
+            }
+            return;
+        }
+        final SharedPreferences sp = prefs(ctx);
+        final SharedPreferences.Editor ed = sp.edit();
+        if (safe == Decision.ASK) {
+            ed.remove(prefKey(host, key));
+        } else {
+            ed.putInt(prefKey(host, key), safe.code);
+        }
+        updateHostIndex(sp, ed, host, safe != Decision.ASK);
+        ed.apply();
+    }
+
+    static DesktopPref getDesktopPref(Context ctx, String urlOrHost, boolean isPrivate) {
+        if (ctx == null) return DesktopPref.DEFAULT;
+        final String host = normalizeHost(urlOrHost);
+        if (host.isEmpty()) return DesktopPref.DEFAULT;
+        if (isPrivate) {
+            synchronized (PRIVATE_OVERRIDES) {
+                final Map<String, Integer> map = PRIVATE_OVERRIDES.get(host);
+                if (map == null) return DesktopPref.DEFAULT;
+                final Integer v = map.get(KEY_DESKTOP);
+                return v == null ? DesktopPref.DEFAULT : DesktopPref.fromCode(v);
+            }
+        }
+        return DesktopPref.fromCode(prefs(ctx).getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code));
+    }
+
+    static void setDesktopPref(Context ctx, String urlOrHost, DesktopPref pref, boolean isPrivate) {
+        if (ctx == null) return;
+        final String host = normalizeHost(urlOrHost);
+        if (host.isEmpty()) return;
+        final DesktopPref safe = pref == null ? DesktopPref.DEFAULT : pref;
+        if (isPrivate) {
+            synchronized (PRIVATE_OVERRIDES) {
+                if (safe == DesktopPref.DEFAULT) {
+                    final Map<String, Integer> map = PRIVATE_OVERRIDES.get(host);
+                    if (map != null) {
+                        map.remove(KEY_DESKTOP);
+                        if (map.isEmpty()) PRIVATE_OVERRIDES.remove(host);
+                    }
+                } else {
+                    PRIVATE_OVERRIDES.computeIfAbsent(host, h -> new HashMap<>())
+                            .put(KEY_DESKTOP, safe.code);
+                }
+            }
+            return;
+        }
+        final SharedPreferences sp = prefs(ctx);
+        final SharedPreferences.Editor ed = sp.edit();
+        if (safe == DesktopPref.DEFAULT) {
+            ed.remove(prefKey(host, KEY_DESKTOP));
+        } else {
+            ed.putInt(prefKey(host, KEY_DESKTOP), safe.code);
+        }
+        updateHostIndex(sp, ed, host, safe != DesktopPref.DEFAULT);
+        ed.apply();
+    }
+
+    // ------------------------------------------------------------------
+    // Enumeration & Cleanup
+    // ------------------------------------------------------------------
+
+    /** All hosts with any saved persistent rule or current normal-session HTTPS-Only exception. */
+    static List<String> getConfiguredHosts(Context ctx) {
+        final TreeSet<String> hosts = new TreeSet<>();
+        if (ctx != null) {
+            final Set<String> stored = prefs(ctx).getStringSet(KEY_HOSTS, Collections.emptySet());
+            for (String h : stored) {
+                if (h != null && !h.isEmpty() && hasAnyPersistentSetting(ctx, h)) {
+                    hosts.add(h);
+                }
+            }
+        }
+        for (String h : HttpsOnlyController.getAllowedHosts(false)) {
+            if (h != null && !h.isEmpty()) hosts.add(h);
+        }
+        return new ArrayList<>(hosts);
+    }
+
+    static int countConfiguredHosts(Context ctx) {
+        return getConfiguredHosts(ctx).size();
+    }
+
+    static String summaryForHost(Context ctx, String host, boolean isPrivate) {
+        final List<String> parts = new ArrayList<>();
+        final DesktopPref desk = getDesktopPref(ctx, host, isPrivate);
+        if (desk == DesktopPref.DESKTOP) parts.add(ctx.getString(R.string.site_settings_desktop_desktop));
+        else if (desk == DesktopPref.MOBILE) parts.add(ctx.getString(R.string.site_settings_desktop_mobile));
+
+        if (HttpsOnlyController.isHostAllowedForSession(host, isPrivate)) {
+            parts.add(ctx.getString(R.string.site_settings_https_exception_short));
+        }
+
+        int allowed = 0;
+        int blocked = 0;
+        for (String k : managedPermissionKeys()) {
+            final Decision d = getDecision(ctx, host, k, isPrivate);
+            if (d == Decision.ALLOW) allowed++;
+            else if (d == Decision.BLOCK) blocked++;
+        }
+        if (allowed > 0) parts.add(ctx.getString(R.string.site_settings_summary_allowed, allowed));
+        if (blocked > 0) parts.add(ctx.getString(R.string.site_settings_summary_blocked, blocked));
+        return String.join(" · ", parts);
+    }
+
+    static void clearHost(Context ctx, String urlOrHost, boolean isPrivate) {
+        final String host = normalizeHost(urlOrHost);
+        if (host.isEmpty()) return;
+        HttpsOnlyController.disallowHostForSession(host, isPrivate);
+        if (isPrivate) {
+            PRIVATE_OVERRIDES.remove(host);
+            return;
+        }
+        if (ctx == null) return;
+        final SharedPreferences sp = prefs(ctx);
+        final SharedPreferences.Editor ed = sp.edit();
+        for (String k : managedPermissionKeys()) {
+            ed.remove(prefKey(host, k));
+        }
+        ed.remove(prefKey(host, "tracking"));
+        ed.remove(prefKey(host, KEY_DESKTOP));
+        final Set<String> hosts = new HashSet<>(sp.getStringSet(KEY_HOSTS, Collections.emptySet()));
+        hosts.remove(host);
+        ed.putStringSet(KEY_HOSTS, hosts);
+        ed.apply();
+    }
+
+    static void clearAll(Context ctx) {
+        PRIVATE_OVERRIDES.clear();
+        HttpsOnlyController.clearSessionExceptions();
+        if (ctx != null) {
+            prefs(ctx).edit().clear().apply();
+        }
+    }
+
+    static void clearPrivateSessionOverrides() {
+        PRIVATE_OVERRIDES.clear();
+    }
+
+    private static boolean hasAnyPersistentSetting(Context ctx, String host) {
+        final SharedPreferences sp = prefs(ctx);
+        if (sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
+            return true;
+        }
+        for (String k : managedPermissionKeys()) {
+            if (sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
+                return true;
+            }
+        }
+        return sp.getInt(prefKey(host, "tracking"), Decision.ASK.code) != Decision.ASK.code;
+    }
+
+    private static void updateHostIndex(SharedPreferences sp, SharedPreferences.Editor ed,
+                                        String host, boolean adding) {
+        final Set<String> hosts = new HashSet<>(sp.getStringSet(KEY_HOSTS, Collections.emptySet()));
+        if (adding) {
+            hosts.add(host);
+            ed.putStringSet(KEY_HOSTS, hosts);
+        } else if (hosts.contains(host)) {
+            boolean stillHas = false;
+            if (sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
+                stillHas = true;
+            }
+            if (!stillHas) {
+                for (String k : managedPermissionKeys()) {
+                    if (sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
+                        stillHas = true;
+                        break;
+                    }
+                }
+            }
+            if (!stillHas) {
+                hosts.remove(host);
+                ed.putStringSet(KEY_HOSTS, hosts);
+            }
+        }
+    }
+
+    private static String prefKey(String host, String key) {
+        return host + SEP + key;
+    }
+}

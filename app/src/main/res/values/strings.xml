@@ -172,6 +172,48 @@
     <string name="site_info_clear_data">Clear cookies &amp; site data</string>
     <string name="site_info_data_cleared">Cleared cookies and site data for %1$s</string>
     <string name="site_info_privacy_settings">Privacy &amp; security settings</string>
+    <string name="site_info_manage_permissions">Permissions &amp; site settings</string>
+
+    <!-- Site Permissions & Per-Site Settings -->
+    <string name="perm_remember_site">Remember this decision for %1$s</string>
+    <string name="perm_remember_session">Remember for this session only</string>
+    <string name="settings_site_permissions_title">Site permissions &amp; settings</string>
+    <string name="settings_site_permissions_empty">No saved site rules yet</string>
+    <string name="settings_site_permissions_count">%1$d site(s) configured</string>
+    <string name="site_settings_desktop_title">Desktop site override</string>
+    <string name="site_settings_desktop_default">Default</string>
+    <string name="site_settings_desktop_desktop">Desktop</string>
+    <string name="site_settings_desktop_mobile">Mobile</string>
+    <string name="site_settings_https_exception_title">HTTP allowed for this session</string>
+    <string name="site_settings_https_exception_short">HTTP allowed</string>
+    <string name="site_settings_https_require">Require HTTPS</string>
+    <string name="site_settings_permissions_header">PERMISSIONS</string>
+    <string name="site_settings_state_ask">Ask</string>
+    <string name="site_settings_state_default">Default</string>
+    <string name="site_settings_state_allow">Allow</string>
+    <string name="site_settings_state_block">Block</string>
+    <string name="site_settings_reset_host">Reset site settings</string>
+    <string name="site_settings_reset_done">Reset settings for %1$s</string>
+    <string name="site_settings_clear_all">Clear all</string>
+    <string name="site_settings_clear_all_confirm_title">Clear all site settings?</string>
+    <string name="site_settings_clear_all_confirm_msg">This removes all saved permission decisions, desktop site overrides, and session HTTPS-Only exceptions.</string>
+    <string name="site_settings_empty_list">No saved site permissions, desktop overrides, or HTTPS-Only exceptions yet.\n\nChoose \"Remember\" on a permission prompt or open the lock icon in the address bar to customize a site.</string>
+    <string name="site_settings_summary_allowed">%1$d allowed</string>
+    <string name="site_settings_summary_blocked">%1$d blocked</string>
+    <string name="site_perm_location">Location</string>
+    <string name="site_perm_notifications">Notifications</string>
+    <string name="site_perm_camera">Camera</string>
+    <string name="site_perm_mic">Microphone</string>
+    <string name="site_perm_autoplay_audio">Autoplay audio</string>
+    <string name="site_perm_autoplay_video">Autoplay video</string>
+    <string name="site_perm_storage">Persistent storage</string>
+    <string name="site_perm_drm">DRM / protected content</string>
+    <string name="site_perm_cookies">Cross-site cookies</string>
+    <string name="site_perm_local_network">Local network access</string>
+    <string name="site_perm_local_device">Local device access</string>
+    <string name="site_perm_xr">VR / AR devices</string>
+    <string name="site_perm_tracking">Tracking access</string>
+    <string name="site_settings_private_note">Changes in incognito apply to this session only and are cleared when all private tabs close.</string>
 
     <!-- Settings & Privacy features -->
     <string name="settings_title">Settings</string>

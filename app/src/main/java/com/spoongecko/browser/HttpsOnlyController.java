@@ -68,6 +68,13 @@ final class HttpsOnlyController {
         PRIVATE_HTTP_ALLOW_HOSTS.clear();
     }
 
+    static java.util.List<String> getAllowedHosts(boolean isPrivate) {
+        final Set<String> set = allowSet(isPrivate);
+        synchronized (set) {
+            return new java.util.ArrayList<>(set);
+        }
+    }
+
     private static Set<String> allowSet(boolean isPrivate) {
         return isPrivate ? PRIVATE_HTTP_ALLOW_HOSTS : NORMAL_HTTP_ALLOW_HOSTS;
     }

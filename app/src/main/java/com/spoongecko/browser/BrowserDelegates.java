@@ -52,10 +52,20 @@ public final class BrowserDelegates {
         void requestAndroidPermissions(String[] permissions,
                                        GeckoSession.PermissionDelegate.Callback callback);
         void showContentPermissionDialog(String uri, int type, GeckoResult<Integer> result);
+        default void showContentPermissionDialog(Tab tab, String uri, int type, GeckoResult<Integer> result) {
+            showContentPermissionDialog(uri, type, result);
+        }
         void showMediaPermissionDialog(String uri,
                 GeckoSession.PermissionDelegate.MediaSource[] video,
                 GeckoSession.PermissionDelegate.MediaSource[] audio,
                 GeckoSession.PermissionDelegate.MediaCallback callback);    // [H3]
+        default void showMediaPermissionDialog(Tab tab, String uri,
+                GeckoSession.PermissionDelegate.MediaSource[] video,
+                GeckoSession.PermissionDelegate.MediaSource[] audio,
+                GeckoSession.PermissionDelegate.MediaCallback callback) {
+            showMediaPermissionDialog(uri, video, audio, callback);
+        }
+        default boolean applyPerSiteDesktopMode(Tab tab, String uri) { return false; }
         void onTabLocationChanged(Tab tab, String url);                      // [H4]
         void onTabLoadError(Tab tab, String failedUrl);
         void openExternalUri(String uri);                                    // [M3]
@@ -332,7 +342,7 @@ public final class BrowserDelegates {
                 final GeckoResult<Integer> result = new GeckoResult<>();
                 final String uri = perm.uri;
                 final int type = perm.permission;
-                activity.runOnUiThread(() -> host.showContentPermissionDialog(uri, type, result));
+                activity.runOnUiThread(() -> host.showContentPermissionDialog(tab, uri, type, result));
                 return result;
             }
 
@@ -346,7 +356,7 @@ public final class BrowserDelegates {
                     GeckoSession.PermissionDelegate.MediaSource[] audio,
                     GeckoSession.PermissionDelegate.MediaCallback callback) {
                 activity.runOnUiThread(() ->
-                        host.showMediaPermissionDialog(uri, video, audio, callback));
+                        host.showMediaPermissionDialog(tab, uri, video, audio, callback));
             }
         });
     }
@@ -542,6 +552,12 @@ public final class BrowserDelegates {
                         final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
                         host.handleDownloadNavigation(tab, uri, effectiveTriggerUri, decision);
                         return decision;
+                    }
+                    if (ExternalAppOpener.isHttpOrHttps(scheme)
+                            && !request.isRedirect
+                            && request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT
+                            && host.applyPerSiteDesktopMode(tab, uri)) {
+                        return GeckoResult.deny();
                     }
                     if (ExternalAppOpener.isHttpOrHttps(scheme)
                             && pageInitiatedNav
