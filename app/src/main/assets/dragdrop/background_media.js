@@ -87,18 +87,22 @@
     }
   }
 
-  function hasActiveMedia() {
-    const now = Date.now();
+  function hasPlayingElement() {
     for (const el of trackedMedia) {
       if (isElementPlaying(el)) return true;
     }
     try {
       const mediaEls = document.querySelectorAll("video, audio");
       for (let i = 0; i < mediaEls.length; i++) {
-        const el = mediaEls[i];
-        if (isElementPlaying(el)) return true;
+        if (isElementPlaying(mediaEls[i])) return true;
       }
     } catch (ignored) {}
+    return false;
+  }
+
+  function hasActiveMedia() {
+    const now = Date.now();
+    if (hasPlayingElement()) return true;
     if (!manualForegroundPause && lastMediaPlayAt > 0 && (now - lastMediaPlayAt) <= PLAY_INTENT_GRACE_MS) {
       return true;
     }
@@ -214,7 +218,8 @@
   document.addEventListener("pause", (e) => {
     if (!isMediaNode(e.target)) return;
     try {
-      if (!nativeHidden() && !e.target.ended) {
+      if (!nativeHidden() && !e.target.ended && !e.target.seeking
+          && e.target.readyState !== 0 && !hasPlayingElement()) {
         manualForegroundPause = true;
       }
     } catch (ignored) {}

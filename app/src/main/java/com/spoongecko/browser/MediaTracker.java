@@ -30,6 +30,8 @@ final class MediaTracker<K> {
         /** MediaSession.Feature bit set, or null until the page reported one. */
         Long features;
         long seq;
+        /** Updated only by play() so an idle media element calling activated() cannot preempt a tab that actually played. */
+        long lastPlayedSeq;
 
         Entry(K key) {
             this.key = key;
@@ -59,6 +61,7 @@ final class MediaTracker<K> {
         final Entry<K> e = obtain(key);
         e.playing = true;
         e.stopped = false;
+        e.lastPlayedSeq = e.seq;
         return e;
     }
 
@@ -128,13 +131,32 @@ final class MediaTracker<K> {
     /** The entry the notification should describe, or null if there is none. */
     Entry<K> current() {
         Entry<K> bestPlaying = null;
+        Entry<K> bestPlayed = null;
         Entry<K> bestAny = null;
         for (Entry<K> e : entries.values()) {
             if (e.stopped) continue;
             if (bestAny == null || e.seq > bestAny.seq) bestAny = e;
+            if (e.lastPlayedSeq > 0 && (bestPlayed == null || e.lastPlayedSeq > bestPlayed.lastPlayedSeq)) {
+                bestPlayed = e;
+            }
             if (e.playing && (bestPlaying == null || e.seq > bestPlaying.seq)) bestPlaying = e;
         }
-        return bestPlaying != null ? bestPlaying : bestAny;
+        if (bestPlaying != null) return bestPlaying;
+        return bestPlayed != null ? bestPlayed : bestAny;
+    }
+
+    /**
+     * The entry that most recently called play(), even if it reported "pause" or "stop".
+     * Prevents an unplayed tab that only fired activated() from evicting the real media tab.
+     */
+    Entry<K> lastPlayed() {
+        Entry<K> best = null;
+        for (Entry<K> e : entries.values()) {
+            if (e.lastPlayedSeq > 0 && (best == null || e.lastPlayedSeq > best.lastPlayedSeq)) {
+                best = e;
+            }
+        }
+        return best;
     }
 
     /**

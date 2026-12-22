@@ -30,6 +30,8 @@ public class Tab {
     public boolean desktopMode = false;
     /** Last process-priority hint applied to this tab's session (avoids re-sending the same one). */
     public boolean priorityHigh = false;
+    /** Last active state sent via GeckoSession.setActive() (null until set on this session). */
+    public Boolean sessionActive = null;
 
     /** Created because a page asked for a new window (target=_blank, window.open). */
     public boolean openedByPage = false;

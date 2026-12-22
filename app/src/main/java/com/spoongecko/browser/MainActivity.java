@@ -1688,7 +1688,7 @@ public class MainActivity extends Activity
         if (previous != null && previous != tab) {
             if (previous.session != null && previous.session.isOpen()
                     && !shouldKeepSessionActiveInBackground(previous)) {
-                previous.session.setActive(false);
+                setSessionActiveIfChanged(previous, false);
             }
         }
         final GeckoSession attached = geckoView != null ? geckoView.getSession() : null;
@@ -1702,7 +1702,7 @@ public class MainActivity extends Activity
         if (tab.hasContent && screen != null) {
             screen.removeFlashGuard();
         }
-        tab.session.setActive((!isActiveTabPrivacyLocked() && isTabForegrounded())
+        setSessionActiveIfChanged(tab, (!isActiveTabPrivacyLocked() && isTabForegrounded())
                 || shouldKeepSessionActiveInBackground(tab));
         CompositorController cc = tab.session.getCompositorController();
         if (cc != null) cc.setClearColor(android.graphics.Color.BLACK);
@@ -1854,11 +1854,22 @@ public class MainActivity extends Activity
                     final boolean isForegroundActive = (t == active)
                             && window.started && !window.isFinishing()
                             && !(t.isPrivate && IncognitoLockController.isLocked(window));
-                    t.session.setActive(isForegroundActive
+                    window.setSessionActiveIfChanged(t, isForegroundActive
                             || window.shouldKeepSessionActiveInBackground(t));
                 }
             }
         }
+    }
+
+    private void setSessionActiveIfChanged(Tab t, boolean active) {
+        if (t == null || t.awaitingOpen || t.session == null || !t.session.isOpen()) {
+            return;
+        }
+        if (t.sessionActive != null && t.sessionActive == active) {
+            return;
+        }
+        t.sessionActive = active;
+        t.session.setActive(active);
     }
 
     private boolean shouldKeepSessionActiveInBackground(Tab t) {
@@ -2718,7 +2729,21 @@ public class MainActivity extends Activity
             GeckoPreferenceController.setGeckoPref(
                     PREF_SCRIPT_CHANGE_UPDATE_MODE, 2,
                     GeckoPreferenceController.PREF_BRANCH_USER)
-                    .accept(v -> onDone.run(), err -> onDone.run());
+                    .accept(v -> {
+                        if (!scriptCaretPrefModified || destroying || isFinishing() || isDestroyed()) {
+                            try {
+                                GeckoPreferenceController.clearGeckoUserPref(PREF_SCRIPT_CHANGE_UPDATE_MODE);
+                            } catch (RuntimeException ignored) {
+                            }
+                            return;
+                        }
+                        onDone.run();
+                    }, err -> {
+                        if (!scriptCaretPrefModified || destroying || isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        onDone.run();
+                    });
         } catch (RuntimeException e) {
             onDone.run();
         }
@@ -3498,6 +3523,7 @@ public class MainActivity extends Activity
     }
 
     private GeckoWebExecutor downloadProbeExecutor;
+    private final Set<Runnable> pendingDownloadProbeTimeouts = new HashSet<>();
 
     private GeckoWebExecutor getDownloadProbeExecutor() {
         if (downloadProbeExecutor == null && sRuntime != null) {
@@ -3530,12 +3556,21 @@ public class MainActivity extends Activity
             return;
         }
         final AtomicBoolean settled = new AtomicBoolean(false);
+        final Runnable[] timeoutHolder = new Runnable[1];
         final Runnable timeoutTask = () -> {
+            pendingDownloadProbeTimeouts.remove(timeoutHolder[0]);
             if (settled.compareAndSet(false, true)) {
+                if (destroying || isFinishing() || isDestroyed()
+                        || tabManager == null || !tabManager.getTabs().contains(tab)) {
+                    result.complete(AllowOrDeny.DENY);
+                    return;
+                }
                 tab.downloadBypassUrl = url;
                 result.complete(AllowOrDeny.ALLOW);
             }
         };
+        timeoutHolder[0] = timeoutTask;
+        pendingDownloadProbeTimeouts.add(timeoutTask);
         uiHandler.postDelayed(timeoutTask, 8000L);
         try {
             final WebRequest.Builder req = new WebRequest.Builder(url).method("GET");
@@ -3545,6 +3580,7 @@ public class MainActivity extends Activity
             final int flags = tab.isPrivate ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE : 0;
             exec.fetch(req.build(), flags).accept(resp -> {
                 uiHandler.removeCallbacks(timeoutTask);
+                pendingDownloadProbeTimeouts.remove(timeoutTask);
                 if (!settled.compareAndSet(false, true)) {
                     if (resp != null) DownloadCore.closeQuietly(resp.body);
                     return;
@@ -3559,7 +3595,7 @@ public class MainActivity extends Activity
                         || resp.statusCode < 200 || resp.statusCode >= 400) {
                     if (resp != null) DownloadCore.closeQuietly(resp.body);
                     tab.downloadBypassUrl = url;
-                    if (resp != null && resp.uri != null) {
+                    if (resp != null && resp.uri != null && !resp.uri.equals(url)) {
                         tab.downloadBypassRedirectUrl = resp.uri;
                     }
                     result.complete(AllowOrDeny.ALLOW);
@@ -3570,7 +3606,7 @@ public class MainActivity extends Activity
                 if (DownloadPolicy.isHtmlPageResponse(mime, disp)) {
                     DownloadCore.closeQuietly(resp.body);
                     tab.downloadBypassUrl = url;
-                    if (resp.uri != null) {
+                    if (resp.uri != null && !resp.uri.equals(url)) {
                         tab.downloadBypassRedirectUrl = resp.uri;
                     }
                     result.complete(AllowOrDeny.ALLOW);
@@ -3592,13 +3628,20 @@ public class MainActivity extends Activity
                 restoreHomePanelIfActiveTabEmpty(tab);
             }, error -> {
                 uiHandler.removeCallbacks(timeoutTask);
+                pendingDownloadProbeTimeouts.remove(timeoutTask);
                 if (settled.compareAndSet(false, true)) {
+                    if (destroying || isFinishing() || isDestroyed()
+                            || tabManager == null || !tabManager.getTabs().contains(tab)) {
+                        result.complete(AllowOrDeny.DENY);
+                        return;
+                    }
                     tab.downloadBypassUrl = url;
                     result.complete(AllowOrDeny.ALLOW);
                 }
             });
         } catch (RuntimeException e) {
             uiHandler.removeCallbacks(timeoutTask);
+            pendingDownloadProbeTimeouts.remove(timeoutTask);
             if (settled.compareAndSet(false, true)) {
                 tab.downloadBypassUrl = url;
                 result.complete(AllowOrDeny.ALLOW);
@@ -3738,7 +3781,6 @@ public class MainActivity extends Activity
         ExtensionManager.get().unregisterTabSession(tab.session);
         final GeckoSession.SessionState state = tab.latestState;
         tabManager.replaceSession(tab, state);
-        tab.priorityHigh = false;          // the new session starts at the default priority
         tab.historyStepPending = false;
         tab.isLoading = false;
         tab.loadProgress = 0;
@@ -4405,7 +4447,6 @@ public class MainActivity extends Activity
             ExtensionManager.get().unregisterTabSession(t.session);
             final GeckoSession.SessionState state = t.latestState;
             tabManager.replaceSession(t, state);
-            t.priorityHigh = false;
             t.historyStepPending = false;
             t.isLoading = false;
             t.loadProgress = 0;
@@ -4484,7 +4525,7 @@ public class MainActivity extends Activity
                 geckoView.setSession(t.session);
             }
             final boolean privLocked = t.isPrivate && IncognitoLockController.isLocked(this);
-            t.session.setActive(!privLocked || shouldKeepSessionActiveInBackground(t));
+            setSessionActiveIfChanged(t, !privLocked || shouldKeepSessionActiveInBackground(t));
             refreshWindowTabPriorities();
         }
         updateIncognitoLockUi();
@@ -4555,7 +4596,7 @@ public class MainActivity extends Activity
         }
         if (t != null) {
             final boolean privLocked = t.isPrivate && IncognitoLockController.isLocked(this);
-            t.session.setActive(!privLocked);
+            setSessionActiveIfChanged(t, !privLocked || shouldKeepSessionActiveInBackground(t));
             if (!claimedExtension && !t.awaitingOpen && t.session.isOpen()) {
                 ExtensionManager.get().setActiveSession(t.session);
             }
@@ -4619,7 +4660,7 @@ public class MainActivity extends Activity
             persistAllTabsNow();
             Tab t = tabManager == null ? null : tabManager.getActiveTab();
             if (t != null) {
-                if (t.session.isOpen()) t.session.setActive(false);
+                if (t.session.isOpen()) setSessionActiveIfChanged(t, false);
             }
             refreshWindowTabPriorities();
             MediaPlaybackController.get().onAppBackgrounded();
@@ -4671,7 +4712,7 @@ public class MainActivity extends Activity
                 hibernateIdleBackgroundTabs(keepWarm);
             }
             if (t != null && t.session.isOpen()) {
-                t.session.setActive(shouldKeepSessionActiveInBackground(t));
+                setSessionActiveIfChanged(t, shouldKeepSessionActiveInBackground(t));
             }
             final boolean dropHold = ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER
                     || lowMem;
@@ -4684,7 +4725,7 @@ public class MainActivity extends Activity
         } else {
             cancelBackgroundPriorityHold();
             if (t != null && t.session.isOpen()) {
-                t.session.setActive(false);
+                setSessionActiveIfChanged(t, false);
             }
             refreshWindowTabPriorities();
         }
@@ -4834,6 +4875,11 @@ public class MainActivity extends Activity
         closeDialog(siteInfoDialog);
         closeDialog(externalAppDialog);
         uiHandler.removeCallbacks(mainGroupUndoTimeout);
+        for (Runnable r : new ArrayList<>(pendingDownloadProbeTimeouts)) {
+            uiHandler.removeCallbacks(r);
+        }
+        pendingDownloadProbeTimeouts.clear();
+        downloadProbeExecutor = null;
         if (urlBarPanel != null && pendingToolbarTouchDelegateRunnable != null) {
             urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
             pendingToolbarTouchDelegateRunnable = null;
@@ -5419,7 +5465,7 @@ public class MainActivity extends Activity
             if (searchBar != null && searchBar.hasFocus()) searchBar.clearFocus();
             if (screen != null) screen.hideKeyboard();
             if (active != null && active.session.isOpen()) {
-                active.session.setActive(false);
+                setSessionActiveIfChanged(active, false);
             }
         } else {
             autoPromptedForCurrentLock = false;
@@ -5430,7 +5476,7 @@ public class MainActivity extends Activity
                 geckoView.setVisibility(View.VISIBLE);
             }
             if (active != null && !active.awaitingOpen && active.session.isOpen()) {
-                active.session.setActive(isTabForegrounded()
+                setSessionActiveIfChanged(active, isTabForegrounded()
                         || shouldKeepSessionActiveInBackground(active));
             }
         }

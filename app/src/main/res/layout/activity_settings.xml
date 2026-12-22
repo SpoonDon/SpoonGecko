@@ -824,7 +824,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="Download links to archives, media, and documents instead of previewing"
+                            android:text="Download links to media and text files instead of previewing"
                             android:textColor="@color/glass_text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>

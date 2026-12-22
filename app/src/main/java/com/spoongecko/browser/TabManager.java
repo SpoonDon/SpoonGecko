@@ -126,6 +126,8 @@ public class TabManager {
         }
         tab.latestState = applied;
         tab.session = fresh;
+        tab.sessionActive = null;
+        tab.priorityHigh = false;
         closeSessionQuietly(old);
         return fresh;
     }

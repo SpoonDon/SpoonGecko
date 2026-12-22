@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.mozilla.geckoview.GeckoSession;
@@ -37,6 +38,8 @@ final class MediaPlaybackController {
     private static final String TAG = "SpoonGecko";
     private static final long DEFAULT_FEATURES =
             MediaSession.Feature.PLAY | MediaSession.Feature.PAUSE | MediaSession.Feature.STOP;
+    /** Keep a recently playing session active across short rebuffers or track switches even if another tab fires media events. */
+    private static final long RECENT_PLAY_HOLD_MS = 30_000L;
 
     /** Notified on the UI thread. */
     interface Listener {
@@ -83,7 +86,9 @@ final class MediaPlaybackController {
     private final MediaTracker<GeckoSession> tracker = new MediaTracker<>();
     private final Map<GeckoSession, Tab> tabs = new HashMap<>();
     private final Map<GeckoSession, MediaSession> geckoSessions = new HashMap<>();
+    private final Map<GeckoSession, Long> lastPlayingAtMs = new HashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable holdExpiryRunnable = this::expireRecentPlayHolds;
 
     private Context appContext;
     private Listener listener;
@@ -117,6 +122,9 @@ final class MediaPlaybackController {
             @Override
             public void onDeactivated(GeckoSession session, MediaSession mediaSession) {
                 tracker.deactivated(session);
+                if (lastPlayingAtMs.remove(session) != null && lastPlayingAtMs.isEmpty()) {
+                    mainHandler.removeCallbacks(holdExpiryRunnable);
+                }
                 geckoSessions.remove(session);
                 tabs.remove(session);
                 afterChange(session);
@@ -142,6 +150,9 @@ final class MediaPlaybackController {
                 geckoSessions.put(session, mediaSession);
                 final boolean wasPlaying = tracker.isPlaying(session);
                 tracker.play(session);
+                if (lastPlayingAtMs.remove(session) != null && lastPlayingAtMs.isEmpty()) {
+                    mainHandler.removeCallbacks(holdExpiryRunnable);
+                }
                 resumeOnGain = false;
                 requestFocus();
                 afterChange(session);
@@ -150,18 +161,53 @@ final class MediaPlaybackController {
 
             @Override
             public void onPause(GeckoSession session, MediaSession mediaSession) {
+                final boolean wasPlaying = tracker.isPlaying(session);
                 tracker.pause(session);
+                if (wasPlaying) recordRecentPlayHold(session);
                 if (!tracker.anyPlaying() && !resumeOnGain) abandonFocus();
                 afterChange(session);
             }
 
             @Override
             public void onStop(GeckoSession session, MediaSession mediaSession) {
+                final boolean wasPlaying = tracker.isPlaying(session);
                 tracker.stop(session);
+                if (wasPlaying) recordRecentPlayHold(session);
                 if (!tracker.anyPlaying() && !resumeOnGain) abandonFocus();
                 afterChange(session);
             }
         };
+    }
+
+    private void recordRecentPlayHold(GeckoSession session) {
+        lastPlayingAtMs.put(session, SystemClock.elapsedRealtime());
+        scheduleHoldExpiry();
+    }
+
+    private void scheduleHoldExpiry() {
+        mainHandler.removeCallbacks(holdExpiryRunnable);
+        if (lastPlayingAtMs.isEmpty()) return;
+        final long now = SystemClock.elapsedRealtime();
+        long minDelay = Long.MAX_VALUE;
+        for (Long pausedAt : lastPlayingAtMs.values()) {
+            final long remaining = RECENT_PLAY_HOLD_MS - (now - pausedAt);
+            if (remaining < minDelay) minDelay = remaining;
+        }
+        mainHandler.postDelayed(holdExpiryRunnable, Math.max(50L, minDelay));
+    }
+
+    private void expireRecentPlayHolds() {
+        if (lastPlayingAtMs.isEmpty()) return;
+        final long now = SystemClock.elapsedRealtime();
+        boolean removed = false;
+        for (Iterator<Map.Entry<GeckoSession, Long>> it = lastPlayingAtMs.entrySet().iterator(); it.hasNext(); ) {
+            if (now - it.next().getValue() >= RECENT_PLAY_HOLD_MS) {
+                it.remove();
+                removed = true;
+            }
+        }
+        if (!lastPlayingAtMs.isEmpty()) scheduleHoldExpiry();
+        if (removed && listener != null) listener.onMediaStateChanged();
     }
 
     private void afterChange(GeckoSession session) {
@@ -179,15 +225,23 @@ final class MediaPlaybackController {
     boolean wantsHighPriority(GeckoSession session) {
         if (tracker.isPlaying(session)) return true;
         if (!MediaPlaybackService.isRunning()) return false;
-        // latest(), not current(): after a page reports "stop" (end of a track) it is no
-        // longer selectable, but the service is still lingering for it and it must not
-        // lose priority in that gap.
-        final MediaTracker.Entry<GeckoSession> last = tracker.latest();
-        return last != null && last.key == session;
+        final Long pausedAt = lastPlayingAtMs.get(session);
+        if (pausedAt != null && (SystemClock.elapsedRealtime() - pausedAt) < RECENT_PLAY_HOLD_MS) {
+            return true;
+        }
+        // lastPlayed(), not latest(): an unrelated tab firing onActivated() (an idle
+        // media element or ad) must not steal process priority from the page that was
+        // actually playing while the service is lingering for it.
+        final MediaTracker.Entry<GeckoSession> last = tracker.lastPlayed();
+        if (last != null) return last.key == session;
+        final MediaTracker.Entry<GeckoSession> fallback = tracker.latest();
+        return fallback != null && fallback.key == session;
     }
 
     /** The service has finished: pages it was holding no longer need high priority. */
     void onServiceStopped() {
+        mainHandler.removeCallbacks(holdExpiryRunnable);
+        lastPlayingAtMs.clear();
         if (!tracker.anyPlaying() && !resumeOnGain) abandonFocus();
         if (listener != null) listener.onMediaStateChanged();
     }
@@ -195,12 +249,16 @@ final class MediaPlaybackController {
     /** Forgets pages whose tab has been closed. Call whenever the tab list changes. */
     void prune() {
         if (!tracker.prune(GeckoSession::isOpen)) return;
+        for (Iterator<GeckoSession> it = lastPlayingAtMs.keySet().iterator(); it.hasNext(); ) {
+            if (!it.next().isOpen()) it.remove();
+        }
         for (Iterator<GeckoSession> it = geckoSessions.keySet().iterator(); it.hasNext(); ) {
             if (!it.next().isOpen()) it.remove();
         }
         for (Iterator<GeckoSession> it = tabs.keySet().iterator(); it.hasNext(); ) {
             if (!it.next().isOpen()) it.remove();
         }
+        if (lastPlayingAtMs.isEmpty()) mainHandler.removeCallbacks(holdExpiryRunnable);
         if (!tracker.anyPlaying() && !resumeOnGain) abandonFocus();
         // A closed tab is gone for good (unlike a pause between two tracks): if nothing is
         // left to control, take the notification down now instead of letting it linger.
@@ -211,6 +269,8 @@ final class MediaPlaybackController {
 
     /** The activity is going away (its tabs are about to be closed): stop everything. */
     void shutdown() {
+        mainHandler.removeCallbacks(holdExpiryRunnable);
+        lastPlayingAtMs.clear();
         tracker.clear();
         tabs.clear();
         geckoSessions.clear();
