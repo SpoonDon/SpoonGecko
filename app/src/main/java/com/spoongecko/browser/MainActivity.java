@@ -196,19 +196,6 @@ public class MainActivity extends Activity
     private ImageButton forwardButton;
     private LinearLayout extensionActions;
     private ImageButton menuButton;
-    private View tabGroupBar;
-    private View tabGroupBarBadge;
-    private View tabGroupBarDot;
-    private TextView tabGroupBarTitle;
-    private android.widget.HorizontalScrollView tabGroupBarScroll;
-    private LinearLayout tabGroupBarTabs;
-    private ImageButton tabGroupBarAdd;
-    private View tabGroupUndoBar;
-    private TextView tabGroupUndoText;
-    private TextView tabGroupUndoBtn;
-    private Dialog activeGroupDialog;
-    private TabManager.ClosedGroupUndo pendingMainGroupUndo;
-    private final Runnable mainGroupUndoTimeout = this::hideMainGroupUndoBanner;
     private boolean lastTabButtonGroupApplied = false;
     private int lastTabButtonGroupColor = 0;
     private boolean lastTabButtonPrivate = false;
@@ -218,6 +205,9 @@ public class MainActivity extends Activity
     private PopupsController popups;
     private BrowserDialogs dialogs;
     private SiteSettingsDialogs siteSettingsDialogs;
+    private ExternalUriRouter externalUriRouter;
+    private DownloadBridge downloadBridge;
+    private TabGroupBarController tabGroupBarController;
     private BrowserPrompts prompts;
     private BrowserDelegates delegates;
     private DragDropController dragDrop;
@@ -242,7 +232,6 @@ public class MainActivity extends Activity
     private int lastSecBadgeState = -1;
     private Boolean lastCompactToolbar = null;
     private Boolean lastCrampedUrlBar = null;
-    private Boolean lastCompactGroupBar = null;
     private int lastToolbarPanelWidthPx = -1;
     private int lastUrlContainerWidthPx = -1;
     private boolean lastExtensionBarVisible = false;
@@ -254,7 +243,6 @@ public class MainActivity extends Activity
     private Object backInvokedCallback;
     private boolean skipNextUrlRevertOnBlur = false;
     private boolean lastTypedUrlEmpty = true;
-    private String lastTabGroupBarSignature = null;
 
     /** [LAN] Address waiting for the local-network permission prompt (null = none showing). */
     private String pendingLocalNetworkUrl;
@@ -444,17 +432,38 @@ public class MainActivity extends Activity
         ListView suggestionsList = findViewById(R.id.suggestions_list);
         extensionActions = findViewById(R.id.extension_actions);
         incognitoLockOverlay = findViewById(R.id.incognito_lock_overlay);
-        tabGroupBar = findViewById(R.id.tab_group_bar);
-        tabGroupBarBadge = findViewById(R.id.tab_group_bar_badge);
-        tabGroupBarDot = findViewById(R.id.tab_group_bar_dot);
-        tabGroupBarTitle = findViewById(R.id.tab_group_bar_title);
-        tabGroupBarScroll = findViewById(R.id.tab_group_bar_scroll);
-        tabGroupBarTabs = findViewById(R.id.tab_group_bar_tabs);
-        tabGroupBarAdd = findViewById(R.id.tab_group_bar_add);
-        tabGroupUndoBar = findViewById(R.id.tab_group_undo_bar);
-        tabGroupUndoText = findViewById(R.id.tab_group_undo_text);
-        tabGroupUndoBtn = findViewById(R.id.tab_group_undo_btn);
-        setupTabGroupBarControls();
+        tabGroupBarController = new TabGroupBarController(this, new TabGroupBarController.Host() {
+            @Override public boolean isAlive() { return !destroying && !isFinishing() && !isDestroyed(); }
+            @Override public TabManager getTabManager() { return tabManager; }
+            @Override public ScreenController getScreen() { return screen; }
+            @Override public BookmarkRepository getBookmarks() { return bookmarks; }
+            @Override public TabSwitcher getTabSwitcher() { return tabSwitcher; }
+            @Override public Handler getUiHandler() { return uiHandler; }
+            @Override public boolean isCompactToolbarWidth() { return MainActivity.this.isCompactToolbarWidth(); }
+            @Override public boolean isActiveTabPrivacyLocked() { return MainActivity.this.isActiveTabPrivacyLocked(); }
+            @Override public void persistAllTabs() { MainActivity.this.persistAllTabs(); }
+            @Override public void updateToolbarState() { MainActivity.this.updateToolbarState(); }
+            @Override public void updateTabCount() { MainActivity.this.updateTabCount(); }
+            @Override public void updateTabButtonAppearance() { MainActivity.this.updateTabButtonAppearance(); }
+            @Override public void newTab() { MainActivity.this.newTab(); }
+            @Override public Tab addNewTab(boolean isPrivate) { return MainActivity.this.addNewTab(null, isPrivate); }
+            @Override public void attachDelegates(Tab tab) { MainActivity.this.attachDelegates(tab); }
+            @Override public void setSuggestionsText(String text) { if (suggestions != null) suggestions.setText(text); }
+            @Override public void hideSuggestions() { if (suggestions != null) suggestions.hide(); }
+            @Override public void showExitConfirmation() { MainActivity.this.showExitConfirmation(); }
+            @Override public void leaveWithNoTabs() { MainActivity.this.leaveWithNoTabs(); }
+            @Override public void refreshHomeBookmarks() { MainActivity.this.refreshHomeBookmarks(); }
+            @Override public boolean hasLockedPrivateTabs() { return MainActivity.hasLockedPrivateTabs(MainActivity.this); }
+            @Override public void onIncognitoUnlocked() { MainActivity.this.onIncognitoUnlocked(); }
+            @Override public void askForIncognitoNotificationPermissionOnce() { MainActivity.this.askForIncognitoNotificationPermissionOnce(); }
+            @Override public void closeDialog(Dialog d) { MainActivity.this.closeDialog(d); }
+            @Override public void addExpandedTouchDelegate(List<TouchDelegate> list, View parent, View target, int minSize) {
+                MainActivity.addExpandedTouchDelegate(list, parent, target, minSize);
+            }
+            @Override public TouchDelegate makeTouchDelegateComposite(View parent, List<TouchDelegate> list) {
+                return new TouchDelegateComposite(parent, list);
+            }
+        });
 
         DialogFit.capContentWidth(findViewById(R.id.home_content_column), 560, 24);
         DialogFit.capContentWidth(incognitoLockOverlay, 436, 28);
@@ -468,7 +477,7 @@ public class MainActivity extends Activity
                         if (destroying || isFinishing()) return;
                         applyResponsiveToolbarLayout();
                         updateToolbarState();
-                        if (tabGroupBar != null && tabGroupBar.getVisibility() == View.VISIBLE) {
+                        if (tabGroupBarController != null && tabGroupBarController.isVisible()) {
                             updateTabGroupBar();
                         }
                     });
@@ -593,6 +602,26 @@ public class MainActivity extends Activity
         popups = new PopupsController(this, geckoView, menuButton, this);
         dialogs = new BrowserDialogs(this);
         siteSettingsDialogs = new SiteSettingsDialogs(this);
+        externalUriRouter = new ExternalUriRouter(this, new ExternalUriRouter.Host() {
+            @Override public boolean isAlive() { return !destroying && !isFinishing() && !isDestroyed(); }
+            @Override public TabManager getTabManager() { return tabManager; }
+            @Override public ScreenController getScreen() { return screen; }
+            @Override public void trackExternalAppDialog(Dialog d) { MainActivity.this.trackExternalAppDialog(d); }
+            @Override public void restoreHomePanelIfActiveTabEmpty(Tab tab) {
+                MainActivity.this.restoreHomePanelIfActiveTabEmpty(tab);
+            }
+        });
+        downloadBridge = new DownloadBridge(this, new DownloadBridge.Host() {
+            @Override public boolean isAlive() { return !destroying && !isFinishing() && !isDestroyed(); }
+            @Override public TabManager getTabManager() { return tabManager; }
+            @Override public ScreenController getScreen() { return screen; }
+            @Override public GeckoRuntime getRuntime() { return sRuntime; }
+            @Override public Handler getUiHandler() { return uiHandler; }
+            @Override public void askForNotificationPermissionOnce() { MainActivity.this.askForNotificationPermissionOnce(); }
+            @Override public void restoreHomePanelIfActiveTabEmpty(Tab tab) {
+                MainActivity.this.restoreHomePanelIfActiveTabEmpty(tab);
+            }
+        });
         prompts = new BrowserPrompts(this);
         delegates = new BrowserDelegates(this, this, prompts);
         
@@ -740,7 +769,7 @@ public class MainActivity extends Activity
         });
     }
 
-    private static String safeWebUrl(String raw) {
+    static String safeWebUrl(String raw) {
         if (raw == null) return null;
         final String trimmed = raw.trim();
         if (trimmed.isEmpty()) return null;
@@ -942,10 +971,12 @@ public class MainActivity extends Activity
             if (active == null) return false;
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             final TabGroup group = tabManager.getGroupForTab(active);
-            if (group != null) {
-                showTabGroupBarMenu(group);
-            } else {
-                showGroupTabQuickActions(active);
+            if (tabGroupBarController != null) {
+                if (group != null) {
+                    tabGroupBarController.showGroupBarMenu(group);
+                } else {
+                    tabGroupBarController.showGroupTabQuickActions(active);
+                }
             }
             return true;
         });
@@ -2142,7 +2173,7 @@ public class MainActivity extends Activity
                 this, url, t != null && t.isPrivate, null)) {
             return;
         }
-        final String browserUrl = browserUrlForContextMenu(url);
+        final String browserUrl = ExternalUriRouter.browserUrlForContextMenu(url);
         final Runnable continueInBrowser = browserUrl != null
                 ? () -> navigateToUrl(browserUrl)
                 : null;
@@ -3163,73 +3194,16 @@ public class MainActivity extends Activity
         updateTabGroupBar();
     }
 
-    private static boolean isBlockedExternalScheme(String scheme) {
-        return ExternalAppOpener.isBlockedExternalScheme(scheme);
-    }
-
     @Override public void handleExternalAppNavigation(
             Tab tab,
             String uri,
             List<ExternalAppOpener.TargetApp> specializedApps,
             GeckoResult<AllowOrDeny> result) {
-        if (result == null) return;
-        if (destroying || isFinishing() || isDestroyed()
-                || tab == null || tabManager == null || !tabManager.getTabs().contains(tab)) {
+        if (externalUriRouter != null) {
+            externalUriRouter.handleExternalAppNavigation(tab, uri, specializedApps, result);
+        } else if (result != null) {
             result.complete(AllowOrDeny.ALLOW);
-            return;
         }
-        final BrowserSettings.ExternalLinksMode mode = BrowserSettings.getExternalLinksMode(this);
-        if (mode == BrowserSettings.ExternalLinksMode.NEVER) {
-            tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
-            result.complete(AllowOrDeny.ALLOW);
-            return;
-        }
-        final Uri parsed = ExternalAppOpener.parseSafeExternalUri(uri);
-        if (parsed == null || specializedApps == null || specializedApps.isEmpty()) {
-            result.complete(AllowOrDeny.ALLOW);
-            return;
-        }
-        if (mode == BrowserSettings.ExternalLinksMode.ALWAYS
-                && !tab.isPrivate
-                && specializedApps.size() == 1) {
-            if (ExternalAppOpener.launchInComponent(this, parsed, specializedApps.get(0).component)) {
-                if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
-                    tab.pendingLoadUrl = null;
-                }
-                tab.isLoading = false;
-                tab.loadProgress = 0;
-                if (tab == tabManager.getActiveTab()) screen.setProgressBarVisible(false);
-                result.complete(AllowOrDeny.DENY);
-                closeOrphanExternalTab(tab);
-            } else {
-                tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
-                tab.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
-                result.complete(AllowOrDeny.ALLOW);
-            }
-            return;
-        }
-        trackExternalAppDialog(ExternalAppOpener.showNavigationPromptDialog(
-                this,
-                uri,
-                tab.isPrivate,
-                specializedApps,
-                allowInBrowser -> {
-                    if (Boolean.TRUE.equals(allowInBrowser)) {
-                        tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
-                        tab.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
-                        result.complete(AllowOrDeny.ALLOW);
-                    } else {
-                        if (TextUtils.equals(tab.pendingLoadUrl, uri)) {
-                            tab.pendingLoadUrl = null;
-                        }
-                        tab.isLoading = false;
-                        tab.loadProgress = 0;
-                        if (tab == tabManager.getActiveTab()) screen.setProgressBarVisible(false);
-                        result.complete(AllowOrDeny.DENY);
-                        closeOrphanExternalTab(tab);
-                    }
-                },
-                this::trackExternalAppDialog));
     }
 
     @Override public void onNavigationDenied(Tab tab) {
@@ -3260,219 +3234,8 @@ public class MainActivity extends Activity
     }
 
     @Override public void openExternalUriForTab(Tab tab, String uri) {
-        if (uri == null || uri.trim().isEmpty()) return;
-        if (destroying || isFinishing() || isDestroyed()) return;
-        try {
-            final String trimmed = uri.trim();
-            final boolean isPrivate = tab != null && tab.isPrivate;
-            if (ExtensionManager.get().handleSubscriptionUri(
-                    this, trimmed, isPrivate, () -> closeOrphanExternalTab(tab))) {
-                return;
-            }
-            final Uri parsed = Uri.parse(trimmed);
-            final String scheme = parsed.getScheme();
-            final BrowserSettings.ExternalLinksMode mode = BrowserSettings.getExternalLinksMode(this);
-
-            if ("intent".equalsIgnoreCase(scheme)) {
-                final Intent intent = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME);
-                final String explicitFallback = safeHttpFallbackUrl(intent.getStringExtra("browser_fallback_url"));
-                final String action = intent.getAction();
-                if (action != null && !Intent.ACTION_VIEW.equals(action)) {
-                    if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
-                    else closeOrphanExternalTab(tab);
-                    return;
-                }
-                if (action == null) intent.setAction(Intent.ACTION_VIEW);
-                intent.setComponent(null);
-                intent.setSelector(null);
-                intent.setClipData(null);
-                intent.setSourceBounds(null);
-                intent.replaceExtras((Bundle) null);
-                intent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-                intent.addCategory(Intent.CATEGORY_BROWSABLE);
-                if (getPackageName().equalsIgnoreCase(intent.getPackage())) {
-                    if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
-                    else closeOrphanExternalTab(tab);
-                    return;
-                }
-                final Uri dataUri = intent.getData();
-                if (dataUri == null || isBlockedExternalScheme(dataUri.getScheme())) {
-                    if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
-                    else closeOrphanExternalTab(tab);
-                    return;
-                }
-                String resolvedFallback = explicitFallback != null
-                        ? explicitFallback
-                        : buildMarketWebFallback(dataUri);
-                if (resolvedFallback == null && ExternalAppOpener.isHttpOrHttps(dataUri.getScheme())) {
-                    resolvedFallback = safeHttpFallbackUrl(dataUri.toString());
-                }
-                final String fallbackUrl = resolvedFallback;
-                if (mode == BrowserSettings.ExternalLinksMode.NEVER) {
-                    if (fallbackUrl != null) {
-                        loadFallbackInTab(tab, fallbackUrl);
-                    } else {
-                        Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
-                        closeOrphanExternalTab(tab);
-                    }
-                    return;
-                }
-                final List<ExternalAppOpener.TargetApp> apps =
-                        ExternalAppOpener.queryAppsForIntent(this, intent);
-                if (apps.isEmpty()) {
-                    if (fallbackUrl != null) {
-                        loadFallbackInTab(tab, fallbackUrl);
-                    } else {
-                        if (!ExternalAppOpener.launchPreparedIntent(this, intent, null)) {
-                            Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
-                        }
-                        closeOrphanExternalTab(tab);
-                    }
-                    return;
-                }
-                if (mode == BrowserSettings.ExternalLinksMode.ALWAYS && !isPrivate && apps.size() == 1) {
-                    if (!ExternalAppOpener.launchPreparedIntent(this, intent, apps.get(0).component)) {
-                        if (fallbackUrl != null) {
-                            loadFallbackInTab(tab, fallbackUrl);
-                        } else {
-                            Toast.makeText(this, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
-                            closeOrphanExternalTab(tab);
-                        }
-                    } else {
-                        closeOrphanExternalTab(tab);
-                    }
-                    return;
-                }
-                final String preview = !TextUtils.isEmpty(dataUri.toString()) ? dataUri.toString() : trimmed;
-                final Runnable fallbackAction = fallbackUrl != null
-                        ? () -> loadFallbackInTab(tab, fallbackUrl)
-                        : null;
-                trackExternalAppDialog(ExternalAppOpener.showExternalIntentPromptDialog(
-                        this, preview, intent, isPrivate, apps, fallbackUrl, fallbackAction,
-                        () -> closeOrphanExternalTab(tab)));
-                return;
-            }
-
-            if (isBlockedExternalScheme(scheme)) {
-                closeOrphanExternalTab(tab);
-                return;
-            }
-            final String marketWebFallback = buildMarketWebFallback(parsed);
-            if (mode == BrowserSettings.ExternalLinksMode.NEVER) {
-                if (marketWebFallback != null) {
-                    loadFallbackInTab(tab, marketWebFallback);
-                } else {
-                    Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
-                    closeOrphanExternalTab(tab);
-                }
-                return;
-            }
-            final Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
-            intent.addCategory(Intent.CATEGORY_BROWSABLE);
-            final List<ExternalAppOpener.TargetApp> apps =
-                    ExternalAppOpener.queryAppsForIntent(this, intent);
-            if (apps.isEmpty()) {
-                if (marketWebFallback != null) {
-                    loadFallbackInTab(tab, marketWebFallback);
-                } else {
-                    if (!ExternalAppOpener.launchPreparedIntent(this, intent, null)) {
-                        Toast.makeText(this, R.string.open_in_app_none, Toast.LENGTH_SHORT).show();
-                    }
-                    closeOrphanExternalTab(tab);
-                }
-                return;
-            }
-            if (mode == BrowserSettings.ExternalLinksMode.ALWAYS && !isPrivate && apps.size() == 1) {
-                if (!ExternalAppOpener.launchPreparedIntent(this, intent, apps.get(0).component)) {
-                    if (marketWebFallback != null) {
-                        loadFallbackInTab(tab, marketWebFallback);
-                    } else {
-                        Toast.makeText(this, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
-                        closeOrphanExternalTab(tab);
-                    }
-                } else {
-                    closeOrphanExternalTab(tab);
-                }
-                return;
-            }
-            final Runnable fallbackAction = marketWebFallback != null
-                    ? () -> loadFallbackInTab(tab, marketWebFallback)
-                    : null;
-            trackExternalAppDialog(ExternalAppOpener.showExternalIntentPromptDialog(
-                    this, trimmed, intent, isPrivate, apps, marketWebFallback, fallbackAction,
-                    () -> closeOrphanExternalTab(tab)));
-        } catch (Exception e) {
-            Log.e(TAG, "open external uri failed: " + e.getClass().getSimpleName());
-        }
-    }
-
-    private static String safeHttpFallbackUrl(String rawFallback) {
-        final Uri u = ExternalAppOpener.parseSafeExternalUri(rawFallback);
-        if (u == null || !ExternalAppOpener.isHttpOrHttps(u.getScheme())) return null;
-        return rawFallback.trim();
-    }
-
-    private static String browserUrlForContextMenu(String rawUrl) {
-        final String webUrl = safeHttpFallbackUrl(rawUrl);
-        if (webUrl != null) return webUrl;
-        if (rawUrl == null || rawUrl.trim().isEmpty()) return null;
-        try {
-            return buildMarketWebFallback(Uri.parse(rawUrl.trim()));
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private static String buildMarketWebFallback(Uri parsed) {
-        if (parsed == null || !"market".equalsIgnoreCase(parsed.getScheme())) return null;
-        final String host = parsed.getHost();
-        final String query = parsed.getEncodedQuery();
-        if ("details".equalsIgnoreCase(host) && !TextUtils.isEmpty(query)) {
-            return "https://play.google.com/store/apps/details?" + query;
-        }
-        if ("search".equalsIgnoreCase(host) && !TextUtils.isEmpty(query)) {
-            return "https://play.google.com/store/search?" + query;
-        }
-        return null;
-    }
-
-    private void closeOrphanExternalTab(Tab tab) {
-        if (destroying || tab == null || tabManager == null) return;
-        if (!tab.openedByPage || tab.hasContent
-                || !TextUtils.isEmpty(tab.url)
-                || !TextUtils.isEmpty(tab.pendingLoadUrl)
-                || !TextUtils.isEmpty(tab.reloadOnOpen)
-                || tabManager.count() <= 1) {
-            restoreHomePanelIfActiveTabEmpty(tab);
-            return;
-        }
-        final int idx = tabManager.getTabs().indexOf(tab);
-        if (idx >= 0) {
-            tabManager.closeTab(idx);
-        } else {
-            restoreHomePanelIfActiveTabEmpty(tab);
-        }
-    }
-
-    private void loadFallbackInTab(Tab tab, String url) {
-        if (url == null || url.isEmpty() || destroying) return;
-        final Tab target = tab != null ? tab : (tabManager == null ? null : tabManager.getActiveTab());
-        if (target == null) return;
-        target.externalAppBypassHost = ExternalAppOpener.normalizeHost(url);
-        target.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
-        target.pendingLoadUrl = url;
-        target.failedUrl = null;
-        target.hasLoadError = false;
-        if (tabManager != null && target == tabManager.getActiveTab()) {
-            screen.showHomePanel(false);
-        }
-        if (target.session.isOpen()) {
-            target.session.loadUri(url);
-        } else {
-            target.reloadOnOpen = url;
+        if (externalUriRouter != null) {
+            externalUriRouter.openExternalUriForTab(tab, uri);
         }
     }
 
@@ -3582,65 +3345,12 @@ public class MainActivity extends Activity
     /** A page started a download (attachment, download attribute, a type GeckoView can't show, blob:). */
     @Override
     public boolean onDownloadResponse(final Tab tab, WebResponse response) {
-        try {
-            final String mime = responseHeader(response, "content-type");
-            final String disposition = responseHeader(response, "content-disposition");
-            Runnable whenStreamDone = null;
-            if (tab.openedByPage && !tab.hasContent) {
-                // A new window opened only to deliver a file stays empty: return to the page that
-                // opened it now, and close the empty window once the transfer no longer needs it.
-                final Tab opener = tab.opener;
-                if (opener != null && tab == tabManager.getActiveTab()) {
-                    final int at = tabManager.getTabs().indexOf(opener);
-                    if (at >= 0) tabManager.switchTo(at);
-                }
-                whenStreamDone = () -> {
-                    final int idx = tabManager.getTabs().indexOf(tab);
-                    if (idx >= 0 && !tab.hasContent) tabManager.closeTab(idx);
-                };
-            }
-            if (!BrowserSettings.isPdfViewerEnabled(this)
-                    && response.body != null
-                    && PdfSupport.isPdfResponse(response.uri, mime, disposition)) {
-                if (PdfSupport.handleExternalPdfResponse(
-                        this, sRuntime, response, tab.title, tab.isPrivate, whenStreamDone)) {
-                    return true;
-                }
-            }
-            askForNotificationPermissionOnce();
-            DownloadEngine.get(this).enqueue(sRuntime,
-                    DownloadEngine.requestFromResponse(response, whenStreamDone, tab.isPrivate));
-            return true;
-        } catch (RuntimeException e) {
-            Log.w(TAG, "download engine could not start, using the fallback", e);
-            return false;
-        }
-    }
-
-    private static String responseHeader(WebResponse response, String lowerName) {
-        if (response == null || response.headers == null) return null;
-        for (java.util.Map.Entry<String, String> e : response.headers.entrySet()) {
-            if (e.getKey() != null && e.getKey().toLowerCase(Locale.ROOT).equals(lowerName)) {
-                return e.getValue();
-            }
-        }
-        return null;
-    }
-
-    private GeckoWebExecutor downloadProbeExecutor;
-    private final Set<Runnable> pendingDownloadProbeTimeouts = new HashSet<>();
-
-    private GeckoWebExecutor getDownloadProbeExecutor() {
-        if (downloadProbeExecutor == null && sRuntime != null) {
-            downloadProbeExecutor = new GeckoWebExecutor(sRuntime);
-        }
-        return downloadProbeExecutor;
+        return downloadBridge != null && downloadBridge.onDownloadResponse(tab, response);
     }
 
     /**
      * Checks response headers for a navigation matching {@link DownloadPolicy} before either
-     * allowing the page to open normally in the tab (e.g., an HTML landing/redirect page) or
-     * handing the actual media/text file stream to {@link DownloadEngine}.
+     * allowing the page to open normally in the tab or handing the file stream to {@link DownloadEngine}.
      */
     @Override
     public void handleDownloadNavigation(
@@ -3648,125 +3358,18 @@ public class MainActivity extends Activity
             final String url,
             final String referrer,
             final GeckoResult<AllowOrDeny> result) {
-        if (result == null) return;
-        if (destroying || isFinishing() || isDestroyed()
-                || tab == null || tabManager == null || !tabManager.getTabs().contains(tab)
-                || sRuntime == null || url == null || url.isEmpty()) {
+        if (downloadBridge != null) {
+            downloadBridge.handleDownloadNavigation(tab, url, referrer, result);
+        } else if (result != null) {
             result.complete(AllowOrDeny.ALLOW);
-            return;
-        }
-        final GeckoWebExecutor exec = getDownloadProbeExecutor();
-        if (exec == null) {
-            result.complete(AllowOrDeny.ALLOW);
-            return;
-        }
-        final AtomicBoolean settled = new AtomicBoolean(false);
-        final Runnable[] timeoutHolder = new Runnable[1];
-        final Runnable timeoutTask = () -> {
-            pendingDownloadProbeTimeouts.remove(timeoutHolder[0]);
-            if (settled.compareAndSet(false, true)) {
-                if (destroying || isFinishing() || isDestroyed()
-                        || tabManager == null || !tabManager.getTabs().contains(tab)) {
-                    result.complete(AllowOrDeny.DENY);
-                    return;
-                }
-                tab.downloadBypassUrl = url;
-                result.complete(AllowOrDeny.ALLOW);
-            }
-        };
-        timeoutHolder[0] = timeoutTask;
-        pendingDownloadProbeTimeouts.add(timeoutTask);
-        uiHandler.postDelayed(timeoutTask, 8000L);
-        try {
-            final WebRequest.Builder req = new WebRequest.Builder(url).method("GET");
-            if (referrer != null && !referrer.isEmpty()) {
-                req.referrer(referrer);
-            }
-            final int flags = tab.isPrivate ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE : 0;
-            exec.fetch(req.build(), flags).accept(resp -> {
-                uiHandler.removeCallbacks(timeoutTask);
-                pendingDownloadProbeTimeouts.remove(timeoutTask);
-                if (!settled.compareAndSet(false, true)) {
-                    if (resp != null) DownloadCore.closeQuietly(resp.body);
-                    return;
-                }
-                if (destroying || isFinishing() || isDestroyed()
-                        || tabManager == null || !tabManager.getTabs().contains(tab)) {
-                    if (resp != null) DownloadCore.closeQuietly(resp.body);
-                    result.complete(AllowOrDeny.DENY);
-                    return;
-                }
-                if (resp == null || resp.body == null
-                        || resp.statusCode < 200 || resp.statusCode >= 400) {
-                    if (resp != null) DownloadCore.closeQuietly(resp.body);
-                    tab.downloadBypassUrl = url;
-                    if (resp != null && resp.uri != null && !resp.uri.equals(url)) {
-                        tab.downloadBypassRedirectUrl = resp.uri;
-                    }
-                    result.complete(AllowOrDeny.ALLOW);
-                    return;
-                }
-                final String mime = responseHeader(resp, "content-type");
-                final String disp = responseHeader(resp, "content-disposition");
-                if (DownloadPolicy.isHtmlPageResponse(mime, disp)) {
-                    DownloadCore.closeQuietly(resp.body);
-                    tab.downloadBypassUrl = url;
-                    if (resp.uri != null && !resp.uri.equals(url)) {
-                        tab.downloadBypassRedirectUrl = resp.uri;
-                    }
-                    result.complete(AllowOrDeny.ALLOW);
-                    return;
-                }
-                if (TextUtils.equals(tab.pendingLoadUrl, url)) {
-                    tab.pendingLoadUrl = null;
-                }
-                tab.isLoading = false;
-                tab.loadProgress = 0;
-                if (tab == tabManager.getActiveTab()) {
-                    screen.setProgressBarVisible(false);
-                }
-                result.complete(AllowOrDeny.DENY);
-                if (!onDownloadResponse(tab, resp)) {
-                    DownloadCore.closeQuietly(resp.body);
-                    downloadFile(resp.uri != null ? resp.uri : url, mime, disp);
-                }
-                restoreHomePanelIfActiveTabEmpty(tab);
-            }, error -> {
-                uiHandler.removeCallbacks(timeoutTask);
-                pendingDownloadProbeTimeouts.remove(timeoutTask);
-                if (settled.compareAndSet(false, true)) {
-                    if (destroying || isFinishing() || isDestroyed()
-                            || tabManager == null || !tabManager.getTabs().contains(tab)) {
-                        result.complete(AllowOrDeny.DENY);
-                        return;
-                    }
-                    tab.downloadBypassUrl = url;
-                    result.complete(AllowOrDeny.ALLOW);
-                }
-            });
-        } catch (RuntimeException e) {
-            uiHandler.removeCallbacks(timeoutTask);
-            pendingDownloadProbeTimeouts.remove(timeoutTask);
-            if (settled.compareAndSet(false, true)) {
-                tab.downloadBypassUrl = url;
-                result.complete(AllowOrDeny.ALLOW);
-            }
         }
     }
 
     /** The user followed a link to a file, or chose Download in the long-press menu. */
     public void onDownloadLink(String url, String referrer) {
-        final Tab active = tabManager != null ? tabManager.getActiveTab() : null;
-        final boolean isPrivate = active != null && active.isPrivate;
-        try {
-            askForNotificationPermissionOnce();
-            DownloadEngine.get(this).enqueue(sRuntime,
-                    DownloadRequest.forUrl(url, referrer, isPrivate));
-        } catch (RuntimeException e) {
-            Log.w(TAG, "download engine could not start, using the fallback", e);
-            downloadFile(url, null, null);
+        if (downloadBridge != null) {
+            downloadBridge.onDownloadLink(url, referrer);
         }
-        restoreHomePanelIfActiveTabEmpty(active);
     }
 
     @Override public void onDownloadUrl(String url) {
@@ -3781,19 +3384,8 @@ public class MainActivity extends Activity
 
     /** Fallback only: Android's DownloadManager can't use cookies, POST bodies or blob: URLs. */
     @Override public void downloadFile(String url, String mime, String contentDisposition) {
-        final String webUrl = safeWebUrl(url);
-        if (webUrl == null) return;
-        try {
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(webUrl));
-            if (mime != null) req.setMimeType(mime);
-            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            String fileName = DownloadNames.sanitize(
-                    URLUtil.guessFileName(webUrl, contentDisposition, mime));
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-            dm.enqueue(req);
-        } catch (Exception e) {
-            Log.e(TAG, "download failed: " + e.getClass().getSimpleName());
+        if (downloadBridge != null) {
+            downloadBridge.downloadFile(url, mime, contentDisposition);
         }
     }
 
@@ -4520,8 +4112,8 @@ public class MainActivity extends Activity
                 cleared = true;
             }
         }
-        if (cleared) {
-            lastTabGroupBarSignature = null;
+        if (cleared && tabGroupBarController != null) {
+            tabGroupBarController.invalidateSignature();
         }
     }
 
@@ -4980,12 +4572,7 @@ public class MainActivity extends Activity
         closeDialog(localNetworkDenied);
         closeDialog(siteInfoDialog);
         closeDialog(externalAppDialog);
-        uiHandler.removeCallbacks(mainGroupUndoTimeout);
-        for (Runnable r : new ArrayList<>(pendingDownloadProbeTimeouts)) {
-            uiHandler.removeCallbacks(r);
-        }
-        pendingDownloadProbeTimeouts.clear();
-        downloadProbeExecutor = null;
+        if (downloadBridge != null) downloadBridge.destroy();
         if (urlBarPanel != null && pendingToolbarTouchDelegateRunnable != null) {
             urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
             pendingToolbarTouchDelegateRunnable = null;
@@ -5002,8 +4589,7 @@ public class MainActivity extends Activity
             }
             backInvokedCallback = null;
         }
-        closeDialog(activeGroupDialog);
-        activeGroupDialog = null;
+        if (tabGroupBarController != null) tabGroupBarController.destroy();
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window
         // that is still open keeps (or, once in front, takes over) its own.
         if (translatorOwner == this) {
@@ -5059,8 +4645,7 @@ public class MainActivity extends Activity
         lastExtensionExpectedWidthPx = -1;
         lastCompactToolbar = null;
         lastCrampedUrlBar = null;
-        lastCompactGroupBar = null;
-        lastTabGroupBarSignature = null;
+        if (tabGroupBarController != null) tabGroupBarController.invalidateLayoutCache();
         applyResponsiveToolbarLayout();
         updateToolbarState();
         updateTabGroupBar();
@@ -5622,495 +5207,23 @@ public class MainActivity extends Activity
     }
 
     // ------------------------------------------------------------------
-    // Active Tab Group Bar
+    // Active Tab Group Bar (delegated to TabGroupBarController)
     // ------------------------------------------------------------------
 
-    private void setupTabGroupBarControls() {
-        if (tabGroupBarAdd != null) {
-            tabGroupBarAdd.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                final Tab active = tabManager == null ? null : tabManager.getActiveTab();
-                final TabGroup group = (tabManager == null || active == null)
-                        ? null : tabManager.getGroupForTab(active);
-                if (group != null) {
-                    openNewTabInGroupInternal(group.id);
-                }
-            });
-        }
-        if (tabGroupUndoBtn != null) {
-            tabGroupUndoBtn.setOnClickListener(v -> {
-                final TabManager.ClosedGroupUndo undo = pendingMainGroupUndo;
-                hideMainGroupUndoBanner();
-                if (undo != null) {
-                    restoreClosedGroupInternal(undo);
-                }
-            });
-        }
-    }
-
     private void openNewTabInGroupInternal(String groupId) {
-        if (destroying || tabManager == null) return;
-        final TabGroup group = tabManager.getGroup(groupId);
-        if (group == null) {
-            newTab();
-            return;
-        }
-        if (group.isPrivate && hasLockedPrivateTabs(this)) {
-            IncognitoLockController.requestUnlock(this, () -> {
-                onIncognitoUnlocked();
-                openNewTabInGroupInternal(groupId);
-            }, null);
-            return;
-        }
-        if (group.isPrivate) {
-            askForIncognitoNotificationPermissionOnce();
-        }
-        final Tab t = addNewTab(null, group.isPrivate);
-        tabManager.addTabToGroup(t, group.id);
-        suggestions.setText("");
-        screen.showHomePanel(true);
-        updateToolbarState();
-        updateTabCount();
-        suggestions.hide();
-        persistAllTabs();
+        if (tabGroupBarController != null) tabGroupBarController.openNewTabInGroup(groupId);
     }
 
     private void updateTabGroupBar() {
-        if (screen == null || tabManager == null || tabGroupBar == null) return;
-        final boolean enabled = BrowserSettings.isTabGroupsEnabled(this);
-        final Tab active = tabManager.getActiveTab();
-        final TabGroup group = (enabled && !isActiveTabPrivacyLocked())
-                ? tabManager.getGroupForTab(active) : null;
-        if (group == null) {
-            lastTabGroupBarSignature = null;
-            screen.setTabGroupBarVisible(false);
-            if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
-            return;
-        }
-        final List<Tab> members = tabManager.getGroupTabs(group.id);
-        if (members.isEmpty()) {
-            lastTabGroupBarSignature = null;
-            screen.setTabGroupBarVisible(false);
-            if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
-            return;
-        }
-
-        screen.setTabGroupBarVisible(true);
-        final float density = getResources().getDisplayMetrics().density;
-        final boolean compactGroupBar = isCompactToolbarWidth();
-        final String defaultGroupTitle = getString(R.string.tab_group_default_name);
-        final String groupTitle = group.displayTitle(defaultGroupTitle);
-        final StringBuilder sig = new StringBuilder(160);
-        sig.append(group.id).append('|')
-                .append(groupTitle).append('|')
-                .append(group.accentColor()).append('|')
-                .append(compactGroupBar).append('|')
-                .append(System.identityHashCode(active));
-        for (Tab m : members) {
-            final int favId = (m.favicon != null && !m.favicon.isRecycled() && !m.isPrivate)
-                    ? System.identityHashCode(m.favicon) : 0;
-            sig.append(';').append(System.identityHashCode(m))
-                    .append(':').append(m.isPrivate ? '1' : '0')
-                    .append(':').append(favId)
-                    .append(':').append(m.title == null ? "" : m.title)
-                    .append(':').append(m.url == null ? "" : m.url);
-        }
-        final String signature = sig.toString();
-        if (signature.equals(lastTabGroupBarSignature)) {
-            return;
-        }
-        lastTabGroupBarSignature = signature;
-
-        if (lastCompactGroupBar == null || lastCompactGroupBar != compactGroupBar) {
-            lastCompactGroupBar = compactGroupBar;
-            if (tabGroupBarBadge != null) {
-                final int bPadH = Math.round((compactGroupBar ? 8f : 10f) * density);
-                tabGroupBarBadge.setPadding(bPadH, tabGroupBarBadge.getPaddingTop(),
-                        bPadH, tabGroupBarBadge.getPaddingBottom());
-            }
-            if (tabGroupBarTitle != null) {
-                tabGroupBarTitle.setMaxWidth(Math.round((compactGroupBar ? 84f : 112f) * density));
-                tabGroupBarTitle.setTextSize(compactGroupBar ? 11.5f : 12f);
-            }
-            if (tabGroupBarScroll != null && tabGroupBarScroll.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                final LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams) tabGroupBarScroll.getLayoutParams();
-                slp.setMarginStart(Math.round((compactGroupBar ? 4f : 6f) * density));
-                tabGroupBarScroll.setLayoutParams(slp);
-            }
-            if (tabGroupBarAdd != null && tabGroupBarAdd.getLayoutParams() != null) {
-                final ViewGroup.LayoutParams alp = tabGroupBarAdd.getLayoutParams();
-                alp.width = Math.round((compactGroupBar ? 42f : 48f) * density);
-                tabGroupBarAdd.setLayoutParams(alp);
-                if (tabGroupBar != null) {
-                    tabGroupBar.post(() -> {
-                        if (destroying || tabGroupBar.getWidth() <= 0 || tabGroupBarAdd == null) return;
-                        final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
-                        final List<TouchDelegate> list = new ArrayList<>();
-                        addExpandedTouchDelegate(list, tabGroupBar, tabGroupBarAdd, minSize);
-                        tabGroupBar.setTouchDelegate(list.isEmpty() ? null
-                                : new TouchDelegateComposite(tabGroupBar, list));
-                    });
-                }
-            }
-        }
-
-        if (tabGroupBarBadge != null) {
-            final GradientDrawable badgeBg = new GradientDrawable();
-            badgeBg.setCornerRadius(999f * density);
-            badgeBg.setColor(group.fillColor(0x36));
-            badgeBg.setStroke(Math.max(1, Math.round(density)), group.fillColor(0x99));
-            tabGroupBarBadge.setBackground(badgeBg);
-            tabGroupBarBadge.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                showTabGroupBarMenu(group);
-            });
-        }
-        if (tabGroupBarDot != null) {
-            final GradientDrawable dotBg = new GradientDrawable();
-            dotBg.setShape(GradientDrawable.OVAL);
-            dotBg.setColor(group.accentColor());
-            tabGroupBarDot.setBackground(dotBg);
-        }
-        if (tabGroupBarTitle != null) {
-            tabGroupBarTitle.setText(group.displayTitle(getString(R.string.tab_group_default_name)));
-        }
-
-        if (tabGroupBarTabs == null) return;
-        tabGroupBarTabs.removeAllViews();
-
-        final int chipTouchH = Math.round(48f * density);
-        final int chipVisualH = Math.round(32f * density);
-        final int chipPadH = Math.round((compactGroupBar ? 8f : 10f) * density);
-        final int chipMarginEnd = Math.round((compactGroupBar ? 4f : 6f) * density);
-        final int maxChipLabelW = Math.round((compactGroupBar ? 90f : 118f) * density);
-        final int activePadEnd = Math.round((compactGroupBar ? 32f : 36f) * density);
-        final int iconSize = Math.round(14f * density);
-        final int iconGap = Math.round(6f * density);
-        View activeChipView = null;
-
-        for (final Tab member : members) {
-            final boolean isActive = member == active;
-            final FrameLayout touchSlot = new FrameLayout(this);
-            touchSlot.setClickable(true);
-            touchSlot.setFocusable(true);
-            final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, chipTouchH);
-            slp.setMarginEnd(chipMarginEnd);
-            touchSlot.setLayoutParams(slp);
-
-            final LinearLayout pill = new LinearLayout(this);
-            pill.setOrientation(LinearLayout.HORIZONTAL);
-            pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setPadding(chipPadH, 0, isActive ? activePadEnd : chipPadH, 0);
-            final GradientDrawable pillBg = new GradientDrawable();
-            pillBg.setCornerRadius(999f * density);
-            if (isActive) {
-                pillBg.setColor(group.fillColor(0x44));
-                pillBg.setStroke(Math.max(1, Math.round(density)), group.fillColor(0xCC));
-            } else {
-                pillBg.setColor(0x18FFFFFF);
-                pillBg.setStroke(Math.max(1, Math.round(density)), 0x26FFFFFF);
-            }
-            pill.setBackground(pillBg);
-
-            final ImageView fav = new ImageView(this);
-            fav.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            FaviconStore.applyRoundedOutline(fav, 3f);
-            final LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(iconSize, iconSize);
-            flp.setMarginEnd(iconGap);
-            if (member.favicon != null && !member.favicon.isRecycled() && !member.isPrivate) {
-                fav.setImageBitmap(member.favicon);
-                fav.setVisibility(View.VISIBLE);
-            } else if (member.isPrivate) {
-                fav.setImageResource(R.drawable.ic_incognito);
-                fav.setColorFilter(INCOGNITO_ACCENT, PorterDuff.Mode.SRC_IN);
-                fav.setVisibility(View.VISIBLE);
-            } else {
-                fav.setVisibility(View.GONE);
-            }
-            pill.addView(fav, flp);
-
-            final String host = LocalAddress.hostOf(member.url);
-            final String labelText = !TextUtils.isEmpty(member.title) ? member.title.trim()
-                    : (!TextUtils.isEmpty(host) ? host
-                    : (member.isPrivate ? getString(R.string.home_incognito_badge) : getString(R.string.tab_switcher_new_tab)));
-
-            final TextView tv = new TextView(this);
-            tv.setText(labelText);
-            tv.setTextColor(isActive ? 0xFFF5F5F7 : 0xB8FFFFFF);
-            tv.setTextSize(12f);
-            tv.setTypeface(BrowserDialogs.interTypeface(this),
-                    isActive ? Typeface.BOLD : Typeface.NORMAL);
-            tv.setSingleLine(true);
-            tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setMaxWidth(maxChipLabelW);
-            pill.addView(tv);
-
-            touchSlot.addView(pill, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, chipVisualH, Gravity.CENTER_VERTICAL));
-
-            if (isActive) {
-                final ImageButton closeChipBtn = new ImageButton(this);
-                closeChipBtn.setImageResource(R.drawable.ic_close);
-                closeChipBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-                closeChipBtn.setColorFilter(0xD9FFFFFF, PorterDuff.Mode.SRC_IN);
-                closeChipBtn.setBackgroundResource(android.R.color.transparent);
-                closeChipBtn.setPadding(
-                        Math.round(20f * density),
-                        Math.round(18f * density),
-                        Math.round(16f * density),
-                        Math.round(18f * density));
-                closeChipBtn.setContentDescription(getString(R.string.cd_close_tab));
-                closeChipBtn.setOnClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    closeTabFromGroupBar(member);
-                });
-                touchSlot.addView(closeChipBtn, new FrameLayout.LayoutParams(
-                        chipTouchH, chipTouchH, Gravity.END | Gravity.CENTER_VERTICAL));
-            }
-
-            touchSlot.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                final int idx = tabManager.getTabs().indexOf(member);
-                if (idx >= 0) tabManager.switchTo(idx);
-            });
-            touchSlot.setOnLongClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                showGroupTabQuickActions(member);
-                return true;
-            });
-
-            if (isActive) activeChipView = touchSlot;
-            tabGroupBarTabs.addView(touchSlot);
-        }
-
-        if (activeChipView != null && tabGroupBarScroll != null) {
-            final View targetChip = activeChipView;
-            tabGroupBarScroll.post(() -> {
-                if (destroying || tabGroupBarScroll == null || !targetChip.isAttachedToWindow()) return;
-                final int scrollX = Math.max(0,
-                        targetChip.getLeft() - (tabGroupBarScroll.getWidth() - targetChip.getWidth()) / 2);
-                tabGroupBarScroll.smoothScrollTo(scrollX, 0);
-            });
-        }
-    }
-
-    private void closeTabFromGroupBar(Tab member) {
-        if (destroying || tabManager == null || member == null) return;
-        final int count = tabManager.count();
-        if (count <= 1) {
-            showExitConfirmation();
-            return;
-        }
-        final int idx = tabManager.getTabs().indexOf(member);
-        if (idx >= 0) {
-            tabManager.closeTab(idx);
-            persistAllTabs();
-        }
+        if (tabGroupBarController != null) tabGroupBarController.update();
     }
 
     private void bookmarkTabGroupInternal(TabGroup group) {
-        if (destroying || bookmarks == null || tabManager == null || group == null) return;
-        final List<Tab> members = tabManager.getGroupTabs(group.id);
-        final List<BookmarkRepository.BookmarkCandidate> candidates = new ArrayList<>();
-        for (Tab t : members) {
-            if (t != null && BookmarkRepository.isBookmarkable(t.url, t.title)) {
-                candidates.add(new BookmarkRepository.BookmarkCandidate(t.url, t.title));
-            }
-        }
-        if (candidates.isEmpty()) {
-            android.widget.Toast.makeText(this,
-                    R.string.tab_group_nothing_to_bookmark,
-                    android.widget.Toast.LENGTH_SHORT).show();
-            return;
-        }
-        final String label = group.displayTitle(getString(R.string.tab_group_default_name));
-        bookmarks.saveBookmarks(candidates, savedCount -> {
-            if (destroying || isFinishing()) return;
-            refreshHomeBookmarks();
-            android.widget.Toast.makeText(this,
-                    getString(R.string.tab_group_bookmarked_toast, savedCount, label),
-                    android.widget.Toast.LENGTH_SHORT).show();
-        });
+        if (tabGroupBarController != null) tabGroupBarController.bookmarkTabGroup(group);
     }
 
     private void restoreClosedGroupInternal(TabManager.ClosedGroupUndo undo) {
-        if (destroying || tabManager == null || undo == null) return;
-        final int count = tabManager.restoreClosedGroup(undo, tab -> {
-            DesktopMode.apply(tab.session, tab.desktopMode);
-            attachDelegates(tab);
-        });
-        if (count > 0) {
-            updateToolbarState();
-            updateTabCount();
-            updateTabGroupBar();
-            updateTabButtonAppearance();
-            persistAllTabs();
-        }
-    }
-
-    private void showMainGroupUndoBanner(TabManager.ClosedGroupUndo undo) {
-        if (undo == null || tabGroupUndoBar == null || tabGroupUndoText == null) return;
-        uiHandler.removeCallbacks(mainGroupUndoTimeout);
-        pendingMainGroupUndo = undo;
-        final String label = undo.group.displayTitle(getString(R.string.tab_group_default_name));
-        tabGroupUndoText.setText(getString(R.string.tab_group_closed_undo, label, undo.tabs.size()));
-        final View tbBanner = findViewById(R.id.tb_root);
-        if (tabGroupUndoBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-            final FrameLayout.LayoutParams ulp =
-                    (FrameLayout.LayoutParams) tabGroupUndoBar.getLayoutParams();
-            final float density = getResources().getDisplayMetrics().density;
-            final int baseBottom = Math.round(16f * density);
-            if (tbBanner != null && tbBanner.getVisibility() == View.VISIBLE) {
-                final Runnable applyOffset = () -> {
-                    if (destroying || tabGroupUndoBar == null
-                            || !(tabGroupUndoBar.getLayoutParams() instanceof FrameLayout.LayoutParams)) {
-                        return;
-                    }
-                    final FrameLayout.LayoutParams lp =
-                            (FrameLayout.LayoutParams) tabGroupUndoBar.getLayoutParams();
-                    final int h = tbBanner.getVisibility() == View.VISIBLE ? tbBanner.getHeight() : 0;
-                    final int wantedBottom = h > 0 ? h + Math.round(20f * density) : baseBottom;
-                    if (lp.bottomMargin != wantedBottom) {
-                        lp.bottomMargin = wantedBottom;
-                        tabGroupUndoBar.setLayoutParams(lp);
-                    }
-                };
-                if (tbBanner.getHeight() > 0) {
-                    applyOffset.run();
-                } else {
-                    ulp.bottomMargin = baseBottom;
-                    tabGroupUndoBar.setLayoutParams(ulp);
-                    tbBanner.post(applyOffset);
-                }
-            } else if (ulp.bottomMargin != baseBottom) {
-                ulp.bottomMargin = baseBottom;
-                tabGroupUndoBar.setLayoutParams(ulp);
-            }
-        }
-        tabGroupUndoBar.setVisibility(View.VISIBLE);
-        uiHandler.postDelayed(mainGroupUndoTimeout, 5500L);
-    }
-
-    private void hideMainGroupUndoBanner() {
-        uiHandler.removeCallbacks(mainGroupUndoTimeout);
-        pendingMainGroupUndo = null;
-        if (tabGroupUndoBar != null) tabGroupUndoBar.setVisibility(View.GONE);
-    }
-
-    private void showTabGroupBarMenu(TabGroup group) {
-        if (destroying || isFinishing() || group == null || tabManager == null) return;
-        closeDialog(activeGroupDialog);
-        activeGroupDialog = TabGroupDialogs.showGroupOptionsMenu(
-                this,
-                group,
-                true,
-                new TabGroupDialogs.GroupMenuActions() {
-                    @Override public void onRenameAndColor() {
-                        closeDialog(activeGroupDialog);
-                        activeGroupDialog = TabGroupDialogs.showGroupEditor(
-                                MainActivity.this,
-                                getString(R.string.tab_group_rename_color),
-                                group.title,
-                                group.colorIndex,
-                                getString(R.string.action_ok),
-                                (title, colorIdx) -> {
-                                    tabManager.renameGroup(group.id, title);
-                                    tabManager.setGroupColor(group.id, colorIdx);
-                                    persistAllTabs();
-                                },
-                                () -> activeGroupDialog = null);
-                    }
-
-                    @Override public void onAddTabToGroup() {
-                        openNewTabInGroupInternal(group.id);
-                    }
-
-                    @Override public void onBookmarkGroup() {
-                        bookmarkTabGroupInternal(group);
-                    }
-
-                    @Override public void onUngroup() {
-                        tabManager.ungroup(group.id);
-                        persistAllTabs();
-                    }
-
-                    @Override public void onCloseGroup() {
-                        final List<Tab> members = tabManager.getGroupTabs(group.id);
-                        if (members.size() >= tabManager.count()) {
-                            closeDialog(activeGroupDialog);
-                            final String label = group.displayTitle(getString(R.string.tab_group_default_name));
-                            activeGroupDialog = BrowserDialogs.showGlassMessageDialog(
-                                    MainActivity.this,
-                                    getString(R.string.tab_group_close_exit_title),
-                                    getString(R.string.tab_group_close_exit_message, label),
-                                    getString(R.string.tab_group_close_group),
-                                    BrowserDialogs.BTN_DANGER,
-                                    MainActivity.this::leaveWithNoTabs,
-                                    getString(R.string.action_cancel),
-                                    null,
-                                    () -> activeGroupDialog = null);
-                            return;
-                        }
-                        final TabManager.ClosedGroupUndo undo = tabManager.snapshotGroupForUndo(group.id);
-                        tabManager.closeGroup(group.id);
-                        persistAllTabs();
-                        showMainGroupUndoBanner(undo);
-                    }
-
-                    @Override public void onOpenSwitcher() {
-                        if (tabSwitcher != null) tabSwitcher.open();
-                    }
-                },
-                () -> activeGroupDialog = null);
-    }
-
-    private void showGroupTabQuickActions(Tab member) {
-        if (destroying || isFinishing() || member == null || tabManager == null) return;
-        closeDialog(activeGroupDialog);
-        activeGroupDialog = TabGroupDialogs.showTabCardGroupActions(
-                this,
-                member,
-                tabManager,
-                new TabGroupDialogs.TabGroupActionCallbacks() {
-                    @Override public void onCreateNewGroupWithTab() {
-                        final List<Tab> one = new ArrayList<>();
-                        one.add(member);
-                        closeDialog(activeGroupDialog);
-                        activeGroupDialog = TabGroupDialogs.showGroupEditor(
-                                MainActivity.this,
-                                getString(R.string.tab_switcher_new_group),
-                                TabGroup.suggestTitleForUrl(member.url),
-                                tabManager.nextSuggestedColorIndex(),
-                                getString(R.string.action_ok),
-                                (title, colorIdx) -> {
-                                    tabManager.createGroup(title, colorIdx, one);
-                                    persistAllTabs();
-                                },
-                                () -> activeGroupDialog = null);
-                    }
-
-                    @Override public void onPickExistingGroup() {
-                        closeDialog(activeGroupDialog);
-                        activeGroupDialog = TabGroupDialogs.showGroupPicker(
-                                MainActivity.this,
-                                tabManager.getGroups(member.isPrivate),
-                                tabManager,
-                                member.groupId,
-                                picked -> {
-                                    tabManager.addTabToGroup(member, picked.id);
-                                    persistAllTabs();
-                                },
-                                this::onCreateNewGroupWithTab,
-                                () -> activeGroupDialog = null);
-                    }
-
-                    @Override public void onRemoveFromGroup() {
-                        tabManager.removeTabFromGroup(member);
-                        persistAllTabs();
-                    }
-                },
-                () -> activeGroupDialog = null);
+        if (tabGroupBarController != null) tabGroupBarController.restoreClosedGroup(undo);
     }
 
     private void onIncognitoUnlocked() {

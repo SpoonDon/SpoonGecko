@@ -1039,14 +1039,23 @@ final class DownloadEngine {
     // Open / Share / Delete / Folder helpers
     // ------------------------------------------------------------------
 
+    private static final String TORRENT_MIME = "application/x-bittorrent";
+
     static boolean isApkEntry(DownloadEntry e) {
         if (e == null) return false;
         if (APK_MIME.equalsIgnoreCase(e.mimeType)) return true;
         return e.fileName != null && e.fileName.toLowerCase(Locale.ROOT).endsWith(".apk");
     }
 
+    static boolean isTorrentEntry(DownloadEntry e) {
+        if (e == null) return false;
+        if (TORRENT_MIME.equalsIgnoreCase(e.mimeType)) return true;
+        return e.fileName != null && e.fileName.toLowerCase(Locale.ROOT).endsWith(".torrent");
+    }
+
     static String effectiveViewMime(DownloadEntry e) {
         if (isApkEntry(e)) return APK_MIME;
+        if (isTorrentEntry(e)) return TORRENT_MIME;
         return (e != null && e.mimeType != null && !e.mimeType.isEmpty())
                 ? e.mimeType : DownloadNames.GENERIC_MIME;
     }
@@ -1101,6 +1110,10 @@ final class DownloadEngine {
             ctx.startActivity(view);
             return true;
         } catch (Exception ex) {
+            if (isTorrentEntry(e)) {
+                Toast.makeText(ctx, R.string.open_torrent_none, Toast.LENGTH_LONG).show();
+                return false;
+            }
             try {
                 final Intent generic = new Intent(Intent.ACTION_VIEW)
                         .setDataAndType(uri, "*/*")

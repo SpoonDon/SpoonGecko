@@ -165,6 +165,53 @@ final class ExternalAppOpener {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
+    static boolean isMagnetUri(Uri uri) {
+        return uri != null && "magnet".equalsIgnoreCase(uri.getScheme());
+    }
+
+    static String formatMagnetPreview(Context context, Uri uri) {
+        final String baseTitle = context != null
+                ? context.getString(R.string.open_magnet_title)
+                : "Magnet link";
+        if (uri == null || !isMagnetUri(uri)) return baseTitle;
+        try {
+            // Note: Uri.getQueryParameter fails on opaque magnet:? URIs, so parse the SSP directly.
+            final String ssp = uri.getEncodedSchemeSpecificPart();
+            if (ssp == null || ssp.isEmpty()) return baseTitle;
+            final int q = ssp.indexOf('?');
+            final String query = q >= 0 ? ssp.substring(q + 1) : ssp;
+            String displayName = null;
+            String infoHash = null;
+            for (String part : query.split("&")) {
+                final int eq = part.indexOf('=');
+                if (eq <= 0 || eq >= part.length() - 1) continue;
+                final String key = part.substring(0, eq).toLowerCase(Locale.ROOT);
+                final String rawVal = part.substring(eq + 1);
+                if ("dn".equals(key) && displayName == null) {
+                    final String decoded = Uri.decode(rawVal.replace('+', ' ')).trim();
+                    if (!decoded.isEmpty()) {
+                        displayName = decoded.length() > 80
+                                ? decoded.substring(0, 79) + "\u2026"
+                                : decoded;
+                    }
+                } else if ("xt".equals(key) && infoHash == null) {
+                    final String decoded = Uri.decode(rawVal).trim();
+                    final int lastColon = decoded.lastIndexOf(':');
+                    if (lastColon >= 0 && lastColon < decoded.length() - 1) {
+                        final String hash = decoded.substring(lastColon + 1).trim();
+                        if (hash.length() >= 8) {
+                            infoHash = hash.length() > 12 ? hash.substring(0, 12) + "\u2026" : hash;
+                        }
+                    }
+                }
+            }
+            if (displayName != null) return baseTitle + " \u00b7 " + displayName;
+            if (infoHash != null) return baseTitle + " \u00b7 " + infoHash;
+        } catch (RuntimeException ignored) {
+        }
+        return baseTitle;
+    }
+
     static String normalizeHost(String url) {
         if (url == null || url.isEmpty()) return null;
         try {
@@ -937,6 +984,9 @@ final class ExternalAppOpener {
     }
 
     private static String formatPreviewUrl(String rawUrl, Uri uri) {
+        if (isMagnetUri(uri)) {
+            return formatMagnetPreview(null, uri);
+        }
         final String host = uri.getHost();
         if (host != null && !host.isEmpty()) {
             final String cleanHost = host.startsWith("www.") ? host.substring(4) : host;

@@ -106,6 +106,14 @@
             <data android:mimeType="application/pdf" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="magnet" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/x-bittorrent" />
+        </intent>
+        <intent>
             <action android:name="android.provider.action.PICK_IMAGES" />
         </intent>
         <intent>
