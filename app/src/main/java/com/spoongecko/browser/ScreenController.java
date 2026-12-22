@@ -85,6 +85,7 @@ public final class ScreenController {
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     @SuppressWarnings("deprecation")
     private static void setDecorFitsSystemWindowsCompat(Window w) {
         w.setDecorFitsSystemWindows(false);

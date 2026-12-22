@@ -210,7 +210,7 @@ final class SitePermissionsStore {
         } else {
             ed.putInt(prefKey(host, key), safe.code);
         }
-        updateHostIndex(sp, ed, host, safe != Decision.ASK);
+        updateHostIndex(sp, ed, host, key, safe != Decision.ASK);
         ed.apply();
     }
 
@@ -256,7 +256,7 @@ final class SitePermissionsStore {
         } else {
             ed.putInt(prefKey(host, KEY_DESKTOP), safe.code);
         }
-        updateHostIndex(sp, ed, host, safe != DesktopPref.DEFAULT);
+        updateHostIndex(sp, ed, host, KEY_DESKTOP, safe != DesktopPref.DEFAULT);
         ed.apply();
     }
 
@@ -342,41 +342,33 @@ final class SitePermissionsStore {
     }
 
     private static boolean hasAnyPersistentSetting(Context ctx, String host) {
-        final SharedPreferences sp = prefs(ctx);
-        if (sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
+        return hasAnyPersistentSetting(prefs(ctx), host, null);
+    }
+
+    private static boolean hasAnyPersistentSetting(SharedPreferences sp, String host, String excludeKey) {
+        if (!KEY_DESKTOP.equals(excludeKey)
+                && sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
             return true;
         }
         for (String k : managedPermissionKeys()) {
-            if (sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
+            if (!k.equals(excludeKey)
+                    && sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
                 return true;
             }
         }
-        return sp.getInt(prefKey(host, "tracking"), Decision.ASK.code) != Decision.ASK.code;
+        return !"tracking".equals(excludeKey)
+                && sp.getInt(prefKey(host, "tracking"), Decision.ASK.code) != Decision.ASK.code;
     }
 
     private static void updateHostIndex(SharedPreferences sp, SharedPreferences.Editor ed,
-                                        String host, boolean adding) {
+                                        String host, String key, boolean adding) {
         final Set<String> hosts = new HashSet<>(sp.getStringSet(KEY_HOSTS, Collections.emptySet()));
         if (adding) {
             hosts.add(host);
             ed.putStringSet(KEY_HOSTS, hosts);
-        } else if (hosts.contains(host)) {
-            boolean stillHas = false;
-            if (sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
-                stillHas = true;
-            }
-            if (!stillHas) {
-                for (String k : managedPermissionKeys()) {
-                    if (sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
-                        stillHas = true;
-                        break;
-                    }
-                }
-            }
-            if (!stillHas) {
-                hosts.remove(host);
-                ed.putStringSet(KEY_HOSTS, hosts);
-            }
+        } else if (hosts.contains(host) && !hasAnyPersistentSetting(sp, host, key)) {
+            hosts.remove(host);
+            ed.putStringSet(KEY_HOSTS, hosts);
         }
     }
 

@@ -570,7 +570,7 @@ final class ExternalAppOpener {
         final LinearLayout content = BrowserDialogs.glassContent(activity);
         content.addView(BrowserDialogs.glassTitle(
                 activity, activity.getString(R.string.open_in_app_title)));
-        addSubtitleAndIncognitoNote(activity, content, formatPreviewUrl(rawUrl, uri), isIncognito);
+        addSubtitleAndIncognitoNote(activity, content, formatPreviewUrl(activity, rawUrl, uri), isIncognito);
 
         final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
         final boolean[] resolved = {false};
@@ -681,7 +681,7 @@ final class ExternalAppOpener {
         final LinearLayout content = BrowserDialogs.glassContent(activity);
         content.addView(BrowserDialogs.glassTitle(
                 activity, activity.getString(R.string.open_in_app_prompt_title)));
-        addSubtitleAndIncognitoNote(activity, content, formatPreviewUrl(rawUrl, uri), isIncognito);
+        addSubtitleAndIncognitoNote(activity, content, formatPreviewUrl(activity, rawUrl, uri), isIncognito);
 
         final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
         final boolean[] decided = {false};
@@ -983,9 +983,9 @@ final class ExternalAppOpener {
         return row;
     }
 
-    private static String formatPreviewUrl(String rawUrl, Uri uri) {
+    private static String formatPreviewUrl(Context context, String rawUrl, Uri uri) {
         if (isMagnetUri(uri)) {
-            return formatMagnetPreview(null, uri);
+            return formatMagnetPreview(context, uri);
         }
         final String host = uri.getHost();
         if (host != null && !host.isEmpty()) {

@@ -146,7 +146,9 @@ final class DownloadBridge {
             if (referrer != null && !referrer.isEmpty()) {
                 req.referrer(referrer);
             }
-            final int flags = tab.isPrivate ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE : 0;
+            final int flags = tab.isPrivate
+                    ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE
+                    : GeckoWebExecutor.FETCH_FLAGS_NONE;
             exec.fetch(req.build(), flags).accept(resp -> {
                 uiHandler.removeCallbacks(timeoutTask);
                 pendingDownloadProbeTimeouts.remove(timeoutTask);

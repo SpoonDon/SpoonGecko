@@ -356,7 +356,6 @@
 
     <!-- Printing & PDF options -->
     <string name="menu_print_or_save_pdf">Print / Save as PDF</string>
-    <string name="menu_pdf_options">Print / Download PDF</string>
     <string name="pdf_print_dialog_title">Print or export PDF</string>
     <string name="pdf_print_preparing">Preparing PDF\u2026</string>
     <string name="pdf_print_action_format">Print / PDF layout</string>

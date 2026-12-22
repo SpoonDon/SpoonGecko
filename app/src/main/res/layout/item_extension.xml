@@ -17,6 +17,7 @@
         android:layout_height="46dp"
         android:padding="9dp"
         android:scaleType="centerInside"
+        android:contentDescription="@null"
         android:src="@drawable/ic_extension"
         android:background="@drawable/bg_glass_button" />
 
