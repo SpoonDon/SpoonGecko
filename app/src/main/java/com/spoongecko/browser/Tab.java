@@ -28,6 +28,8 @@ public class Tab {
     public GeckoSession.SessionState latestState;
     /** "Desktop site" for this tab (user agent + viewport); saved with the tab. */
     public boolean desktopMode = false;
+    /** User-marked tab kept warm across soft/balanced hibernation (evicted only on critical memory pressure). */
+    public boolean keepWarm = false;
     /** Last process-priority hint applied to this tab's session (avoids re-sending the same one). */
     public boolean priorityHigh = false;
     /** Last active state sent via GeckoSession.setActive() (null until set on this session). */

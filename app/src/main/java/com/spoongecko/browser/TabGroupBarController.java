@@ -206,6 +206,7 @@ final class TabGroupBarController {
                     ? System.identityHashCode(m.favicon) : 0;
             sig.append(';').append(System.identityHashCode(m))
                     .append(':').append(m.isPrivate ? '1' : '0')
+                    .append(':').append(m.keepWarm ? '1' : '0')
                     .append(':').append(favId)
                     .append(':').append(m.title == null ? "" : m.title)
                     .append(':').append(m.url == null ? "" : m.url);
@@ -332,7 +333,15 @@ final class TabGroupBarController {
                     : activity.getString(R.string.tab_switcher_new_tab)));
 
             final TextView tv = new TextView(activity);
-            tv.setText(labelText);
+            if (member.keepWarm) {
+                final android.text.SpannableString ss =
+                        new android.text.SpannableString("\u25CF " + labelText);
+                ss.setSpan(new android.text.style.ForegroundColorSpan(0xFF93C5FD),
+                        0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                tv.setText(ss);
+            } else {
+                tv.setText(labelText);
+            }
             tv.setTextColor(isActive ? 0xFFF5F5F7 : 0xB8FFFFFF);
             tv.setTextSize(12f);
             tv.setTypeface(BrowserDialogs.interTypeface(activity),
@@ -610,6 +619,17 @@ final class TabGroupBarController {
                     @Override public void onRemoveFromGroup() {
                         tabManager.removeTabFromGroup(member);
                         host.persistAllTabs();
+                    }
+
+                    @Override public void onToggleKeepWarm() {
+                        member.keepWarm = !member.keepWarm;
+                        invalidateSignature();
+                        update();
+                        host.persistAllTabs();
+                        Toast.makeText(activity,
+                                member.keepWarm ? R.string.tab_keep_warm_on_toast
+                                        : R.string.tab_keep_warm_off_toast,
+                                Toast.LENGTH_SHORT).show();
                     }
                 },
                 () -> activeGroupDialog = null);

@@ -1352,6 +1352,7 @@ public final class TabSwitcher {
         final TextView domain = v.findViewById(R.id.card_domain);
         final TextView activeBadge = v.findViewById(R.id.card_active_badge);
         final View closeBtn = v.findViewById(R.id.card_close);
+        final View moreBtn = v.findViewById(R.id.card_more);
         final ImageView dragHandle = v.findViewById(R.id.card_drag_handle);
         final ImageView selectCheck = v.findViewById(R.id.card_select_check);
 
@@ -1371,9 +1372,18 @@ public final class TabSwitcher {
         final String site = SuggestionRanker.hostOf(t.url);
         final boolean blank = t.url == null || t.url.isEmpty();
 
-        title.setText(blank ? (t.isPrivate ? "Incognito tab" : "New tab")
+        final String baseTitle = blank ? (t.isPrivate ? "Incognito tab" : "New tab")
                 : !isBlank(t.title) ? t.title
-                : !site.isEmpty() ? site : t.url);
+                : !site.isEmpty() ? site : t.url;
+        if (t.keepWarm) {
+            final android.text.SpannableString ss =
+                    new android.text.SpannableString("\u25CF " + baseTitle);
+            ss.setSpan(new android.text.style.ForegroundColorSpan(0xFF93C5FD),
+                    0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            title.setText(ss);
+        } else {
+            title.setText(baseTitle);
+        }
 
         if (t.isPrivate) {
             dot.setColor(INCOGNITO_DOT);
@@ -1432,6 +1442,13 @@ public final class TabSwitcher {
 
         closeBtn.setVisibility((selectionMode || rearrangeMode) ? View.GONE : View.VISIBLE);
         closeBtn.setOnClickListener(x -> closeWithAnimation(v, t));
+        if (moreBtn != null) {
+            moreBtn.setVisibility((selectionMode || rearrangeMode) ? View.GONE : View.VISIBLE);
+            moreBtn.setOnClickListener(x -> {
+                x.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                openTabCardActions(t);
+            });
+        }
 
         if (dragHandle != null) {
             dragHandle.setVisibility((rearrangeMode && !selectionMode) ? View.VISIBLE : View.GONE);
@@ -1593,7 +1610,7 @@ public final class TabSwitcher {
     private void openTabCardActions(Tab t) {
         final boolean groupsEnabled = isGroupsEnabled();
         final boolean canRearrange = tabManager.count() > 1;
-        if ((!groupsEnabled && !canRearrange) || selectionMode || rearrangeMode || t == null) return;
+        if (selectionMode || rearrangeMode || t == null) return;
         showSubDialog(TabGroupDialogs.showTabCardGroupActions(
                 activity,
                 t,
@@ -1603,6 +1620,16 @@ public final class TabSwitcher {
                 new TabGroupDialogs.TabGroupActionCallbacks() {
                     @Override public void onRearrangeTabs() {
                         enterRearrangeMode();
+                    }
+
+                    @Override public void onToggleKeepWarm() {
+                        t.keepWarm = !t.keepWarm;
+                        host.tabsEdited();
+                        refresh();
+                        android.widget.Toast.makeText(activity,
+                                t.keepWarm ? R.string.tab_keep_warm_on_toast
+                                        : R.string.tab_keep_warm_off_toast,
+                                android.widget.Toast.LENGTH_SHORT).show();
                     }
 
                     @Override public void onCreateNewGroupWithTab() {
@@ -2711,10 +2738,14 @@ public final class TabSwitcher {
             public void run() {
                 if (activeView == null || !activeView.isAttachedToWindow()) return;
                 if (dragging || selectionMode) return;
-                if (!rearrangeMode && !isGroupsEnabled() && tabManager.count() <= 1) return;
                 longPressed = true;
                 final View card = activeView;
                 activeView = null;
+                if (!rearrangeMode && !isGroupsEnabled() && tabManager.count() <= 1) {
+                    card.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    openTabCardActions(tab);
+                    return;
+                }
                 if (!startCardDrag(card, tab) && !rearrangeMode) {
                     openTabCardActions(tab);
                 }
@@ -2740,7 +2771,7 @@ public final class TabSwitcher {
                     longPressed = false;
                     activeView = v;
                     cancelLongPressTimer();
-                    if (!selectionMode && (rearrangeMode || isGroupsEnabled() || tabManager.count() > 1)) {
+                    if (!selectionMode) {
                         handler.postDelayed(longPressRunnable, Math.min(350L, longPressTimeoutMs));
                     }
                     return true;

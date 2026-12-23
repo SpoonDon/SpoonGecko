@@ -117,18 +117,21 @@ public final class TabPersistence {
         public final List<Boolean> desktop;
         /** Per tab: optional TabGroup id (empty string when ungrouped). Same length as states. */
         public final List<String> groupIds;
+        /** Per tab: keep-warm protection from soft hibernation. Same length as states. */
+        public final List<Boolean> keepWarm;
         /** Restored non-private group definitions. */
         public final List<SavedGroup> groups;
 
         public Restored(List<GeckoSession.SessionState> states, List<String> urls,
                         List<String> titles, int activeIndex, List<Boolean> desktop,
-                        List<String> groupIds, List<SavedGroup> groups) {
+                        List<String> groupIds, List<Boolean> keepWarm, List<SavedGroup> groups) {
             this.states = states;
             this.urls = urls;
             this.titles = titles;
             this.activeIndex = activeIndex;
             this.desktop = desktop;
             this.groupIds = groupIds;
+            this.keepWarm = keepWarm;
             this.groups = groups;
         }
     }
@@ -140,17 +143,20 @@ public final class TabPersistence {
         final List<String> titles;
         final List<Boolean> desktop;
         final List<String> groupIds;
+        final List<Boolean> keepWarm;
         final List<SavedGroup> groups;
         final int active;
 
         Snapshot(List<GeckoSession.SessionState> states, List<String> urls,
                  List<String> titles, List<Boolean> desktop,
-                 List<String> groupIds, List<SavedGroup> groups, int active) {
+                 List<String> groupIds, List<Boolean> keepWarm,
+                 List<SavedGroup> groups, int active) {
             this.states = states;
             this.urls = urls;
             this.titles = titles;
             this.desktop = desktop;
             this.groupIds = groupIds;
+            this.keepWarm = keepWarm;
             this.groups = groups;
             this.active = active;
         }
@@ -171,6 +177,7 @@ public final class TabPersistence {
                 if (!titles.get(i).equals(o.titles.get(i))) return false;
                 if (!desktop.get(i).equals(o.desktop.get(i))) return false;
                 if (!groupIds.get(i).equals(o.groupIds.get(i))) return false;
+                if (!keepWarm.get(i).equals(o.keepWarm.get(i))) return false;
             }
             for (int i = 0; i < groups.size(); i++) {
                 final SavedGroup a = groups.get(i);
@@ -254,6 +261,7 @@ public final class TabPersistence {
         final List<String> titles = new ArrayList<>();
         final List<Boolean> desktop = new ArrayList<>();
         final List<String> groupIds = new ArrayList<>();
+        final List<Boolean> keepWarm = new ArrayList<>();
         final List<SavedGroup> groups = new ArrayList<>();
         final java.util.Set<String> referencedGroupIds = new java.util.HashSet<>();
         final List<Tab> tabs = tabManager.getTabs();
@@ -274,6 +282,7 @@ public final class TabPersistence {
             urls.add(t.url == null ? "" : t.url);
             titles.add(t.title == null ? "" : t.title);
             desktop.add(t.desktopMode);
+            keepWarm.add(t.keepWarm);
             final TabGroup g = tabManager.getGroupForTab(t);
             final String gid = (g != null && !g.isPrivate) ? g.id : "";
             groupIds.add(gid);
@@ -288,7 +297,7 @@ public final class TabPersistence {
         }
 
         final Snapshot snap = new Snapshot(
-                states, urls, titles, desktop, groupIds, groups, savedActive);
+                states, urls, titles, desktop, groupIds, keepWarm, groups, savedActive);
         final long gen;
         synchronized (SERIALIZE_LOCK) {
             if (snap.sameAs(lastSubmitted)) return;       // [PERF] nothing changed
@@ -327,6 +336,7 @@ public final class TabPersistence {
                 obj.put("u", snap.urls.get(i));
                 obj.put("t", snap.titles.get(i));
                 if (snap.desktop.get(i)) obj.put("d", true);   // only written when on: keeps the data small
+                if (snap.keepWarm.get(i)) obj.put("kw", true);
                 final String gid = snap.groupIds.get(i);
                 if (!gid.isEmpty()) obj.put("g", gid);
                 arr.put(obj);
@@ -373,6 +383,7 @@ public final class TabPersistence {
         List<String> titles = new ArrayList<>();
         List<Boolean> desktop = new ArrayList<>();
         List<String> groupIds = new ArrayList<>();
+        List<Boolean> keepWarm = new ArrayList<>();
         List<SavedGroup> groups = new ArrayList<>();
         int activeIndex = 0;
         try {
@@ -390,7 +401,7 @@ public final class TabPersistence {
                 }
             }
             if (raw == null) {
-                return new Restored(out, urls, titles, activeIndex, desktop, groupIds, groups);
+                return new Restored(out, urls, titles, activeIndex, desktop, groupIds, keepWarm, groups);
             }
             JSONObject root = new JSONObject(raw);
             JSONArray groupsArr = root.optJSONArray("groups");
@@ -424,12 +435,13 @@ public final class TabPersistence {
                 urls.add(o.optString("u", ""));
                 titles.add(o.optString("t", ""));
                 desktop.add(o.optBoolean("d", false));       // absent in data saved by older versions
+                keepWarm.add(o.optBoolean("kw", false));
                 groupIds.add(o.optString("g", ""));
             }
             activeIndex = root.optInt("active", 0);
         } catch (Exception e) {
             Log.w(TAG, "loadTabs failed", e);
         }
-        return new Restored(out, urls, titles, activeIndex, desktop, groupIds, groups);
+        return new Restored(out, urls, titles, activeIndex, desktop, groupIds, keepWarm, groups);
     }
 }

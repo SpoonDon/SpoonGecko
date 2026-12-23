@@ -759,9 +759,13 @@ public class SettingsActivity extends Activity {
                 : (ignoringOpt
                     ? "Status: Unrestricted (battery optimization disabled)"
                     : "Status: Battery optimized (OEM may suspend background tabs)");
+        final String lastExit = BrowserSettings.lastProcessExitSummary(this);
+        final String statusBody = statusLine
+                + "\nDevice memory: " + BrowserSettings.detectedRamLabel(this)
+                + "\nRAM policy: " + BrowserSettings.getRamPersistenceMode(this).displayName
+                + (lastExit != null ? ("\nLast stop: " + lastExit) : "");
         final TextView statusTv = text(
-                statusLine + "\nDevice memory: " + BrowserSettings.detectedRamLabel(this)
-                        + "\nRAM policy: " + BrowserSettings.getRamPersistenceMode(this).displayName,
+                statusBody,
                 restricted ? 0xFFFF8A80 : (ignoringOpt ? 0xFF81C784 : 0xCCFFFFFF),
                 12.5f, false);
         statusTv.setPadding(0, dp(8), 0, dp(10));

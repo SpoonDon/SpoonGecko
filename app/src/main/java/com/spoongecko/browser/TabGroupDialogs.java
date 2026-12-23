@@ -42,6 +42,7 @@ final class TabGroupDialogs {
         void onPickExistingGroup();
         void onRemoveFromGroup();
         default void onRearrangeTabs() {}
+        default void onToggleKeepWarm() {}
     }
 
     private TabGroupDialogs() { }
@@ -420,6 +421,15 @@ final class TabGroupDialogs {
                         });
             }
         }
+
+        addActionRow(activity, content, R.drawable.ic_lock,
+                activity.getString(tab.keepWarm
+                        ? R.string.tab_keep_warm_disable
+                        : R.string.tab_keep_warm_enable),
+                false, () -> {
+                    d.dismiss();
+                    if (callbacks != null) callbacks.onToggleKeepWarm();
+                });
 
         final TextView cancel = BrowserDialogs.glassButton(
                 activity, activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);

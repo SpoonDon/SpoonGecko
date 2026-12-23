@@ -1,11 +1,13 @@
 package com.spoongecko.browser;
 
 import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.text.format.DateUtils;
 import android.util.Log;
 
 import org.mozilla.geckoview.ContentBlocking;
@@ -14,6 +16,7 @@ import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -373,6 +376,82 @@ final class BrowserSettings {
             return "Unrestricted \u00b7 Battery optimization disabled for SpoonGecko";
         }
         return "Battery optimized \u00b7 Tap for OEM RAM tips & unrestricted setup";
+    }
+
+    static String lastProcessExitSummary(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
+        try {
+            final ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return null;
+            final List<ApplicationExitInfo> reasons =
+                    am.getHistoricalProcessExitReasons(ctx.getPackageName(), 0, 5);
+            if (reasons == null || reasons.isEmpty()) return null;
+            ApplicationExitInfo chosen = null;
+            final String mainProc = ctx.getPackageName();
+            for (ApplicationExitInfo info : reasons) {
+                if (info == null) continue;
+                if (mainProc.equals(info.getProcessName())
+                        && info.getReason() != ApplicationExitInfo.REASON_EXIT_SELF) {
+                    chosen = info;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                for (ApplicationExitInfo info : reasons) {
+                    if (info != null && mainProc.equals(info.getProcessName())) {
+                        chosen = info;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) chosen = reasons.get(0);
+            if (chosen == null) return null;
+            final String label = exitReasonLabel(chosen.getReason());
+            final StringBuilder sb = new StringBuilder(label);
+            final long ts = chosen.getTimestamp();
+            if (ts > 0L) {
+                final CharSequence rel = DateUtils.getRelativeTimeSpanString(
+                        ts, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+                        DateUtils.FORMAT_ABBREV_RELATIVE);
+                sb.append(" \u00b7 ").append(rel);
+            }
+            final long pssKb = chosen.getPss();
+            if (pssKb > 0L) {
+                sb.append(" \u00b7 ~").append(Math.max(1L, pssKb / 1024L)).append(" MB");
+            }
+            return sb.toString();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private static String exitReasonLabel(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_LOW_MEMORY:
+                return "Low memory (OS killed)";
+            case ApplicationExitInfo.REASON_CRASH:
+            case ApplicationExitInfo.REASON_CRASH_NATIVE:
+                return "App crash";
+            case ApplicationExitInfo.REASON_ANR:
+                return "Not responding (ANR)";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE:
+                return "Background limit (OEM/OS)";
+            case ApplicationExitInfo.REASON_USER_REQUESTED:
+                return "Closed from Recents";
+            case ApplicationExitInfo.REASON_USER_STOPPED:
+                return "Force-stopped";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE:
+                return "Permission change";
+            case ApplicationExitInfo.REASON_PACKAGE_UPDATED:
+                return "App updated";
+            case ApplicationExitInfo.REASON_EXIT_SELF:
+                return "Normal exit";
+            case ApplicationExitInfo.REASON_FREEZER:
+                return "Frozen in background";
+            default:
+                return "System / OEM kill";
+        }
     }
 
     static String detectedRamLabel(Context ctx) {
