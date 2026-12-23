@@ -1369,6 +1369,7 @@ public class SettingsActivity extends Activity {
             long clearFlags = 0L;
             if (delCache) clearFlags |= StorageController.ClearFlags.ALL_CACHES;
             if (delSiteData) {
+                SitePermissionsStore.clearAll(this);
                 clearFlags |= StorageController.ClearFlags.COOKIES
                         | StorageController.ClearFlags.SITE_DATA
                         | StorageController.ClearFlags.SITE_SETTINGS

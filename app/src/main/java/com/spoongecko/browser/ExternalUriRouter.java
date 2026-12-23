@@ -70,7 +70,9 @@ final class ExternalUriRouter {
                 }
                 tab.isLoading = false;
                 tab.loadProgress = 0;
-                if (tab == tabManager.getActiveTab()) host.getScreen().setProgressBarVisible(false);
+                if (tab == tabManager.getActiveTab() && host.getScreen() != null) {
+                    host.getScreen().setProgressBarVisible(false);
+                }
                 result.complete(AllowOrDeny.DENY);
                 closeOrphanExternalTab(tab);
             } else {
@@ -86,6 +88,10 @@ final class ExternalUriRouter {
                 tab.isPrivate,
                 specializedApps,
                 allowInBrowser -> {
+                    if (!host.isAlive() || !tabManager.getTabs().contains(tab)) {
+                        result.complete(AllowOrDeny.DENY);
+                        return;
+                    }
                     if (Boolean.TRUE.equals(allowInBrowser)) {
                         tab.externalAppBypassHost = ExternalAppOpener.normalizeHost(uri);
                         tab.externalAppBypassUntilMs = SystemClock.elapsedRealtime() + 3000L;
@@ -96,7 +102,9 @@ final class ExternalUriRouter {
                         }
                         tab.isLoading = false;
                         tab.loadProgress = 0;
-                        if (tab == tabManager.getActiveTab()) host.getScreen().setProgressBarVisible(false);
+                        if (tab == tabManager.getActiveTab() && host.getScreen() != null) {
+                            host.getScreen().setProgressBarVisible(false);
+                        }
                         result.complete(AllowOrDeny.DENY);
                         closeOrphanExternalTab(tab);
                     }

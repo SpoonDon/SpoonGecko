@@ -39,8 +39,15 @@ public final class BrowserDialogs {
     }
 
     private void track(Dialog d) {
+        track(d, null);
+    }
+
+    private void track(Dialog d, Runnable onDismiss) {
         activeDialogs.add(d);
-        d.setOnDismissListener(x -> activeDialogs.remove(d));
+        d.setOnDismissListener(x -> {
+            activeDialogs.remove(d);
+            if (onDismiss != null) onDismiss.run();
+        });
     }
 
     /** Dismisses everything still showing; called from onDestroy(). */
@@ -285,10 +292,11 @@ public final class BrowserDialogs {
             return;
         }
 
+        final String safeUri = uri == null ? "" : uri;
         String host;
-        try { host = new java.net.URI(uri).getHost(); }
-        catch (Exception e) { host = uri; }
-        if (host == null || host.isEmpty()) host = uri;
+        try { host = new java.net.URI(safeUri).getHost(); }
+        catch (Exception e) { host = safeUri; }
+        if (host == null || host.isEmpty()) host = safeUri;
 
         final int whatRes;
         switch (type) {
@@ -341,10 +349,15 @@ public final class BrowserDialogs {
                     activity.getString(R.string.action_block),
                     deny,
                     deny);
-            track(d);
+            track(d, deny);
             return;
         }
 
+        final Runnable denyOnDismiss = () -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
+        };
         final Dialog d = showRememberPermissionDialog(
                 host,
                 activity.getString(R.string.perm_dialog_message, host, activity.getString(whatRes)),
@@ -362,7 +375,7 @@ public final class BrowserDialogs {
                     if (!fromCancel) onDecision.onDecision(false, remember);
                     result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
                 });
-        track(d);
+        track(d, denyOnDismiss);
     }
 
     // ------------------------------------------------------------------
@@ -387,10 +400,11 @@ public final class BrowserDialogs {
             return;
         }
 
+        final String safeUri = uri == null ? "" : uri;
         String host;
-        try { host = new java.net.URI(uri).getHost(); }
-        catch (Exception e) { host = uri; }
-        if (host == null || host.isEmpty()) host = uri;
+        try { host = new java.net.URI(safeUri).getHost(); }
+        catch (Exception e) { host = safeUri; }
+        if (host == null || host.isEmpty()) host = safeUri;
 
         final boolean wantsCamera = video != null && video.length > 0;
         final boolean wantsMic = audio != null && audio.length > 0;
@@ -422,10 +436,15 @@ public final class BrowserDialogs {
                     activity.getString(R.string.action_block),
                     reject,
                     reject);
-            track(d);
+            track(d, reject);
             return;
         }
 
+        final Runnable rejectOnDismiss = () -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            callback.reject();
+        };
         final Dialog d = showRememberPermissionDialog(
                 host,
                 activity.getString(R.string.perm_dialog_message, host, activity.getString(whatRes)),
@@ -443,7 +462,7 @@ public final class BrowserDialogs {
                     if (!fromCancel) onDecision.onDecision(false, remember);
                     callback.reject();
                 });
-        track(d);
+        track(d, rejectOnDismiss);
     }
 
     private interface DenyAction {

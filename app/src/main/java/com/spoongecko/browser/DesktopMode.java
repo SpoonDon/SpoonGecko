@@ -48,6 +48,7 @@ final class DesktopMode {
      *     used for this toggle.)
      */
     static void reloadWithNewAgent(GeckoSession session, String url) {
+        if (session == null || !session.isOpen() || url == null || url.isEmpty()) return;
         session.load(new GeckoSession.Loader().uri(url).flags(
                 GeckoSession.LOAD_FLAGS_BYPASS_CACHE | GeckoSession.LOAD_FLAGS_REPLACE_HISTORY));
     }

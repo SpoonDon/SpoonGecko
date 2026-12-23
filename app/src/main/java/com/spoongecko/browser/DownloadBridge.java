@@ -18,10 +18,11 @@ import org.mozilla.geckoview.WebRequest;
 import org.mozilla.geckoview.WebResponse;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -45,7 +46,8 @@ final class DownloadBridge {
     private final Activity activity;
     private final Host host;
     private GeckoWebExecutor downloadProbeExecutor;
-    private final Set<Runnable> pendingDownloadProbeTimeouts = new HashSet<>();
+    private final Set<Runnable> pendingDownloadProbeTimeouts =
+            Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     DownloadBridge(Activity activity, Host host) {
         this.activity = activity;
@@ -73,6 +75,7 @@ final class DownloadBridge {
         try {
             final TabManager tabManager = host.getTabManager();
             final GeckoRuntime runtime = host.getRuntime();
+            if (runtime == null) return false;
             final String mime = responseHeader(response, "content-type");
             final String disposition = responseHeader(response, "content-disposition");
             Runnable whenStreamDone = null;
@@ -212,6 +215,10 @@ final class DownloadBridge {
             uiHandler.removeCallbacks(timeoutTask);
             pendingDownloadProbeTimeouts.remove(timeoutTask);
             if (settled.compareAndSet(false, true)) {
+                if (!host.isAlive() || !tabManager.getTabs().contains(tab)) {
+                    result.complete(AllowOrDeny.DENY);
+                    return;
+                }
                 tab.downloadBypassUrl = url;
                 result.complete(AllowOrDeny.ALLOW);
             }

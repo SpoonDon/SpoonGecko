@@ -4565,6 +4565,10 @@ public class MainActivity extends Activity
         // [FIX] A dialog that is still up when the window goes away leaks its window ("Activity
         // has leaked window" in the log). The permission and site dialogs are tracked for exactly
         // this moment but were never closed, and the two local-network ones were not even kept.
+        if (pendingPermissionCallback != null) {
+            try { pendingPermissionCallback.reject(); } catch (RuntimeException ignored) {}
+            pendingPermissionCallback = null;
+        }
         if (dialogs != null) dialogs.dismissAll();
         if (siteSettingsDialogs != null) siteSettingsDialogs.dismissAll();
         AppUpdateManager.dismissDialogs(this);
