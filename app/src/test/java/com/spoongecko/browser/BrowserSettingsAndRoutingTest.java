@@ -1,0 +1,237 @@
+package com.spoongecko.browser;
+
+import android.content.Context;
+import android.net.Uri;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 36)
+public class BrowserSettingsAndRoutingTest {
+
+    private Context ctx;
+
+    @Before
+    public void setUp() {
+        ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences(BrowserSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        HttpsOnlyController.clearSessionExceptions();
+    }
+
+    @After
+    public void tearDown() {
+        ctx.getSharedPreferences(BrowserSettings.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        HttpsOnlyController.clearSessionExceptions();
+    }
+
+    @Test
+    public void browserSettings_enumsAndDefaults() {
+        assertEquals(BrowserSettings.SearchEngine.BRAVE, BrowserSettings.SearchEngine.fromKey("unknown"));
+        assertEquals(BrowserSettings.SearchEngine.DUCKDUCKGO, BrowserSettings.SearchEngine.fromKey("duckduckgo"));
+        assertEquals(BrowserSettings.RamPersistenceMode.BALANCED,
+                BrowserSettings.RamPersistenceMode.fromKey(null));
+        assertEquals(BrowserSettings.RamPersistenceMode.AGGRESSIVE,
+                BrowserSettings.RamPersistenceMode.fromKey("aggressive"));
+        assertEquals(BrowserSettings.ExternalLinksMode.ASK,
+                BrowserSettings.ExternalLinksMode.fromKey("invalid"));
+        assertEquals(BrowserSettings.TrackingLevel.STANDARD,
+                BrowserSettings.TrackingLevel.fromKey("bogus"));
+        assertEquals(BrowserSettings.AutoplayPolicy.ALLOW_MUTED,
+                BrowserSettings.AutoplayPolicy.fromKey("missing"));
+        assertEquals(BrowserSettings.DohMode.FIRST, BrowserSettings.DohMode.fromKey("nope"));
+        assertEquals(BrowserSettings.DnsProvider.DEFAULT, BrowserSettings.DnsProvider.fromKey("nope"));
+        assertEquals(BrowserSettings.AppUpdateInterval.DAILY,
+                BrowserSettings.AppUpdateInterval.fromKey("nope"));
+    }
+
+    @Test
+    public void browserSettings_bottomToolbarSearchEngineAndRamMode() {
+        assertFalse(BrowserSettings.isBottomToolbar(ctx));
+        BrowserSettings.setBottomToolbar(ctx, true);
+        assertTrue(BrowserSettings.isBottomToolbar(ctx));
+
+        BrowserSettings.setSearchEngine(ctx, BrowserSettings.SearchEngine.GOOGLE);
+        assertEquals(BrowserSettings.SearchEngine.GOOGLE, BrowserSettings.getSearchEngine(ctx));
+        assertEquals("https://www.google.com/search?q=hello%20world",
+                BrowserSettings.searchUrlForQuery(ctx, "hello world"));
+        assertEquals("Search with Google", BrowserSettings.homeSearchHint(ctx));
+
+        BrowserSettings.setRamPersistenceMode(ctx, BrowserSettings.RamPersistenceMode.BATTERY_SAVER);
+        assertEquals(BrowserSettings.RamPersistenceMode.BATTERY_SAVER,
+                BrowserSettings.getRamPersistenceMode(ctx));
+    }
+
+    @Test
+    public void browserSettings_dnsValidationAndEffectiveConfig() {
+        assertTrue(BrowserSettings.isValidDohUrl("https://dns.quad9.net/dns-query"));
+        assertFalse(BrowserSettings.isValidDohUrl("http://dns.quad9.net/dns-query"));
+        assertFalse(BrowserSettings.isValidDohUrl("https://user:pass@dns.quad9.net/dns-query"));
+        assertFalse(BrowserSettings.isValidDohUrl("https://dns.quad9.net/bad path"));
+        assertFalse(BrowserSettings.isValidDohUrl("https://dns.quad9.net/\nquery"));
+        assertFalse(BrowserSettings.isValidDohUrl("https://"));
+        assertFalse(BrowserSettings.isValidDohUrl(""));
+        assertFalse(BrowserSettings.isValidDohUrl(null));
+
+        assertTrue(BrowserSettings.isValidBootstrapIp(""));
+        assertTrue(BrowserSettings.isValidBootstrapIp(null));
+        assertTrue(BrowserSettings.isValidBootstrapIp("1.1.1.1"));
+        assertTrue(BrowserSettings.isValidBootstrapIp("2606:4700:4700::1111"));
+        assertFalse(BrowserSettings.isValidBootstrapIp("999.1.1.1"));
+        assertFalse(BrowserSettings.isValidBootstrapIp("fe80::1%eth0"));
+        assertFalse(BrowserSettings.isValidBootstrapIp("not-an-ip"));
+
+        // Default provider has no built-in URI, so TRR falls back to OFF.
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_OFF, BrowserSettings.effectiveTrrMode(ctx));
+
+        BrowserSettings.setDnsConfig(ctx,
+                BrowserSettings.DohMode.ONLY,
+                BrowserSettings.DnsProvider.CLOUDFLARE,
+                "", "", true);
+        assertEquals("https://mozilla.cloudflare-dns.com/dns-query", BrowserSettings.effectiveDohUri(ctx));
+        assertEquals("1.1.1.1", BrowserSettings.effectiveBootstrapIp(ctx));
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_ONLY, BrowserSettings.effectiveTrrMode(ctx));
+        assertTrue(BrowserSettings.dohSummary(ctx).contains("Cloudflare"));
+
+        BrowserSettings.setDnsConfig(ctx,
+                BrowserSettings.DohMode.FIRST,
+                BrowserSettings.DnsProvider.CUSTOM,
+                "https://custom.dns.example/dns-query",
+                "9.9.9.9",
+                false);
+        assertEquals("https://custom.dns.example/dns-query", BrowserSettings.effectiveDohUri(ctx));
+        assertEquals("9.9.9.9", BrowserSettings.effectiveBootstrapIp(ctx));
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_FIRST, BrowserSettings.effectiveTrrMode(ctx));
+        assertTrue(BrowserSettings.dohSummary(ctx).contains("custom.dns.example"));
+        assertFalse(BrowserSettings.isDnsAllowLocalEnabled(ctx));
+
+        BrowserSettings.setDnsConfig(ctx,
+                BrowserSettings.DohMode.FIRST,
+                BrowserSettings.DnsProvider.CUSTOM,
+                "http://insecure.example/dns-query",
+                "",
+                true);
+        assertEquals("", BrowserSettings.effectiveDohUri(ctx));
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_OFF, BrowserSettings.effectiveTrrMode(ctx));
+
+        BrowserSettings.setDnsConfig(ctx,
+                BrowserSettings.DohMode.OFF,
+                BrowserSettings.DnsProvider.QUAD9,
+                "", "", true);
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_OFF, BrowserSettings.effectiveTrrMode(ctx));
+        assertEquals(BrowserSettings.DohMode.OFF.displayName, BrowserSettings.dohSummary(ctx));
+    }
+
+    @Test
+    public void browserSettings_updateCacheAndExitSummarySafety() {
+        BrowserSettings.saveCachedRelease(ctx, "etag-1", "{\"tag\":\"v1.2.3\"}");
+        assertEquals("etag-1", BrowserSettings.getCachedReleaseEtag(ctx));
+        assertEquals("{\"tag\":\"v1.2.3\"}", BrowserSettings.getCachedReleaseJson(ctx));
+        BrowserSettings.clearCachedRelease(ctx);
+        assertEquals("", BrowserSettings.getCachedReleaseEtag(ctx));
+        assertEquals("", BrowserSettings.getCachedReleaseJson(ctx));
+
+        BrowserSettings.setLastAppUpdateCheckMs(ctx, -50L);
+        assertEquals(0L, BrowserSettings.getLastAppUpdateCheckMs(ctx));
+
+        // Robolectric has no historical exit records; must return null without throwing.
+        assertNull(BrowserSettings.lastProcessExitSummary(ctx));
+    }
+
+    @Test
+    public void httpsOnlyController_upgradesPublicHttpAndIsolatesExceptions() {
+        assertTrue(HttpsOnlyController.isPublicHttpUrl("http://example.com/page"));
+        assertFalse(HttpsOnlyController.isPublicHttpUrl("https://example.com/page"));
+        assertFalse(HttpsOnlyController.isPublicHttpUrl("http://192.168.1.10/admin"));
+        assertFalse(HttpsOnlyController.isPublicHttpUrl("http://localhost:8080/"));
+        assertFalse(HttpsOnlyController.isPublicHttpUrl("http://printer.local/"));
+
+        assertFalse(HttpsOnlyController.shouldUpgrade(ctx, "http://example.com", false));
+        BrowserSettings.setHttpsOnlyMode(ctx, true);
+        assertTrue(HttpsOnlyController.shouldUpgrade(ctx, "http://example.com", false));
+        assertFalse(HttpsOnlyController.shouldUpgrade(ctx, "http://192.168.1.1", false));
+
+        HttpsOnlyController.allowHostForSession("http://Example.COM/foo", false);
+        assertFalse(HttpsOnlyController.shouldUpgrade(ctx, "http://example.com/bar", false));
+        assertTrue(HttpsOnlyController.shouldUpgrade(ctx, "http://example.com/bar", true));
+
+        HttpsOnlyController.allowHostForSession("private.example", true);
+        HttpsOnlyController.clearPrivateSessionExceptions();
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("private.example", true));
+        assertTrue(HttpsOnlyController.isHostAllowedForSession("example.com", false));
+
+        // Disabling HTTPS-Only mode clears all session exceptions.
+        BrowserSettings.setHttpsOnlyMode(ctx, false);
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("example.com", false));
+
+        assertEquals("https://example.com/a?b=1", HttpsOnlyController.toHttps("http://example.com/a?b=1"));
+        assertEquals("http://example.com/a?b=1", HttpsOnlyController.toHttp("https://example.com/a?b=1"));
+        assertTrue(HttpsOnlyController.sameHost("https://EXAMPLE.com/1", "http://example.com:8080/2"));
+        assertFalse(HttpsOnlyController.sameHost("https://a.example", "https://b.example"));
+    }
+
+    @Test
+    public void externalUriRouter_andExternalAppOpener_validateSchemesAndFallbacks() {
+        assertEquals("https://example.com/x",
+                ExternalUriRouter.safeHttpFallbackUrl("  https://example.com/x  "));
+        assertEquals("http://example.com",
+                ExternalUriRouter.safeHttpFallbackUrl("http://example.com"));
+        assertNull(ExternalUriRouter.safeHttpFallbackUrl("javascript:alert(1)"));
+        assertNull(ExternalUriRouter.safeHttpFallbackUrl("intent://example.com"));
+        assertNull(ExternalUriRouter.safeHttpFallbackUrl("file:///etc/passwd"));
+        assertNull(ExternalUriRouter.safeHttpFallbackUrl("https://"));
+
+        assertEquals("https://play.google.com/store/apps/details?id=com.example.app",
+                ExternalUriRouter.browserUrlForContextMenu("market://details?id=com.example.app"));
+        assertEquals("https://play.google.com/store/search?q=browser",
+                ExternalUriRouter.browserUrlForContextMenu("market://search?q=browser"));
+        assertNull(ExternalUriRouter.browserUrlForContextMenu("market://unknown?x=1"));
+        assertEquals("https://example.org",
+                ExternalUriRouter.browserUrlForContextMenu("https://example.org"));
+
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("javascript"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("file"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("content"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("intent"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme(""));
+        assertFalse(ExternalAppOpener.isBlockedExternalScheme("https"));
+        assertFalse(ExternalAppOpener.isBlockedExternalScheme("magnet"));
+
+        assertNotNull(ExternalAppOpener.parseSafeExternalUri("magnet:?xt=urn:btih:1234567890"));
+        assertTrue(ExternalAppOpener.isMagnetUri(Uri.parse("magnet:?xt=urn:btih:1234567890")));
+        assertNull(ExternalAppOpener.parseSafeExternalUri("data:text/html,hi"));
+        assertEquals("example.com", ExternalAppOpener.normalizeHost("https://EXAMPLE.com/path"));
+        assertTrue(ExternalAppOpener.sameNavigationSite("m.example.com", "example.com"));
+        assertFalse(ExternalAppOpener.sameNavigationSite("a.com", "b.com"));
+        assertTrue(ExternalAppOpener.isAuthOrOAuthFlow("https://accounts.google.com/o/oauth2/auth", null));
+    }
+
+    @Test
+    public void clearDataScope_andDownloadPolicy_behaveAsExpected() {
+        final long now = 10_000_000L;
+        assertEquals(0L, ClearDataScope.TimeRange.ALL_TIME.sinceEpochMs(now));
+        assertEquals(now - 15L * 60_000L, ClearDataScope.TimeRange.MIN_15.sinceEpochMs(now));
+        assertEquals(1L, ClearDataScope.TimeRange.WEEKS_4.sinceEpochMs(1000L));
+
+        assertTrue(DownloadPolicy.shouldInterceptNavigation(ctx, "https://example.com/a.mp3", true));
+        assertFalse(DownloadPolicy.shouldInterceptNavigation(ctx, "https://example.com/a.mp3", false));
+        assertFalse(DownloadPolicy.shouldInterceptNavigation(ctx, "https://example.com/page.html", true));
+
+        BrowserSettings.setAutoDownloadLinks(ctx, false);
+        assertFalse(DownloadPolicy.shouldInterceptNavigation(ctx, "https://example.com/a.mp3", true));
+    }
+}

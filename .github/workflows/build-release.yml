@@ -90,6 +90,9 @@ jobs:
       - name: Build debug APK (diagnostic)
         run: gradle assembleDebug --no-daemon
 
+      - name: Run unit & Robolectric tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build signed release APK
         if: env.KEYSTORE_EXISTS == 'true'
         env:

@@ -95,6 +95,11 @@ android {
             ]
         }
     }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -104,5 +109,9 @@ dependencies {
     // Local persistent bookmarks database
     implementation 'androidx.room:room-runtime:2.6.1'
     annotationProcessor 'androidx.room:room-compiler:2.6.1'
+
+    // Local JVM & Robolectric unit tests (never bundled into debug/release APKs)
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
 }
 
