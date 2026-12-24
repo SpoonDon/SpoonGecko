@@ -176,6 +176,19 @@ public final class PopupsController {
         addDivider(container);
         addMenuItem(container, R.drawable.ic_exit, "Exit", null, false, true, host::onShowExit);
 
+        final boolean bottomToolbar = BrowserSettings.isBottomToolbar(activity);
+        if (bottomToolbar) {
+            final int childCount = container.getChildCount();
+            final View[] children = new View[childCount];
+            for (int i = 0; i < childCount; i++) {
+                children[i] = container.getChildAt(i);
+            }
+            container.removeAllViews();
+            for (int i = childCount - 1; i >= 0; i--) {
+                container.addView(children[i]);
+            }
+        }
+
         scroll.addView(container, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(scroll, new FrameLayout.LayoutParams(
@@ -252,6 +265,13 @@ public final class PopupsController {
                     popup.setWidth(popupW);
                     popup.setHeight(popupH);
                     popup.showAtLocation(menuAnchor, Gravity.TOP | Gravity.LEFT, x, y);
+                    if (bottomToolbar && popupH < wanted[0]) {
+                        scroll.post(() -> {
+                            if (popup.isShowing()) {
+                                scroll.scrollTo(0, Math.max(0, wanted[0] - popupH));
+                            }
+                        });
+                    }
                 } else if (x != lastPlacement[0] || y != lastPlacement[1]
                         || popupW != lastPlacement[2] || popupH != lastPlacement[3]) {
                     lastPlacement[0] = x;
