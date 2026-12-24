@@ -34,7 +34,7 @@ android {
         versionName appVersionName
 
         ndk {
-            // GeckoView 158 ships arm64-v8a, armeabi-v7a and x86_64.
+            // GeckoView ships arm64-v8a, armeabi-v7a and x86_64.
             // arm64-v8a covers virtually every phone sold since 2018.
             // If you ever need to run the app on a 32-bit phone or an x86_64
             // emulator, add 'armeabi-v7a' or 'x86_64' here (bigger APK).
@@ -59,6 +59,12 @@ android {
             }
         }
         release {
+            // Kept false on purpose: AI Studio preview only builds debug (no R8),
+            // and R8 does not shrink GeckoView's native libraries (libxul.so) or
+            // omni.ja assets which dominate the APK size. Keeping it off avoids
+            // silent R8/JNI startup crashes on nightly GeckoView bumps.
+            // app/proguard-rules.pro is hardened in shrink-only mode if you ever
+            // want to opt in and smoke-test a release APK on a real device.
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
