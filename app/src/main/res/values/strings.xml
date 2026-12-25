@@ -283,6 +283,8 @@
     <string name="selection_zero">0 selected</string>
     <string name="bookmark_current_page">Bookmark current page</string>
     <string name="bookmarks_empty">No bookmarks yet</string>
+    <string name="bookmarks_no_matches">No matching bookmarks</string>
+    <string name="hint_search_bookmarks">Search bookmarks</string>
     <string name="action_import_file">Import file</string>
     <string name="action_export_file">Export file</string>
     <string name="cd_delete_bookmark">Delete bookmark</string>
@@ -292,6 +294,9 @@
     <string name="sort_oldest">Oldest</string>
     <string name="sort_site">Site</string>
     <string name="history_empty">No history yet</string>
+    <string name="history_no_matches">No matching history</string>
+    <string name="hint_search_history">Search history</string>
+    <string name="action_clear_search">Clear search</string>
     <string name="cd_remove_history">Remove from history</string>
 
     <string name="hint_search_languages">Search languages</string>

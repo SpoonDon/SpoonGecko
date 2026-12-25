@@ -42,6 +42,12 @@
             android:focusable="true" />
     </LinearLayout>
 
+    <include
+        android:id="@+id/bookmarks_search_bar"
+        layout="@layout/view_dialog_search_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
     <LinearLayout
         android:id="@+id/bookmarks_selection_bar"
         android:layout_width="match_parent"

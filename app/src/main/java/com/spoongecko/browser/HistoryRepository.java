@@ -225,15 +225,55 @@ public final class HistoryRepository {
         return toEntries(dao.getOldestSummaries(limit));
     }
 
+    public List<HistoryStore.Entry> search(String query, int limit, HistoryRows.Mode mode) {
+        if (limit <= 0) return Collections.emptyList();
+        final List<String> tokens = ListSearchFilter.tokenize(query);
+        if (tokens.isEmpty()) {
+            return mode == HistoryRows.Mode.OLDEST ? oldest(limit) : recent(limit);
+        }
+        final StringBuilder where = new StringBuilder();
+        final List<Object> args = new ArrayList<>();
+        for (String token : tokens) {
+            if (where.length() > 0) where.append(" AND ");
+            where.append("(h.url LIKE ? ESCAPE '\\' OR h.title LIKE ? ESCAPE '\\')");
+            final String like = "%" + SuggestionRanker.escapeLike(token) + "%";
+            args.add(like);
+            args.add(like);
+        }
+        args.add(limit);
+
+        final String order = mode == HistoryRows.Mode.OLDEST ? "ASC" : "DESC";
+        final String sql = "SELECT h.url AS url, "
+                + "COALESCE((SELECT h2.title FROM history_entries h2 "
+                + "WHERE h2.url = h.url ORDER BY h2.visited_at DESC, h2.id DESC LIMIT 1), '') AS title, "
+                + "MAX(h.visited_at) AS lastVisited, "
+                + "COUNT(*) AS visitCount "
+                + "FROM history_entries h "
+                + "WHERE " + where + " "
+                + "GROUP BY h.url "
+                + "ORDER BY lastVisited " + order + " "
+                + "LIMIT ?";
+
+        return toEntries(dao.querySummaries(new SimpleSQLiteQuery(sql, args.toArray())));
+    }
+
     public void loadRowsAsync(final HistoryRows.Mode mode, final int limit,
                               final Set<String> removedSnapshot, final ZoneId zone,
                               final Locale locale, final Consumer<List<HistoryRows.Row>> callback) {
+        loadRowsAsync(mode, null, limit, removedSnapshot, zone, locale, callback);
+    }
+
+    public void loadRowsAsync(final HistoryRows.Mode mode, final String query, final int limit,
+                              final Set<String> removedSnapshot, final ZoneId zone,
+                              final Locale locale, final Consumer<List<HistoryRows.Row>> callback) {
         if (callback == null) return;
+        final List<String> tokens = ListSearchFilter.tokenize(query);
         reader.execute(() -> {
             List<HistoryRows.Row> rows;
             try {
-                List<HistoryStore.Entry> source = mode == HistoryRows.Mode.OLDEST
-                        ? oldest(limit) : recent(limit);
+                List<HistoryStore.Entry> source = tokens.isEmpty()
+                        ? (mode == HistoryRows.Mode.OLDEST ? oldest(limit) : recent(limit))
+                        : search(query, limit, mode);
                 if (removedSnapshot != null && !removedSnapshot.isEmpty()) {
                     final List<HistoryStore.Entry> kept = new ArrayList<>(source.size());
                     for (HistoryStore.Entry e : source) {

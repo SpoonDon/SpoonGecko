@@ -76,7 +76,13 @@ public class HistoryStore {
     void loadRowsAsync(final HistoryRows.Mode mode, final int limit,
                        final Set<String> removedSnapshot, final ZoneId zone,
                        final Locale locale, final Consumer<List<HistoryRows.Row>> callback) {
-        repository.loadRowsAsync(mode, limit, removedSnapshot, zone, locale, callback);
+        repository.loadRowsAsync(mode, null, limit, removedSnapshot, zone, locale, callback);
+    }
+
+    void loadRowsAsync(final HistoryRows.Mode mode, final String query, final int limit,
+                       final Set<String> removedSnapshot, final ZoneId zone,
+                       final Locale locale, final Consumer<List<HistoryRows.Row>> callback) {
+        repository.loadRowsAsync(mode, query, limit, removedSnapshot, zone, locale, callback);
     }
 
     public void loadRecentAsync(final int limit, final Consumer<List<Entry>> callback) {

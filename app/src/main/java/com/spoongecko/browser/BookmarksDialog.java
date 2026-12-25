@@ -2,9 +2,12 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -13,7 +16,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -36,7 +43,7 @@ final class BookmarksDialog {
 
     private static final int LIST_MAX_DP = 360;
     private static final int LIST_MIN_DP = 96;
-    private static final int CHROME_DP = 288;
+    private static final int CHROME_DP = 346;
     private static final float WIDTH_FRACTION = 0.9f;
     private static final float HEIGHT_FRACTION = 0.92f;
 
@@ -84,10 +91,18 @@ final class BookmarksDialog {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
             w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
             w.setLayout(dialogWidthPx(), WindowManager.LayoutParams.WRAP_CONTENT);
         }
 
         final TextView selectBtn = d.findViewById(R.id.btn_bookmarks_select);
+        final View searchBar = d.findViewById(R.id.bookmarks_search_bar);
+        final EditText searchInput = searchBar != null ? searchBar.findViewById(R.id.search_input) : null;
+        final ImageButton searchClear = searchBar != null ? searchBar.findViewById(R.id.search_clear) : null;
+        if (searchInput != null) {
+            searchInput.setHint(R.string.hint_search_bookmarks);
+        }
         final View selectionBar = d.findViewById(R.id.bookmarks_selection_bar);
         final TextView selectionCount = d.findViewById(R.id.bookmarks_selection_count);
         final TextView selectAllBtn = d.findViewById(R.id.btn_bookmarks_select_all);
@@ -105,20 +120,29 @@ final class BookmarksDialog {
         final boolean canBookmarkCurrent = BookmarkRepository.isBookmarkable(currentUrl, currentTitle);
         final BookmarkAdapter adapter = new BookmarkAdapter();
         list.setAdapter(adapter);
+        final List<BookmarkEntity> allItems = new ArrayList<>();
+        final String[] searchQuery = {""};
+        final boolean[] suppressSearch = {false};
         final boolean[] selectionMode = {false};
         final Set<String> selectedUrls = new HashSet<>();
         final boolean[] shownOnce = {false};
 
         final Runnable updateUiState = () -> {
             final boolean none = adapter.getCount() == 0;
+            final boolean hasAny = !allItems.isEmpty();
+            final boolean searching = !searchQuery[0].trim().isEmpty();
             if (none && selectionMode[0]) {
                 selectionMode[0] = false;
                 selectedUrls.clear();
             }
             final boolean sel = selectionMode[0];
 
+            empty.setText(searching ? R.string.bookmarks_no_matches : R.string.bookmarks_empty);
             empty.setVisibility(none ? View.VISIBLE : View.GONE);
             list.setVisibility(none ? View.GONE : View.VISIBLE);
+            if (searchBar != null) {
+                searchBar.setVisibility((hasAny || searching) ? View.VISIBLE : View.GONE);
+            }
 
             if (selectBtn != null) {
                 selectBtn.setVisibility(none ? View.GONE : View.VISIBLE);
@@ -148,10 +172,10 @@ final class BookmarksDialog {
                 pos.setAlpha(none ? 0.4f : 1f);
             }
             if (exportBtn != null) {
-                exportBtn.setEnabled(!none);
-                exportBtn.setAlpha(none ? 0.4f : 1f);
+                exportBtn.setEnabled(hasAny);
+                exportBtn.setAlpha(hasAny ? 1f : 0.4f);
             }
-            if (!sel && canBookmarkCurrent && !repository.isCachedBookmarked(currentUrl)) {
+            if (!sel && !searching && canBookmarkCurrent && !repository.isCachedBookmarked(currentUrl)) {
                 saveCurrentRow.setVisibility(View.VISIBLE);
                 saveCurrentSubtitle.setText(SuggestionRanker.shortUrl(currentUrl));
             } else {
@@ -163,6 +187,56 @@ final class BookmarksDialog {
             }
         };
 
+        final Runnable applyFilter = () -> {
+            final List<BookmarkEntity> filtered =
+                    ListSearchFilter.filterBookmarks(allItems, searchQuery[0]);
+            adapter.setItems(filtered);
+            if (selectionMode[0]) {
+                final Set<String> visibleUrls = new HashSet<>();
+                for (BookmarkEntity b : filtered) {
+                    if (b != null && b.url != null) visibleUrls.add(b.url);
+                }
+                selectedUrls.retainAll(visibleUrls);
+            }
+            updateUiState.run();
+        };
+
+        if (searchInput != null) {
+            searchInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (suppressSearch[0]) return;
+                    searchQuery[0] = s == null ? "" : s.toString();
+                    if (searchClear != null) {
+                        searchClear.setVisibility(searchQuery[0].isEmpty() ? View.GONE : View.VISIBLE);
+                    }
+                    applyFilter.run();
+                    if (adapter.getCount() > 0) {
+                        list.setSelection(0);
+                    }
+                }
+            });
+            searchInput.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    final InputMethodManager imm = (InputMethodManager)
+                            activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+                    }
+                    return true;
+                }
+                return false;
+            });
+        }
+        if (searchClear != null && searchInput != null) {
+            searchClear.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                searchInput.setText("");
+                searchInput.requestFocus();
+            });
+        }
+
         final Runnable reload = () -> repository.loadAll(items -> {
             if (activity.isFinishing() || activity.isDestroyed()) {
                 if (dialog == d) {
@@ -172,15 +246,11 @@ final class BookmarksDialog {
                 return;
             }
             if (dialog != d) return;
-            adapter.setItems(items);
-            if (selectionMode[0]) {
-                final Set<String> remaining = new HashSet<>();
-                for (BookmarkEntity b : items) {
-                    if (b != null && b.url != null) remaining.add(b.url);
-                }
-                selectedUrls.retainAll(remaining);
+            allItems.clear();
+            if (items != null) {
+                allItems.addAll(items);
             }
-            updateUiState.run();
+            applyFilter.run();
             if (!shownOnce[0]) {
                 shownOnce[0] = true;
                 d.show();
@@ -260,6 +330,7 @@ final class BookmarksDialog {
             final int first = list.getFirstVisiblePosition();
             final View firstRow = list.getChildAt(0);
             final int offset = firstRow == null ? 0 : firstRow.getTop();
+            allItems.removeIf(b -> b != null && b.id == item.id && item.url.equals(b.url));
             adapter.removeItem(item);
             repository.deleteBookmark(item, () -> {
                 if (onChanged != null) onChanged.run();
@@ -277,7 +348,7 @@ final class BookmarksDialog {
         }
         if (exportBtn != null) {
             exportBtn.setOnClickListener(v -> {
-                if (adapter.getCount() == 0) return;
+                if (allItems.isEmpty()) return;
                 if (onExportRequested != null) onExportRequested.run();
             });
         }
@@ -303,6 +374,7 @@ final class BookmarksDialog {
                 }
                 if (targets.isEmpty()) return;
                 final int count = targets.size();
+                allItems.removeIf(b -> b != null && selectedUrls.contains(b.url));
                 adapter.removeItemsByUrls(selectedUrls);
                 selectionMode[0] = false;
                 selectedUrls.clear();
@@ -319,6 +391,16 @@ final class BookmarksDialog {
             showClearBookmarksDialog(range -> {
                 if (dialog != d) return;
                 if (range == ClearDataScope.TimeRange.ALL_TIME) {
+                    allItems.clear();
+                    searchQuery[0] = "";
+                    if (searchInput != null) {
+                        suppressSearch[0] = true;
+                        searchInput.setText("");
+                        suppressSearch[0] = false;
+                    }
+                    if (searchClear != null) {
+                        searchClear.setVisibility(View.GONE);
+                    }
                     adapter.setItems(new ArrayList<>());
                     repository.clearAll(() -> {
                         if (onChanged != null) onChanged.run();

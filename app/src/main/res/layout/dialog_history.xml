@@ -43,6 +43,12 @@
             android:focusable="true" />
     </LinearLayout>
 
+    <include
+        android:id="@+id/history_search_bar"
+        layout="@layout/view_dialog_search_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
     <LinearLayout
         android:id="@+id/history_sort_bar"
         android:layout_width="match_parent"

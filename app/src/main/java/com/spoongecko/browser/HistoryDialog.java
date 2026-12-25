@@ -7,7 +7,11 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -16,7 +20,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -58,7 +66,7 @@ final class HistoryDialog {
      * with some room for a larger font. Subtracted from the window height to find how tall the
      * list may be.
      */
-    private static final int CHROME_DP = 204;
+    private static final int CHROME_DP = 262;
     /** The dialog is this fraction of the app window's width, and of its height at most. */
     private static final float WIDTH_FRACTION = 0.9f;
     private static final float HEIGHT_FRACTION = 0.92f;
@@ -125,12 +133,20 @@ final class HistoryDialog {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
             w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
             w.setLayout(dialogWidthPx(), WindowManager.LayoutParams.WRAP_CONTENT);
         }
 
         final ListView list = d.findViewById(R.id.dlg_list);
         final TextView empty = d.findViewById(R.id.dlg_empty);
         final TextView selectBtn = d.findViewById(R.id.btn_history_select);
+        final View searchBar = d.findViewById(R.id.history_search_bar);
+        final EditText searchInput = searchBar != null ? searchBar.findViewById(R.id.search_input) : null;
+        final ImageButton searchClear = searchBar != null ? searchBar.findViewById(R.id.search_clear) : null;
+        if (searchInput != null) {
+            searchInput.setHint(R.string.hint_search_history);
+        }
         final View sortBar = d.findViewById(R.id.history_sort_bar);
         final View selectionBar = d.findViewById(R.id.history_selection_bar);
         final TextView selectionCount = d.findViewById(R.id.history_selection_count);
@@ -152,6 +168,10 @@ final class HistoryDialog {
         final Set<String> removed = new HashSet<>();
         final boolean[] selectionMode = {false};
         final Set<String> selectedUrls = new HashSet<>();
+        final String[] searchQuery = {""};
+        final boolean[] hasAnyHistory = {false};
+        final boolean[] suppressSearch = {false};
+        final Handler searchHandler = new Handler(Looper.getMainLooper());
 
         final RowAdapter adapter = new RowAdapter();
         list.setAdapter(adapter);
@@ -189,8 +209,16 @@ final class HistoryDialog {
 
         final Runnable updateEmptyState = () -> {
             final boolean none = adapter.getCount() == 0;
+            final boolean searching = !searchQuery[0].trim().isEmpty();
+            if (!searching && none) {
+                hasAnyHistory[0] = false;
+            }
+            empty.setText(searching ? R.string.history_no_matches : R.string.history_empty);
             empty.setVisibility(none ? View.VISIBLE : View.GONE);
             list.setVisibility(none ? View.GONE : View.VISIBLE);
+            if (searchBar != null) {
+                searchBar.setVisibility((hasAnyHistory[0] || searching) ? View.VISIBLE : View.GONE);
+            }
             if (!none) {
                 fitListHeight(list, adapter);
             }
@@ -199,9 +227,11 @@ final class HistoryDialog {
 
         final Runnable load = () -> {
             final HistoryRows.Mode targetMode = current[0];
+            final String activeQuery = searchQuery[0];
+            final boolean searching = !activeQuery.trim().isEmpty();
             final int token = ++loadGen[0];
             updateChips(targetMode, modes, chips);
-            history.loadRowsAsync(targetMode, LIMIT, new HashSet<>(removed),
+            history.loadRowsAsync(targetMode, activeQuery, LIMIT, new HashSet<>(removed),
                     ZoneId.systemDefault(), Locale.getDefault(), rows -> {
                         if (activity.isFinishing() || activity.isDestroyed()) {
                             if (dialog == d) dialog = null;
@@ -210,7 +240,19 @@ final class HistoryDialog {
                         if (token != loadGen[0] || dialog != d) {
                             return;
                         }
+                        if (!searching) {
+                            hasAnyHistory[0] = !rows.isEmpty();
+                        }
                         adapter.set(rows);
+                        if (selectionMode[0]) {
+                            final Set<String> visibleUrls = new HashSet<>();
+                            for (HistoryRows.Row r : rows) {
+                                if (r != null && !r.isHeader() && r.entry != null && r.entry.url != null) {
+                                    visibleUrls.add(r.entry.url);
+                                }
+                            }
+                            selectedUrls.retainAll(visibleUrls);
+                        }
                         updateEmptyState.run();
                         if (!rows.isEmpty()) {
                             list.setSelection(0);
@@ -222,6 +264,47 @@ final class HistoryDialog {
                         }
                     });
         };
+
+        final Runnable debouncedLoad = load::run;
+        if (searchInput != null) {
+            searchInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    if (suppressSearch[0]) return;
+                    searchQuery[0] = s == null ? "" : s.toString();
+                    if (searchClear != null) {
+                        searchClear.setVisibility(searchQuery[0].isEmpty() ? View.GONE : View.VISIBLE);
+                    }
+                    searchHandler.removeCallbacks(debouncedLoad);
+                    if (searchQuery[0].trim().isEmpty()) {
+                        load.run();
+                    } else {
+                        searchHandler.postDelayed(debouncedLoad, 150L);
+                    }
+                }
+            });
+            searchInput.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    searchHandler.removeCallbacks(debouncedLoad);
+                    load.run();
+                    final InputMethodManager imm = (InputMethodManager)
+                            activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+                    }
+                    return true;
+                }
+                return false;
+            });
+        }
+        if (searchClear != null && searchInput != null) {
+            searchClear.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                searchInput.setText("");
+                searchInput.requestFocus();
+            });
+        }
 
         for (int i = 0; i < chips.length; i++) {
             final HistoryRows.Mode m = modes[i];
@@ -360,8 +443,19 @@ final class HistoryDialog {
             showClearHistoryDialog(range -> {
                 if (dialog != d) return;
                 if (range == ClearDataScope.TimeRange.ALL_TIME) {
+                    searchHandler.removeCallbacks(debouncedLoad);
                     history.clearSince(0L, null);
                     removed.clear();
+                    hasAnyHistory[0] = false;
+                    searchQuery[0] = "";
+                    if (searchInput != null) {
+                        suppressSearch[0] = true;
+                        searchInput.setText("");
+                        suppressSearch[0] = false;
+                    }
+                    if (searchClear != null) {
+                        searchClear.setVisibility(View.GONE);
+                    }
                     adapter.set(new ArrayList<>());
                     updateEmptyState.run();
                     Toast.makeText(activity, "History cleared", Toast.LENGTH_SHORT).show();
@@ -387,6 +481,7 @@ final class HistoryDialog {
 
         d.setOnDismissListener(x -> {
             loadGen[0]++;
+            searchHandler.removeCallbacksAndMessages(null);
             dismissContextDialog();
             dismissClearDialog();
             if (dialog == d) dialog = null;
