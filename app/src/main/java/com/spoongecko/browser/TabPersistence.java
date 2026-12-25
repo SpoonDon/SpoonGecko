@@ -11,8 +11,14 @@ import org.json.JSONObject;
 import org.mozilla.geckoview.GeckoSession;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -60,6 +66,7 @@ public final class TabPersistence {
     private static final String PREFS_TABS_NAME = "spoongecko_tabs";
     private static final String LEGACY_PREFS_NAME = "spoongecko_prefs";
     private static final String PREF_TABS = "tabs_json";
+    private static final String PREF_SECONDARY_WINDOWS = "secondary_windows_json";
     private static final long SAVE_DEBOUNCE_MS = 500L;
 
     /** Single shared writer thread for the whole process. */
@@ -93,6 +100,26 @@ public final class TabPersistence {
      */
     private static IdentityHashMap<GeckoSession.SessionState, String> serialized =
             new IdentityHashMap<>();
+
+    /** Per-secondary-window caches guarded by SERIALIZE_LOCK. */
+    private static final Map<String, Snapshot> lastSecondarySubmitted = new HashMap<>();
+    private static final Map<String, Long> secondarySubmitGeneration = new HashMap<>();
+    private static final Map<String, IdentityHashMap<GeckoSession.SessionState, String>> secondarySerialized =
+            new HashMap<>();
+
+    public static final class OrphanedWindows {
+        public final List<String> keys;
+        public final List<Restored> windows;
+
+        public OrphanedWindows(List<String> keys, List<Restored> windows) {
+            this.keys = keys;
+            this.windows = windows;
+        }
+
+        public boolean isEmpty() {
+            return keys.isEmpty();
+        }
+    }
 
     public static final class SavedGroup {
         public final String id;
@@ -198,6 +225,7 @@ public final class TabPersistence {
 
     // Main thread only.
     private Runnable pendingSave;
+    private final Map<String, Runnable> pendingSecondarySaves = new HashMap<>();
 
     public TabPersistence(Context ctx) {
         this.appContext = ctx.getApplicationContext();
@@ -227,6 +255,44 @@ public final class TabPersistence {
         if (p != null) p.cancelPending();
     }
 
+    /** Immediate save for a secondary window (BrowserWindowActivity). */
+    public static void saveSecondary(Context ctx, String windowKey, TabManager tabManager) {
+        if (windowKey == null || windowKey.isEmpty()) return;
+        shared(ctx).persistSecondaryNow(windowKey, tabManager);
+    }
+
+    /** Coalesced save for a secondary window (BrowserWindowActivity). */
+    public static void saveSecondarySoon(Context ctx, String windowKey, TabManager tabManager) {
+        if (windowKey == null || windowKey.isEmpty()) return;
+        shared(ctx).scheduleSecondarySave(windowKey, tabManager);
+    }
+
+    /** Drops a queued coalesced save for a secondary window. */
+    public static void cancelPendingSecondarySave(String windowKey) {
+        if (windowKey == null || windowKey.isEmpty()) return;
+        final TabPersistence p;
+        synchronized (TabPersistence.class) {
+            p = sharedInstance;
+        }
+        if (p != null) p.cancelPendingSecondary(windowKey);
+    }
+
+    /** Removes a secondary window snapshot (only when closed intentionally by the user). */
+    public static void removeSecondary(Context ctx, String windowKey) {
+        if (windowKey == null || windowKey.isEmpty()) return;
+        shared(ctx).removeSecondaryNow(windowKey);
+    }
+
+    /**
+     * Persists the main window's tabs and, only after that write commits (or is
+     * already up to date), clears the consumed secondary window keys on the same
+     * single-threaded IO executor so a crash between steps never drops tabs.
+     */
+    public static void saveAndClearSecondaryWindows(Context ctx, TabManager tabManager,
+                                                    List<String> keysToClear) {
+        shared(ctx).persistNowAndClearSecondary(tabManager, keysToClear);
+    }
+
     /**
      * Coalesced save: the first call schedules a save SAVE_DEBOUNCE_MS later,
      * further calls in that window are absorbed. The snapshot is taken when
@@ -251,11 +317,90 @@ public final class TabPersistence {
         }
     }
 
+    private void scheduleSecondarySave(final String windowKey, final TabManager tabManager) {
+        if (tabManager == null || pendingSecondarySaves.containsKey(windowKey)) return;
+        final Runnable task = () -> {
+            pendingSecondarySaves.remove(windowKey);
+            if (tabManager.count() > 0) persistSecondaryNow(windowKey, tabManager);
+        };
+        pendingSecondarySaves.put(windowKey, task);
+        main.postDelayed(task, SAVE_DEBOUNCE_MS);
+    }
+
+    private void cancelPendingSecondary(String windowKey) {
+        final Runnable task = pendingSecondarySaves.remove(windowKey);
+        if (task != null) {
+            main.removeCallbacks(task);
+        }
+    }
+
     /** Immediate save — snapshot on the caller thread, heavy work on IO. */
     public void persistNow(TabManager tabManager) {
+        persistNowAndClearSecondary(tabManager, null);
+    }
+
+    private void persistNowAndClearSecondary(TabManager tabManager, List<String> keysToClear) {
         if (tabManager == null) return;
         cancelPending();   // this save supersedes a queued one
+        final Snapshot snap = captureSnapshot(tabManager);
+        final List<String> clearCopy = (keysToClear == null || keysToClear.isEmpty())
+                ? null : new ArrayList<>(keysToClear);
+        final long gen;
+        final boolean shouldWrite;
+        synchronized (SERIALIZE_LOCK) {
+            if (snap.sameAs(lastSubmitted)) {
+                shouldWrite = false;
+                gen = submitGeneration;
+            } else {
+                lastSubmitted = snap;
+                gen = ++submitGeneration;
+                shouldWrite = true;
+            }
+        }
+        if (!shouldWrite && clearCopy == null) return;
+        IO.execute(() -> {
+            boolean ok = true;
+            if (shouldWrite) {
+                ok = write(snap, gen);
+            }
+            if (ok && clearCopy != null) {
+                removeSecondaryKeysSync(clearCopy);
+            }
+        });
+    }
 
+    private void persistSecondaryNow(String windowKey, TabManager tabManager) {
+        if (tabManager == null || windowKey == null || windowKey.isEmpty()) return;
+        cancelPendingSecondary(windowKey);
+        final Snapshot snap = captureSnapshot(tabManager);
+        if (snap.states.isEmpty()) {
+            // Incognito-only or empty secondary window leaves nothing on disk.
+            removeSecondaryNow(windowKey);
+            return;
+        }
+        final long gen;
+        synchronized (SERIALIZE_LOCK) {
+            if (snap.sameAs(lastSecondarySubmitted.get(windowKey))) return;
+            lastSecondarySubmitted.put(windowKey, snap);
+            gen = secondarySubmitGeneration.getOrDefault(windowKey, 0L) + 1L;
+            secondarySubmitGeneration.put(windowKey, gen);
+        }
+        IO.execute(() -> writeSecondary(windowKey, snap, gen));
+    }
+
+    private void removeSecondaryNow(String windowKey) {
+        cancelPendingSecondary(windowKey);
+        synchronized (SERIALIZE_LOCK) {
+            lastSecondarySubmitted.remove(windowKey);
+            secondarySerialized.remove(windowKey);
+            final long gen = secondarySubmitGeneration.getOrDefault(windowKey, 0L) + 1L;
+            secondarySubmitGeneration.put(windowKey, gen);
+        }
+        final List<String> single = Collections.singletonList(windowKey);
+        IO.execute(() -> removeSecondaryKeysSync(single));
+    }
+
+    private static Snapshot captureSnapshot(TabManager tabManager) {
         final List<GeckoSession.SessionState> states = new ArrayList<>();
         final List<String> urls = new ArrayList<>();
         final List<String> titles = new ArrayList<>();
@@ -296,18 +441,50 @@ public final class TabPersistence {
             }
         }
 
-        final Snapshot snap = new Snapshot(
-                states, urls, titles, desktop, groupIds, keepWarm, groups, savedActive);
-        final long gen;
-        synchronized (SERIALIZE_LOCK) {
-            if (snap.sameAs(lastSubmitted)) return;       // [PERF] nothing changed
-            lastSubmitted = snap;
-            gen = ++submitGeneration;
-        }
-        IO.execute(() -> write(snap, gen));
+        return new Snapshot(states, urls, titles, desktop, groupIds, keepWarm, groups, savedActive);
     }
 
-    private void write(Snapshot snap, long gen) {
+    private static JSONObject serializeSnapshot(Snapshot snap,
+                                                IdentityHashMap<GeckoSession.SessionState, String> previous,
+                                                IdentityHashMap<GeckoSession.SessionState, String> current)
+            throws Exception {
+        JSONArray arr = new JSONArray();
+        for (int i = 0; i < snap.states.size(); i++) {
+            GeckoSession.SessionState s = snap.states.get(i);
+            JSONObject obj = new JSONObject();
+            String text = null;
+            if (s != null) {
+                text = previous.get(s);
+                if (text == null) text = s.toString();
+                if (text != null) current.put(s, text);
+            }
+            obj.put("s", text);
+            obj.put("u", snap.urls.get(i));
+            obj.put("t", snap.titles.get(i));
+            if (snap.desktop.get(i)) obj.put("d", true);   // only written when on: keeps the data small
+            if (snap.keepWarm.get(i)) obj.put("kw", true);
+            final String gid = snap.groupIds.get(i);
+            if (!gid.isEmpty()) obj.put("g", gid);
+            arr.put(obj);
+        }
+        JSONArray groupsArr = new JSONArray();
+        for (SavedGroup g : snap.groups) {
+            JSONObject gObj = new JSONObject();
+            gObj.put("id", g.id);
+            gObj.put("t", g.title);
+            gObj.put("c", g.colorIndex);
+            if (g.collapsed) gObj.put("x", true);
+            groupsArr.put(gObj);
+        }
+        JSONObject root = new JSONObject();
+        root.put("format", 3);
+        root.put("active", snap.active);
+        root.put("tabs", arr);
+        if (groupsArr.length() > 0) root.put("groups", groupsArr);
+        return root;
+    }
+
+    private boolean write(Snapshot snap, long gen) {
         try {
             // [PERF] Strings from the previous write, and the ones for this write.
             final IdentityHashMap<GeckoSession.SessionState, String> previous;
@@ -316,45 +493,7 @@ public final class TabPersistence {
             }
             final IdentityHashMap<GeckoSession.SessionState, String> current =
                     new IdentityHashMap<>();
-
-            JSONArray arr = new JSONArray();
-            for (int i = 0; i < snap.states.size(); i++) {
-                GeckoSession.SessionState s = snap.states.get(i);
-                JSONObject obj = new JSONObject();
-                // toString() is the documented serialization; it can return
-                // null for an empty/failed state, in which case JSONObject
-                // drops the "s" key — restore then yields an empty tab.
-                // [PERF] A state object that was already serialized by the
-                // previous write reuses that string (same output, no work).
-                String text = null;
-                if (s != null) {
-                    text = previous.get(s);
-                    if (text == null) text = s.toString();
-                    if (text != null) current.put(s, text);
-                }
-                obj.put("s", text);
-                obj.put("u", snap.urls.get(i));
-                obj.put("t", snap.titles.get(i));
-                if (snap.desktop.get(i)) obj.put("d", true);   // only written when on: keeps the data small
-                if (snap.keepWarm.get(i)) obj.put("kw", true);
-                final String gid = snap.groupIds.get(i);
-                if (!gid.isEmpty()) obj.put("g", gid);
-                arr.put(obj);
-            }
-            JSONArray groupsArr = new JSONArray();
-            for (SavedGroup g : snap.groups) {
-                JSONObject gObj = new JSONObject();
-                gObj.put("id", g.id);
-                gObj.put("t", g.title);
-                gObj.put("c", g.colorIndex);
-                if (g.collapsed) gObj.put("x", true);
-                groupsArr.put(gObj);
-            }
-            JSONObject root = new JSONObject();
-            root.put("format", 3);
-            root.put("active", snap.active);
-            root.put("tabs", arr);
-            if (groupsArr.length() > 0) root.put("groups", groupsArr);
+            final JSONObject root = serializeSnapshot(snap, previous, current);
             final boolean committed = appContext
                     .getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE)
                     .edit().putString(PREF_TABS, root.toString()).commit();
@@ -362,22 +501,111 @@ public final class TabPersistence {
                 synchronized (SERIALIZE_LOCK) {
                     serialized = current;   // only after a successful write; drops strings of closed/replaced states
                 }
+                return true;
             } else {
                 Log.w(TAG, "persistTabs commit returned false");
                 synchronized (SERIALIZE_LOCK) {
                     if (submitGeneration == gen) lastSubmitted = null;
                 }
+                return false;
             }
         } catch (Exception e) {
             Log.w(TAG, "persistTabs failed", e);
             synchronized (SERIALIZE_LOCK) {
                 if (submitGeneration == gen) lastSubmitted = null;   // let the next save retry instead of being skipped
             }
+            return false;
         }
     }
 
-    /** Called once at startup; synchronous by design. */
-    public static Restored load(Context ctx) {
+    private void writeSecondary(String windowKey, Snapshot snap, long gen) {
+        try {
+            final IdentityHashMap<GeckoSession.SessionState, String> previous;
+            synchronized (SERIALIZE_LOCK) {
+                final long latestGen = secondarySubmitGeneration.getOrDefault(windowKey, 0L);
+                if (gen != latestGen) return;
+                final IdentityHashMap<GeckoSession.SessionState, String> cached =
+                        secondarySerialized.get(windowKey);
+                previous = cached != null ? cached : new IdentityHashMap<>();
+            }
+            final IdentityHashMap<GeckoSession.SessionState, String> current =
+                    new IdentityHashMap<>();
+            final JSONObject entry = serializeSnapshot(snap, previous, current);
+            entry.put("ts", System.currentTimeMillis());
+
+            final SharedPreferences prefs =
+                    appContext.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
+            JSONObject all;
+            final String existing = prefs.getString(PREF_SECONDARY_WINDOWS, null);
+            if (existing != null && !existing.isEmpty()) {
+                try {
+                    all = new JSONObject(existing);
+                } catch (Exception ignored) {
+                    all = new JSONObject();
+                }
+            } else {
+                all = new JSONObject();
+            }
+            synchronized (SERIALIZE_LOCK) {
+                if (gen != secondarySubmitGeneration.getOrDefault(windowKey, 0L)) return;
+            }
+            all.put(windowKey, entry);
+            final boolean committed = prefs.edit()
+                    .putString(PREF_SECONDARY_WINDOWS, all.toString())
+                    .commit();
+            if (committed) {
+                synchronized (SERIALIZE_LOCK) {
+                    if (gen == secondarySubmitGeneration.getOrDefault(windowKey, 0L)) {
+                        secondarySerialized.put(windowKey, current);
+                    }
+                }
+            } else {
+                Log.w(TAG, "persistSecondary commit returned false");
+                synchronized (SERIALIZE_LOCK) {
+                    if (gen == secondarySubmitGeneration.getOrDefault(windowKey, 0L)) {
+                        lastSecondarySubmitted.remove(windowKey);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "persistSecondary failed", e);
+            synchronized (SERIALIZE_LOCK) {
+                if (gen == secondarySubmitGeneration.getOrDefault(windowKey, 0L)) {
+                    lastSecondarySubmitted.remove(windowKey);
+                }
+            }
+        }
+    }
+
+    private void removeSecondaryKeysSync(List<String> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        try {
+            final SharedPreferences prefs =
+                    appContext.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
+            final String existing = prefs.getString(PREF_SECONDARY_WINDOWS, null);
+            if (existing == null || existing.isEmpty()) return;
+            final JSONObject all = new JSONObject(existing);
+            boolean changed = false;
+            for (String key : keys) {
+                if (key != null && all.has(key)) {
+                    all.remove(key);
+                    changed = true;
+                }
+            }
+            if (!changed) return;
+            final SharedPreferences.Editor ed = prefs.edit();
+            if (all.length() == 0) {
+                ed.remove(PREF_SECONDARY_WINDOWS);
+            } else {
+                ed.putString(PREF_SECONDARY_WINDOWS, all.toString());
+            }
+            ed.commit();
+        } catch (Exception e) {
+            Log.w(TAG, "removeSecondaryKeys failed", e);
+        }
+    }
+
+    private static Restored parseRestored(JSONObject root) throws Exception {
         List<GeckoSession.SessionState> out = new ArrayList<>();
         List<String> urls = new ArrayList<>();
         List<String> titles = new ArrayList<>();
@@ -386,6 +614,47 @@ public final class TabPersistence {
         List<Boolean> keepWarm = new ArrayList<>();
         List<SavedGroup> groups = new ArrayList<>();
         int activeIndex = 0;
+
+        JSONArray groupsArr = root.optJSONArray("groups");
+        if (groupsArr != null) {
+            for (int i = 0; i < groupsArr.length(); i++) {
+                JSONObject gObj = groupsArr.optJSONObject(i);
+                if (gObj == null) continue;
+                String gid = gObj.optString("id", "").trim();
+                if (gid.isEmpty()) continue;
+                groups.add(new SavedGroup(
+                        gid,
+                        gObj.optString("t", ""),
+                        gObj.optInt("c", 0),
+                        gObj.optBoolean("x", false)));
+            }
+        }
+        JSONArray arr = root.getJSONArray("tabs");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.getJSONObject(i);
+            String s = o.optString("s", "");
+            GeckoSession.SessionState state = null;
+            if (s != null && !s.isEmpty()) {
+                try {
+                    // fromString() — NOT the broken Parcelable CREATOR.
+                    state = GeckoSession.SessionState.fromString(s);
+                } catch (Exception e) {
+                    Log.w(TAG, "session state parse failed", e);
+                }
+            }
+            out.add(state);                              // null -> empty tab
+            urls.add(o.optString("u", ""));
+            titles.add(o.optString("t", ""));
+            desktop.add(o.optBoolean("d", false));       // absent in data saved by older versions
+            keepWarm.add(o.optBoolean("kw", false));
+            groupIds.add(o.optString("g", ""));
+        }
+        activeIndex = root.optInt("active", 0);
+        return new Restored(out, urls, titles, activeIndex, desktop, groupIds, keepWarm, groups);
+    }
+
+    /** Called once at startup; synchronous by design. */
+    public static Restored load(Context ctx) {
         try {
             final SharedPreferences tabsPrefs =
                     ctx.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
@@ -401,47 +670,66 @@ public final class TabPersistence {
                 }
             }
             if (raw == null) {
-                return new Restored(out, urls, titles, activeIndex, desktop, groupIds, keepWarm, groups);
+                return emptyRestored();
             }
-            JSONObject root = new JSONObject(raw);
-            JSONArray groupsArr = root.optJSONArray("groups");
-            if (groupsArr != null) {
-                for (int i = 0; i < groupsArr.length(); i++) {
-                    JSONObject gObj = groupsArr.optJSONObject(i);
-                    if (gObj == null) continue;
-                    String gid = gObj.optString("id", "").trim();
-                    if (gid.isEmpty()) continue;
-                    groups.add(new SavedGroup(
-                            gid,
-                            gObj.optString("t", ""),
-                            gObj.optInt("c", 0),
-                            gObj.optBoolean("x", false)));
-                }
-            }
-            JSONArray arr = root.getJSONArray("tabs");
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.getJSONObject(i);
-                String s = o.optString("s", "");
-                GeckoSession.SessionState state = null;
-                if (s != null && !s.isEmpty()) {
-                    try {
-                        // fromString() — NOT the broken Parcelable CREATOR.
-                        state = GeckoSession.SessionState.fromString(s);
-                    } catch (Exception e) {
-                        Log.w(TAG, "session state parse failed", e);
-                    }
-                }
-                out.add(state);                              // null -> empty tab
-                urls.add(o.optString("u", ""));
-                titles.add(o.optString("t", ""));
-                desktop.add(o.optBoolean("d", false));       // absent in data saved by older versions
-                keepWarm.add(o.optBoolean("kw", false));
-                groupIds.add(o.optString("g", ""));
-            }
-            activeIndex = root.optInt("active", 0);
+            return parseRestored(new JSONObject(raw));
         } catch (Exception e) {
             Log.w(TAG, "loadTabs failed", e);
+            return emptyRestored();
         }
-        return new Restored(out, urls, titles, activeIndex, desktop, groupIds, keepWarm, groups);
+    }
+
+    /**
+     * Loads saved secondary windows that are no longer live in this process,
+     * ordered oldest-to-newest by their last saved timestamp.
+     */
+    public static OrphanedWindows loadOrphanedSecondaryWindows(Context ctx,
+                                                              Set<String> activeWindowKeys) {
+        final List<String> keys = new ArrayList<>();
+        final List<Restored> windows = new ArrayList<>();
+        try {
+            final SharedPreferences prefs =
+                    ctx.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
+            final String raw = prefs.getString(PREF_SECONDARY_WINDOWS, null);
+            if (raw == null || raw.isEmpty()) {
+                return new OrphanedWindows(keys, windows);
+            }
+            final JSONObject all = new JSONObject(raw);
+            final List<Map.Entry<String, JSONObject>> entries = new ArrayList<>();
+            final Iterator<String> it = all.keys();
+            while (it.hasNext()) {
+                final String key = it.next();
+                if (key == null || key.isEmpty()) continue;
+                if (activeWindowKeys != null && activeWindowKeys.contains(key)) continue;
+                final JSONObject obj = all.optJSONObject(key);
+                if (obj != null) {
+                    entries.add(new java.util.AbstractMap.SimpleImmutableEntry<>(key, obj));
+                }
+            }
+            entries.sort(Comparator.comparingLong(e -> e.getValue().optLong("ts", 0L)));
+            for (Map.Entry<String, JSONObject> entry : entries) {
+                keys.add(entry.getKey());
+                try {
+                    windows.add(parseRestored(entry.getValue()));
+                } catch (Exception e) {
+                    Log.w(TAG, "secondary window parse failed for " + entry.getKey(), e);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "loadOrphanedSecondaryWindows failed", e);
+        }
+        return new OrphanedWindows(keys, windows);
+    }
+
+    private static Restored emptyRestored() {
+        return new Restored(
+                new ArrayList<>(),
+                new ArrayList<>(),
+                new ArrayList<>(),
+                0,
+                new ArrayList<>(),
+                new ArrayList<>(),
+                new ArrayList<>(),
+                new ArrayList<>());
     }
 }

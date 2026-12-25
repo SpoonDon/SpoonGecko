@@ -207,4 +207,45 @@ public class TabPersistenceTest {
         assertEquals("example.com", TabGroup.suggestTitleForTabs(Arrays.asList(a, b)));
         assertEquals("", TabGroup.suggestTitleForTabs(Arrays.asList(a, c)));
     }
+
+    @Test
+    public void loadOrphanedSecondaryWindows_ordersByTimestampAndExcludesActiveKeys() {
+        final String secondaryJson = "{"
+                + "\"win_newer\":{\"format\":3,\"ts\":200,\"active\":0,\"tabs\":["
+                + "{\"s\":\"\",\"u\":\"https://newer.example\",\"t\":\"Newer\"}"
+                + "]},"
+                + "\"win_active\":{\"format\":3,\"ts\":150,\"active\":0,\"tabs\":["
+                + "{\"s\":\"\",\"u\":\"https://active.example\",\"t\":\"Active\"}"
+                + "]},"
+                + "\"win_older\":{\"format\":3,\"ts\":100,\"active\":0,"
+                + "\"groups\":[{\"id\":\"g2\",\"t\":\"Docs\",\"c\":1,\"x\":false}],"
+                + "\"tabs\":[{\"s\":\"\",\"u\":\"https://older.example\",\"t\":\"Older\",\"g\":\"g2\",\"d\":true}]"
+                + "}"
+                + "}";
+        tabsPrefs().edit().putString("secondary_windows_json", secondaryJson).commit();
+
+        final java.util.Set<String> active = new java.util.HashSet<>(Arrays.asList("win_active"));
+        final TabPersistence.OrphanedWindows orphaned =
+                TabPersistence.loadOrphanedSecondaryWindows(ctx, active);
+
+        assertEquals(Arrays.asList("win_older", "win_newer"), orphaned.keys);
+        assertEquals(2, orphaned.windows.size());
+        assertEquals("https://older.example", orphaned.windows.get(0).urls.get(0));
+        assertEquals(1, orphaned.windows.get(0).groups.size());
+        assertEquals("g2", orphaned.windows.get(0).groups.get(0).id);
+        assertTrue(orphaned.windows.get(0).desktop.get(0));
+        assertEquals("https://newer.example", orphaned.windows.get(1).urls.get(0));
+    }
+
+    @Test
+    public void loadOrphanedSecondaryWindows_emptyOrCorrupt_returnsEmpty() {
+        final TabPersistence.OrphanedWindows empty =
+                TabPersistence.loadOrphanedSecondaryWindows(ctx, java.util.Collections.emptySet());
+        assertTrue(empty.isEmpty());
+
+        tabsPrefs().edit().putString("secondary_windows_json", "{broken").commit();
+        final TabPersistence.OrphanedWindows corrupt =
+                TabPersistence.loadOrphanedSecondaryWindows(ctx, java.util.Collections.emptySet());
+        assertTrue(corrupt.isEmpty());
+    }
 }

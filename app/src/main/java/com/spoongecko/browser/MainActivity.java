@@ -96,6 +96,7 @@ public class MainActivity extends Activity
     private static final String KEY_GROUPS_TITLE = "tab_groups_title_v3";
     private static final String KEY_GROUPS_COLOR = "tab_groups_color_v3";
     private static final String KEY_GROUPS_COLLAPSED = "tab_groups_collapsed_v3";
+    private static final String KEY_SECONDARY_WINDOW_KEY = "secondary_window_key_v1";
     /**
      * [TTLE] A saved-instance Bundle is shipped through a Binder transaction
      * when the activity stops ("activityStopped"), and that transaction is
@@ -172,6 +173,8 @@ public class MainActivity extends Activity
     private static MainActivity translatorOwner;
     private static MainActivity extensionOwner;
     private final int windowId = NEXT_WINDOW_ID.getAndIncrement();
+    /** [WINDOW] Persistent storage key for secondary windows; null for the main window. */
+    private String secondaryWindowKey;
 
     private TabManager tabManager;
     private GeckoView geckoView;
@@ -395,6 +398,13 @@ public class MainActivity extends Activity
         // [WINDOW] Written down before anything else, so every later step can tell whether this is
         // the first window of the process (the only one that tidies up after a previous run).
         final boolean firstWindow = WINDOWS.isEmpty();
+        if (!ownsSavedTabs()) {
+            final String savedKey = savedInstanceState != null
+                    ? savedInstanceState.getString(KEY_SECONDARY_WINDOW_KEY) : null;
+            secondaryWindowKey = (savedKey != null && !savedKey.isEmpty())
+                    ? savedKey
+                    : java.util.UUID.randomUUID().toString();
+        }
         WINDOWS.add(this);
 
         // [C5] If the previous run crashed, show its stack trace first so it
@@ -1240,12 +1250,14 @@ public class MainActivity extends Activity
         // [WINDOW] The saved tabs belong to the main window. A window opened with "New window"
         // starts empty instead, or its tabs would be the main window's tabs opened a second time.
         if (ownsSavedTabs()) {
+            boolean hasMainTabs = false;
+            int active = 0;
             TabPersistence.Restored disk = TabPersistence.load(this);
             if (!disk.states.isEmpty()) {
                 for (TabPersistence.SavedGroup sg : disk.groups) {
                     tabManager.restoreGroup(sg.id, sg.title, sg.colorIndex, sg.collapsed);
                 }
-                final int active = clampIndex(disk.activeIndex, disk.states.size());
+                active = clampIndex(disk.activeIndex, disk.states.size());
                 for (int i = 0; i < disk.states.size(); i++) {
                     addRestoredTab(disk.states.get(i), disk.urls.get(i), disk.titles.get(i),
                             !LAZY_TAB_RESTORE || i == active,
@@ -1253,11 +1265,84 @@ public class MainActivity extends Activity
                             i < disk.groupIds.size() ? disk.groupIds.get(i) : "",
                             i < disk.keepWarm.size() && disk.keepWarm.get(i));
                 }
+                hasMainTabs = true;
+            }
+
+            final TabPersistence.OrphanedWindows orphaned =
+                    TabPersistence.loadOrphanedSecondaryWindows(this, getActiveSecondaryWindowKeys());
+            int restoredSecondaryCount = 0;
+            int firstSecondaryActive = -1;
+            if (!orphaned.isEmpty()) {
+                for (TabPersistence.Restored win : orphaned.windows) {
+                    final java.util.Set<String> keptGroupIds = new java.util.HashSet<>();
+                    final List<Integer> keptIndices = new ArrayList<>();
+                    for (int i = 0; i < win.states.size(); i++) {
+                        final GeckoSession.SessionState st = win.states.get(i);
+                        final String url = i < win.urls.size() ? win.urls.get(i) : "";
+                        if (st == null && (url == null || url.trim().isEmpty())) {
+                            continue;
+                        }
+                        keptIndices.add(i);
+                        final String gid = i < win.groupIds.size() ? win.groupIds.get(i) : "";
+                        if (gid != null && !gid.isEmpty()) {
+                            keptGroupIds.add(gid);
+                        }
+                    }
+                    if (keptIndices.isEmpty()) continue;
+                    for (TabPersistence.SavedGroup sg : win.groups) {
+                        if (keptGroupIds.contains(sg.id) && tabManager.getGroup(sg.id) == null) {
+                            tabManager.restoreGroup(sg.id, sg.title, sg.colorIndex, sg.collapsed);
+                        }
+                    }
+                    final int clampedWinActive = clampIndex(win.activeIndex, win.states.size());
+                    final boolean isFirstRestoredWindow = (restoredSecondaryCount == 0);
+                    for (int keptIdx : keptIndices) {
+                        final int newTabIndex = tabManager.count();
+                        if (firstSecondaryActive < 0) firstSecondaryActive = newTabIndex;
+                        if (!hasMainTabs && isFirstRestoredWindow && keptIdx == clampedWinActive) {
+                            firstSecondaryActive = newTabIndex;
+                        }
+                        addRestoredTab(
+                                win.states.get(keptIdx),
+                                keptIdx < win.urls.size() ? win.urls.get(keptIdx) : "",
+                                keptIdx < win.titles.size() ? win.titles.get(keptIdx) : "",
+                                !LAZY_TAB_RESTORE,
+                                keptIdx < win.desktop.size() && win.desktop.get(keptIdx),
+                                keptIdx < win.groupIds.size() ? win.groupIds.get(keptIdx) : "",
+                                keptIdx < win.keepWarm.size() && win.keepWarm.get(keptIdx));
+                        restoredSecondaryCount++;
+                    }
+                }
+            }
+
+            if (hasMainTabs || restoredSecondaryCount > 0) {
                 tabManager.pruneEmptyGroups();
+                if (!hasMainTabs && firstSecondaryActive >= 0) {
+                    active = clampIndex(firstSecondaryActive, tabManager.count());
+                } else {
+                    active = clampIndex(active, tabManager.count());
+                }
                 tabManager.switchTo(active);
                 screen.showHomePanel(isActiveTabEmpty());
                 updateTabGroupBar();
+                if (!orphaned.isEmpty()) {
+                    TabPersistence.saveAndClearSecondaryWindows(this, tabManager, orphaned.keys);
+                }
+                if (restoredSecondaryCount > 0) {
+                    android.widget.Toast.makeText(
+                            this,
+                            getResources().getQuantityString(
+                                    R.plurals.restored_closed_windows_tabs,
+                                    restoredSecondaryCount,
+                                    restoredSecondaryCount),
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
                 return;
+            }
+            if (!orphaned.isEmpty()) {
+                for (String key : orphaned.keys) {
+                    TabPersistence.removeSecondary(this, key);
+                }
             }
         }
         // [INCOGNITO] "New incognito window": the first tab of the new window is an incognito tab.
@@ -2596,8 +2681,12 @@ public class MainActivity extends Activity
      */
     @Override
     public void persistAllTabs() {
-        if (destroying || !ownsSavedTabs()) return;   // [WINDOW] a new window never writes the saved tabs
-        TabPersistence.saveSoon(this, tabManager);
+        if (destroying) return;
+        if (ownsSavedTabs()) {
+            TabPersistence.saveSoon(this, tabManager);
+        } else if (secondaryWindowKey != null) {
+            TabPersistence.saveSecondarySoon(this, secondaryWindowKey, tabManager);
+        }
     }
 
     /**
@@ -2606,8 +2695,22 @@ public class MainActivity extends Activity
      * tabs are skipped inside TabPersistence, so repeated calls are cheap.
      */
     private void persistAllTabsNow() {
-        if (!ownsSavedTabs()) return;   // [WINDOW] the saved tabs belong to the main window only
-        TabPersistence.save(this, tabManager);
+        if (ownsSavedTabs()) {
+            TabPersistence.save(this, tabManager);
+        } else if (secondaryWindowKey != null) {
+            TabPersistence.saveSecondary(this, secondaryWindowKey, tabManager);
+        }
+    }
+
+    private static java.util.Set<String> getActiveSecondaryWindowKeys() {
+        final java.util.Set<String> keys = new java.util.HashSet<>();
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && w.secondaryWindowKey != null) {
+                keys.add(w.secondaryWindowKey);
+            }
+        }
+        return keys;
     }
 
     @Override public void removeFlashGuard() { screen.removeFlashGuard(); }
@@ -4572,6 +4675,9 @@ public class MainActivity extends Activity
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        if (!ownsSavedTabs() && secondaryWindowKey != null) {
+            out.putString(KEY_SECONDARY_WINDOW_KEY, secondaryWindowKey);
+        }
         // [F13] Real data in the Bundle: string lists only (see TabPersistence
         // for why SessionState must not be parceled through a Bundle). This is
         // what brings the session back after the process is killed in the
@@ -4698,8 +4804,16 @@ public class MainActivity extends Activity
         final boolean lastWindow = WINDOWS.isEmpty();
         // [PERF] A queued coalesced save must not fire after the tabs below are
         // closed (it would otherwise be able to overwrite the saved tabs).
-        // [WINDOW] The queued save is the main window's; another window must not drop it.
-        if (ownsSavedTabs()) TabPersistence.cancelPendingSave();
+        // [WINDOW] The queued save is the main window's; secondary windows cancel their own
+        // and only clear their disk snapshot when intentionally closed (isFinishing()).
+        if (ownsSavedTabs()) {
+            TabPersistence.cancelPendingSave();
+        } else if (secondaryWindowKey != null) {
+            TabPersistence.cancelPendingSecondarySave(secondaryWindowKey);
+            if (isFinishing()) {
+                TabPersistence.removeSecondary(this, secondaryWindowKey);
+            }
+        }
         if (popups != null) popups.dismissAll();                
         if (tabSwitcher != null) tabSwitcher.dismiss();   // [TABS]    
         if (historyDialog != null) historyDialog.dismiss();   // [HISTORY]
