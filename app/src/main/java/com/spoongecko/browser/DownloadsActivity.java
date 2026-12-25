@@ -462,6 +462,55 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         dialogRef[0] = glassDialog(content);
     }
 
+    private void showRemoveConfirmation(DownloadEntry e) {
+        if (e == null || isFinishing() || isDestroyed()) return;
+        final boolean hasFile = e.status == DownloadEntry.Status.COMPLETED
+                && engine.isBackedFilePresent(e);
+
+        final LinearLayout content = dialogContent(20);
+        content.addView(BrowserDialogs.glassTitle(this, getString(R.string.dl_remove_title)));
+
+        final TextView msg = BrowserDialogs.glassMessage(this,
+                getString(hasFile
+                        ? R.string.dl_remove_message_with_file
+                        : R.string.dl_remove_message_list_only, e.fileName));
+        final LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = dp(8);
+        mlp.bottomMargin = dp(8);
+        content.addView(msg, mlp);
+
+        final Dialog[] dialogRef = new Dialog[1];
+        if (hasFile) {
+            final TextView deleteBothBtn = button(getString(R.string.dl_action_delete_from_device), true);
+            deleteBothBtn.setOnClickListener(v -> {
+                dialogRef[0].dismiss();
+                engine.removeEntry(e.id, true);
+            });
+            content.addView(deleteBothBtn);
+
+            final TextView listOnlyBtn = button(getString(R.string.dl_action_remove_from_list_only), false);
+            listOnlyBtn.setOnClickListener(v -> {
+                dialogRef[0].dismiss();
+                engine.removeEntry(e.id, false);
+            });
+            content.addView(listOnlyBtn);
+        } else {
+            final TextView removeBtn = button(getString(R.string.dl_action_remove_from_list), true);
+            removeBtn.setOnClickListener(v -> {
+                dialogRef[0].dismiss();
+                engine.removeEntry(e.id, false);
+            });
+            content.addView(removeBtn);
+        }
+
+        final TextView cancelBtn = button(getString(R.string.action_cancel), false);
+        cancelBtn.setOnClickListener(v -> dialogRef[0].dismiss());
+        content.addView(cancelBtn);
+
+        dialogRef[0] = glassDialog(content);
+    }
+
     private void addDetailRow(LinearLayout parent, String label, String value) {
         final TextView lbl = text(label, 0x66FFFFFF, 11, true);
         lbl.setPadding(0, dp(6), 0, 0);
@@ -636,7 +685,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             } else {
                 h.secondary.setImageResource(R.drawable.ic_delete);
                 h.secondary.setContentDescription("Remove " + e.fileName);
-                h.secondary.setOnClickListener(btn -> engine.removeEntry(e.id, false));
+                h.secondary.setOnClickListener(btn -> showRemoveConfirmation(e));
             }
 
             return v;

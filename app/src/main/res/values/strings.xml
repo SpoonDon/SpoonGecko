@@ -303,6 +303,12 @@
     <string name="dl_empty">No downloads yet.\nFiles you save from web pages or add with + appear here.</string>
     <string name="dl_delete_title">Delete file?</string>
     <string name="dl_delete_message">Delete \"%1$s\" from device storage?</string>
+    <string name="dl_remove_title">Remove download?</string>
+    <string name="dl_remove_message_with_file">Remove \"%1$s\" only from the list, or also delete the file from your device?</string>
+    <string name="dl_remove_message_list_only">Remove \"%1$s\" from your downloads list?</string>
+    <string name="dl_action_remove_from_list">Remove from list</string>
+    <string name="dl_action_remove_from_list_only">Remove from list only</string>
+    <string name="dl_action_delete_from_device">Delete file &amp; entry</string>
     <string name="dl_badge_file">FILE</string>
     <string name="cd_dl_action">Download action</string>
     <string name="cd_dl_more">More download action</string>
