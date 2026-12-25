@@ -292,6 +292,9 @@ public class MainActivity extends Activity
     /** [PERF] Cached toolbar chrome state to avoid re-applying identical insets/backgrounds on resume. */
     private Boolean appliedBottomToolbar;
     private Boolean appliedPrivateChrome;
+    /** [PERF] Cached root bounds to skip full re-layout/insets on multi-window focus taps. */
+    private int lastSyncedWindowWidthPx = -1;
+    private int lastSyncedWindowHeightPx = -1;
     /** [MEDIA] The tab that was active before the current one (its priority is lowered on a switch). */
     private Tab lastActiveTab;
 
@@ -1998,16 +2001,45 @@ public class MainActivity extends Activity
         return switcherOpen ? Math.max(budget, 8) : budget;
     }
 
-    private int maxHighPriorityTabs(BrowserSettings.RamPersistenceMode mode,
-                                    MemorySnapshot snap, boolean foreground) {
-        if (snap.lowMemory || mode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
+    static int computeMaxHighPriorityTabs(BrowserSettings.RamPersistenceMode mode,
+                                          boolean lowMemory,
+                                          boolean lowRamTier,
+                                          boolean systemTight,
+                                          boolean foreground,
+                                          int visibleWindowCount) {
+        if (lowMemory || mode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
             return 1;
         }
-        final boolean constrained = snap.lowRamTier || snap.systemTight;
+        // When multiple windows are visible side-by-side, cap each window to its active tab
+        // so background tabs in one window do not compete with the visible page in another.
+        if (visibleWindowCount > 1) {
+            return 1;
+        }
+        final boolean constrained = lowRamTier || systemTight;
         if (mode == BrowserSettings.RamPersistenceMode.AGGRESSIVE) {
             return foreground ? (constrained ? 2 : 3) : (constrained ? 1 : 2);
         }
         return foreground ? (constrained ? 1 : 2) : 1;
+    }
+
+    private static int countVisibleWindows() {
+        int count = 0;
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && w.isTabForegrounded()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void refreshOtherWindowPriorities() {
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && w != this && !w.destroying && w.tabManager != null) {
+                w.refreshWindowTabPriorities();
+            }
+        }
     }
 
     private void armBackgroundPriorityHold() {
@@ -2110,23 +2142,30 @@ public class MainActivity extends Activity
             }
             final BrowserSettings.RamPersistenceMode mode =
                     BrowserSettings.getRamPersistenceMode(this);
-            final MemorySnapshot snap = MemorySnapshot.capture(this);
-            final int maxHigh = maxHighPriorityTabs(mode, snap, foreground);
-            if (maxHigh > prioritized.size()) {
-                final List<Tab> mru = new ArrayList<>();
-                for (Tab candidate : tabs) {
-                    if (candidate != null
-                            && candidate != active
-                            && !candidate.awaitingOpen
-                            && candidate.session != null
-                            && candidate.session.isOpen()) {
-                        mru.add(candidate);
+            final int visibleWindows = countVisibleWindows();
+            if (visibleWindows <= 1
+                    && mode != BrowserSettings.RamPersistenceMode.BATTERY_SAVER
+                    && tabs.size() > 1) {
+                final MemorySnapshot snap = MemorySnapshot.capture(this);
+                final int maxHigh = computeMaxHighPriorityTabs(
+                        mode, snap.lowMemory, snap.lowRamTier, snap.systemTight,
+                        foreground, visibleWindows);
+                if (maxHigh > prioritized.size()) {
+                    final List<Tab> mru = new ArrayList<>();
+                    for (Tab candidate : tabs) {
+                        if (candidate != null
+                                && candidate != active
+                                && !candidate.awaitingOpen
+                                && candidate.session != null
+                                && candidate.session.isOpen()) {
+                            mru.add(candidate);
+                        }
                     }
-                }
-                mru.sort((a, b) -> Long.compare(b.lastUsedAt, a.lastUsedAt));
-                final int remaining = maxHigh - prioritized.size();
-                for (int i = 0; i < Math.min(remaining, mru.size()); i++) {
-                    prioritized.add(mru.get(i));
+                    mru.sort((a, b) -> Long.compare(b.lastUsedAt, a.lastUsedAt));
+                    final int remaining = maxHigh - prioritized.size();
+                    for (int i = 0; i < Math.min(remaining, mru.size()); i++) {
+                        prioritized.add(mru.get(i));
+                    }
                 }
             }
         }
@@ -4258,13 +4297,16 @@ public class MainActivity extends Activity
         if (extensionOwner != this) {
             ExtensionManager.get().dismissExtensionMenu();
             ExtensionManager.get().setHost(this);
-            ExtensionManager.get().attachToolbar(extensionActions);
+            final Tab current = tabManager.getActiveTab();
+            final boolean willSyncSession = current != null && !current.awaitingOpen && current.session.isOpen();
+            if (willSyncSession) {
+                ExtensionManager.get().registerToolbar(extensionActions);
+                ExtensionManager.get().syncActiveSession(current.session);
+            } else {
+                ExtensionManager.get().attachToolbar(extensionActions);
+            }
             extensionOwner = this;
             claimedExtension = true;
-            final Tab current = tabManager.getActiveTab();
-            if (current != null && !current.awaitingOpen && current.session.isOpen()) {
-                ExtensionManager.get().syncActiveSession(current.session);
-            }
         }
         return claimedExtension;
     }
@@ -4302,14 +4344,36 @@ public class MainActivity extends Activity
         }
         updateIncognitoLockUi();
         if (forceRedraw && screen != null) {
+            recordCurrentWindowBounds();
             screen.refreshAfterWindowChange();
         }
+    }
+
+    private void recordCurrentWindowBounds() {
+        final View root = findViewById(R.id.root);
+        if (root == null) return;
+        final int w = root.getWidth();
+        final int h = root.getHeight();
+        if (w > 0 && h > 0) {
+            lastSyncedWindowWidthPx = w;
+            lastSyncedWindowHeightPx = h;
+        }
+    }
+
+    private boolean hasWindowBoundsChanged() {
+        final View root = findViewById(R.id.root);
+        if (root == null) return true;
+        final int w = root.getWidth();
+        final int h = root.getHeight();
+        if (w <= 0 || h <= 0) return true;
+        return w != lastSyncedWindowWidthPx || h != lastSyncedWindowHeightPx;
     }
 
     @Override protected void onStart() {
         super.onStart();
         started = true;
         syncVisibleWindowState(true);
+        refreshOtherWindowPriorities();
     }
 
     @Override
@@ -4318,6 +4382,7 @@ public class MainActivity extends Activity
         if (destroying || isFinishing() || isDestroyed()) return;
         if (started) {
             syncVisibleWindowState(true);
+            refreshOtherWindowPriorities();
             if (geckoView != null) {
                 geckoView.post(() -> {
                     if (started && !destroying && !isFinishing() && !isDestroyed()) {
@@ -4334,7 +4399,7 @@ public class MainActivity extends Activity
         if (destroying || isFinishing() || isDestroyed()) return;
         if (isTopResumedActivity) {
             ensureActiveForPopup();
-            syncVisibleWindowState(true);
+            syncVisibleWindowState(hasWindowBoundsChanged());
         } else if (started && isInMultiWindowMode()) {
             syncVisibleWindowState(false);
         }
@@ -4501,6 +4566,7 @@ public class MainActivity extends Activity
             refreshWindowTabPriorities();
         }
         MediaPlaybackController.get().onAppBackgrounded();
+        refreshOtherWindowPriorities();
         super.onStop();
     }
 

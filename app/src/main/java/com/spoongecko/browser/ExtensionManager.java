@@ -1360,12 +1360,17 @@ public final class ExtensionManager {
     // Toolbar
     // ------------------------------------------------------------------
 
-    public void attachToolbar(LinearLayout container) {
+    public void registerToolbar(LinearLayout container) {
         if (container == null) return;
         pruneToolbarContainers();
         if (!toolbarContainers.contains(container)) {
             toolbarContainers.add(container);
         }
+    }
+
+    public void attachToolbar(LinearLayout container) {
+        if (container == null) return;
+        registerToolbar(container);
         rebuildToolbar();
     }
 
