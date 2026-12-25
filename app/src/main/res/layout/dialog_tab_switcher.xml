@@ -376,6 +376,23 @@
                         android:visibility="gone" />
 
                     <TextView
+                        android:id="@+id/ts_sel_reopen_mode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="6dp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:gravity="center"
+                        android:text="@string/tab_switcher_to_incognito"
+                        android:textColor="@color/glass_incognito_accent_text"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:background="@drawable/bg_glass_tab_button_incognito"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:visibility="gone" />
+
+                    <TextView
                         android:id="@+id/ts_sel_close"
                         android:layout_width="wrap_content"
                         android:layout_height="48dp"

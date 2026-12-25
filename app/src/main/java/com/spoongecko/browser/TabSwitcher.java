@@ -83,6 +83,8 @@ public final class TabSwitcher {
         void closeAllTabsAndExit();
         void bookmarkTabGroup(TabGroup group);
         void restoreClosedGroup(TabManager.ClosedGroupUndo undo);
+        default boolean hasLockedPrivateTabs() { return false; }
+        default void reopenTabsInMode(List<Tab> tabs, boolean targetPrivate, boolean closeOriginals) {}
     }
 
     private final Activity activity;
@@ -122,6 +124,7 @@ public final class TabSwitcher {
     private TextView selNewGroupBtn;
     private TextView selAddGroupBtn;
     private TextView selUngroupBtn;
+    private TextView selReopenModeBtn;
     private TextView selCloseBtn;
 
     private View activeCardView;
@@ -360,6 +363,7 @@ public final class TabSwitcher {
         selNewGroupBtn = d.findViewById(R.id.ts_sel_new_group);
         selAddGroupBtn = d.findViewById(R.id.ts_sel_add_group);
         selUngroupBtn = d.findViewById(R.id.ts_sel_ungroup);
+        selReopenModeBtn = d.findViewById(R.id.ts_sel_reopen_mode);
         selCloseBtn = d.findViewById(R.id.ts_sel_close);
 
         d.findViewById(R.id.ts_back).setOnClickListener(v -> {
@@ -411,6 +415,9 @@ public final class TabSwitcher {
         }
         if (selUngroupBtn != null) {
             selUngroupBtn.setOnClickListener(v -> ungroupSelection());
+        }
+        if (selReopenModeBtn != null) {
+            selReopenModeBtn.setOnClickListener(v -> reopenSelectionInOtherMode());
         }
         if (selCloseBtn != null) {
             selCloseBtn.setOnClickListener(v -> closeSelection());
@@ -468,6 +475,7 @@ public final class TabSwitcher {
                 selNewGroupBtn = null;
                 selAddGroupBtn = null;
                 selUngroupBtn = null;
+                selReopenModeBtn = null;
                 selCloseBtn = null;
                 activeCardView = null;
                 lastLayoutContentWidth = -1;
@@ -728,10 +736,38 @@ public final class TabSwitcher {
         if (selUngroupBtn != null) {
             selUngroupBtn.setVisibility(anyGrouped ? View.VISIBLE : View.GONE);
         }
+        if (selReopenModeBtn != null) {
+            final int reopenable = countReopenableTabs(selectedTabs);
+            final boolean showReopen = hasSel && selPrivate != null && reopenable > 0
+                    && !(selPrivate && host.hasLockedPrivateTabs());
+            selReopenModeBtn.setVisibility(showReopen ? View.VISIBLE : View.GONE);
+            if (showReopen) {
+                final boolean toPrivate = !selPrivate;
+                selReopenModeBtn.setText(toPrivate
+                        ? R.string.tab_switcher_to_incognito
+                        : R.string.tab_switcher_to_normal);
+                selReopenModeBtn.setTextColor(activity.getColor(toPrivate
+                        ? R.color.glass_incognito_accent_text
+                        : R.color.glass_text_primary));
+                selReopenModeBtn.setBackgroundResource(toPrivate
+                        ? R.drawable.bg_glass_tab_button_incognito
+                        : R.drawable.bg_glass_button);
+            }
+        }
         if (selCloseBtn != null) {
             selCloseBtn.setEnabled(hasSel);
             selCloseBtn.setAlpha(hasSel ? 1f : 0.4f);
         }
+    }
+
+    private static int countReopenableTabs(Iterable<Tab> tabs) {
+        int count = 0;
+        for (Tab t : tabs) {
+            if (t != null && MainActivity.safeWebUrl(t.url) != null) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private int privateTabCount() {
@@ -904,6 +940,39 @@ public final class TabSwitcher {
         }
         host.tabsEdited();
         exitSelectionMode();
+    }
+
+    private void reopenSelectionInOtherMode() {
+        if (selectedTabs.isEmpty()) return;
+        final List<Tab> targets = new ArrayList<>();
+        Boolean sourcePrivate = null;
+        for (Tab t : selectedTabs) {
+            if (t != null && MainActivity.safeWebUrl(t.url) != null) {
+                if (sourcePrivate == null) sourcePrivate = t.isPrivate;
+                if (t.isPrivate == sourcePrivate) {
+                    targets.add(t);
+                }
+            }
+        }
+        if (targets.isEmpty() || sourcePrivate == null) return;
+        confirmReopenTabsInMode(targets, !sourcePrivate, true);
+    }
+
+    private void confirmReopenTabsInMode(List<Tab> targets, boolean targetPrivate,
+                                         boolean fromSelection) {
+        showSubDialog(TabGroupDialogs.showReopenModeDialog(
+                activity,
+                targets.size(),
+                targetPrivate,
+                () -> {
+                    if (fromSelection) exitSelectionMode();
+                    host.reopenTabsInMode(targets, targetPrivate, true);
+                },
+                () -> {
+                    if (fromSelection) exitSelectionMode();
+                    host.reopenTabsInMode(targets, targetPrivate, false);
+                },
+                this::clearSubDialogRef));
     }
 
     private void closeSelection() {
@@ -1668,6 +1737,14 @@ public final class TabSwitcher {
                         tabManager.removeTabFromGroup(t);
                         host.tabsEdited();
                         refresh();
+                    }
+
+                    @Override public void onReopenInOtherMode() {
+                        if (MainActivity.safeWebUrl(t.url) == null) return;
+                        if (t.isPrivate && host.hasLockedPrivateTabs()) return;
+                        final List<Tab> one = new ArrayList<>();
+                        one.add(t);
+                        confirmReopenTabsInMode(one, !t.isPrivate, false);
                     }
                 },
                 this::clearSubDialogRef));

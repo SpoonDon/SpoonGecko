@@ -653,6 +653,10 @@ public class MainActivity extends Activity
             @Override public void closeAllTabsAndExit() { leaveWithNoTabs(); }
             @Override public void bookmarkTabGroup(TabGroup group) { bookmarkTabGroupInternal(group); }
             @Override public void restoreClosedGroup(TabManager.ClosedGroupUndo undo) { restoreClosedGroupInternal(undo); }
+            @Override public boolean hasLockedPrivateTabs() { return MainActivity.hasLockedPrivateTabs(MainActivity.this); }
+            @Override public void reopenTabsInMode(List<Tab> tabs, boolean targetPrivate, boolean closeOriginals) {
+                reopenTabsInModeInternal(tabs, targetPrivate, closeOriginals);
+            }
         });
 
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
@@ -1515,6 +1519,93 @@ public class MainActivity extends Activity
         persistAllTabs();
     }
 
+    private void reopenTabsInModeInternal(List<Tab> sources, boolean targetPrivate,
+                                          boolean closeOriginals) {
+        if (destroying || tabManager == null || sources == null || sources.isEmpty()) return;
+        final List<Tab> existing = tabManager.getTabs();
+        final List<Tab> valid = new ArrayList<>();
+        final List<String> urls = new ArrayList<>();
+        for (Tab src : sources) {
+            if (src == null || src.isPrivate == targetPrivate || !existing.contains(src)) {
+                continue;
+            }
+            final String url = safeWebUrl(src.url);
+            if (url == null) continue;
+            valid.add(src);
+            urls.add(url);
+        }
+        if (valid.isEmpty()) return;
+
+        if ((targetPrivate && hasLockedPrivateTabs(this))
+                || (!targetPrivate && IncognitoLockController.isLocked(this))) {
+            IncognitoLockController.requestUnlock(this, () -> {
+                onIncognitoUnlocked();
+                reopenTabsInModeInternal(valid, targetPrivate, closeOriginals);
+            }, null);
+            return;
+        }
+
+        final int lastIdx = valid.size() - 1;
+        Tab activatedNew = null;
+        String activatedUrl = null;
+        for (int i = 0; i < valid.size(); i++) {
+            final Tab src = valid.get(i);
+            final String url = urls.get(i);
+            final Tab created = tabManager.createTab(targetPrivate, false);
+            created.url = url;
+            created.title = src.title == null ? "" : src.title;
+            created.desktopMode = src.desktopMode;
+            DesktopMode.apply(created.session, created.desktopMode);
+            attachDelegates(created);
+            if (i == lastIdx) {
+                activatedNew = created;
+                activatedUrl = url;
+            } else {
+                created.reloadOnOpen = url;
+            }
+        }
+
+        if (activatedNew != null) {
+            final int newIdx = tabManager.getTabs().indexOf(activatedNew);
+            if (newIdx >= 0) {
+                tabManager.switchTo(newIdx);
+            }
+            openSessionIfNeeded(activatedNew);
+            activatedNew.pendingLoadUrl = activatedUrl;
+            activatedNew.failedUrl = null;
+            activatedNew.hasLoadError = false;
+            screen.showHomePanel(false);
+            activatedNew.session.loadUri(activatedUrl);
+        }
+
+        if (closeOriginals) {
+            for (Tab src : valid) {
+                final int at = tabManager.getTabs().indexOf(src);
+                if (at >= 0 && tabManager.count() > 1) {
+                    tabManager.closeTab(at);
+                }
+            }
+        }
+
+        tabManager.notifyTabsChanged();
+        tabManager.notifyActiveChanged();
+        updateTabCount();
+        updateToolbarState();
+        persistAllTabs();
+        if (tabSwitcher != null && tabSwitcher.isShowing()) {
+            tabSwitcher.refresh();
+        }
+        android.widget.Toast.makeText(
+                this,
+                getResources().getQuantityString(
+                        targetPrivate
+                                ? R.plurals.tab_reopened_incognito_toast
+                                : R.plurals.tab_reopened_normal_toast,
+                        valid.size(),
+                        valid.size()),
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
     /** The menu's "Home": a normal navigation to the blank home page (Back returns to the page). */
     private void goHome() {
         Tab t = tabManager.getActiveTab();
@@ -2275,6 +2366,24 @@ public class MainActivity extends Activity
     @Override public void onNewIncognitoTab() { newIncognitoTab(); }   // [INCOGNITO]
     @Override public void onNewWindow() { openNewWindow(false); }        // [WINDOW]
     @Override public void onNewIncognitoWindow() { openNewWindow(true); } // [WINDOW] + [INCOGNITO]
+    @Override public boolean canOpenCurrentTabInNewWindow() {
+        return activeTabWebUrl() != null;
+    }
+    @Override public void onOpenCurrentTabInNewWindow() {
+        final String url = activeTabWebUrl();
+        if (url != null) openNewWindow(false, url);
+    }
+    @Override public void onOpenCurrentTabInNewIncognitoWindow() {
+        final String url = activeTabWebUrl();
+        if (url != null) openNewWindow(true, url);
+    }
+    private String activeTabWebUrl() {
+        if (isActiveTabPrivacyLocked() || screen == null || screen.isHomePanelVisible()) {
+            return null;
+        }
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return t == null ? null : safeWebUrl(t.url);
+    }
     @Override public boolean canGoForward() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
         return !isActiveTabPrivacyLocked() && t != null && t.canGoForward;

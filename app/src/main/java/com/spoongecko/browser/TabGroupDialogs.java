@@ -43,6 +43,7 @@ final class TabGroupDialogs {
         void onRemoveFromGroup();
         default void onRearrangeTabs() {}
         default void onToggleKeepWarm() {}
+        default void onReopenInOtherMode() {}
     }
 
     private TabGroupDialogs() { }
@@ -422,6 +423,20 @@ final class TabGroupDialogs {
             }
         }
 
+        if (MainActivity.safeWebUrl(tab.url) != null
+                && !(tab.isPrivate && IncognitoLockController.isLocked(activity))) {
+            final boolean toPrivate = !tab.isPrivate;
+            addActionRow(activity, content,
+                    toPrivate ? R.drawable.ic_incognito : R.drawable.ic_new_tab,
+                    activity.getString(toPrivate
+                            ? R.string.tab_reopen_in_incognito
+                            : R.string.tab_reopen_in_normal),
+                    false, () -> {
+                        d.dismiss();
+                        if (callbacks != null) callbacks.onReopenInOtherMode();
+                    });
+        }
+
         addActionRow(activity, content, R.drawable.ic_lock,
                 activity.getString(tab.keepWarm
                         ? R.string.tab_keep_warm_disable
@@ -486,5 +501,80 @@ final class TabGroupDialogs {
         lp.topMargin = BrowserDialogs.dp(activity, 8);
         row.setOnClickListener(v -> onClick.run());
         parent.addView(row, lp);
+    }
+
+    static Dialog showReopenModeDialog(Activity activity,
+                                       int tabCount,
+                                       boolean targetPrivate,
+                                       Runnable onReplace,
+                                       Runnable onKeepOriginals,
+                                       Runnable onDismissTrack) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || tabCount <= 0) {
+            return null;
+        }
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(activity,
+                activity.getResources().getQuantityString(
+                        targetPrivate
+                                ? R.plurals.tab_reopen_incognito_title
+                                : R.plurals.tab_reopen_normal_title,
+                        tabCount, tabCount)));
+
+        final TextView msg = BrowserDialogs.glassMessage(activity,
+                activity.getString(targetPrivate
+                        ? R.string.tab_reopen_incognito_message
+                        : R.string.tab_reopen_normal_message));
+        final LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = BrowserDialogs.dp(activity, 8);
+        content.addView(msg, mlp);
+
+        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.86f);
+
+        final TextView replaceBtn = BrowserDialogs.glassButton(
+                activity,
+                activity.getString(R.string.tab_reopen_action_replace),
+                BrowserDialogs.BTN_PRIMARY);
+        if (targetPrivate) {
+            replaceBtn.setBackgroundResource(R.drawable.bg_glass_tab_button_incognito);
+            replaceBtn.setTextColor(activity.getColor(R.color.glass_incognito_accent_text));
+        }
+        final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 48));
+        rlp.topMargin = BrowserDialogs.dp(activity, 16);
+        replaceBtn.setOnClickListener(v -> {
+            d.dismiss();
+            if (onReplace != null) onReplace.run();
+        });
+        content.addView(replaceBtn, rlp);
+
+        final TextView keepBtn = BrowserDialogs.glassButton(
+                activity,
+                activity.getString(R.string.tab_reopen_action_keep),
+                BrowserDialogs.BTN_NEUTRAL);
+        final LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 48));
+        klp.topMargin = BrowserDialogs.dp(activity, 8);
+        keepBtn.setOnClickListener(v -> {
+            d.dismiss();
+            if (onKeepOriginals != null) onKeepOriginals.run();
+        });
+        content.addView(keepBtn, klp);
+
+        final TextView cancelBtn = BrowserDialogs.glassButton(
+                activity,
+                activity.getString(R.string.action_cancel),
+                BrowserDialogs.BTN_NEUTRAL);
+        final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 48));
+        clp.topMargin = BrowserDialogs.dp(activity, 8);
+        cancelBtn.setOnClickListener(v -> d.dismiss());
+        content.addView(cancelBtn, clp);
+
+        if (onDismissTrack != null) {
+            d.setOnDismissListener(x -> onDismissTrack.run());
+        }
+        d.show();
+        return d;
     }
 }

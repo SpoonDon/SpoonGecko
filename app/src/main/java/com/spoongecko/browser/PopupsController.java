@@ -43,6 +43,12 @@ public final class PopupsController {
         void onNewWindow();
         /** [WINDOW] [INCOGNITO] Another browser window whose first tab is an incognito tab. */
         void onNewIncognitoWindow();
+        /** [WINDOW] Whether the current tab has an openable web URL for a new window. */
+        default boolean canOpenCurrentTabInNewWindow() { return false; }
+        /** [WINDOW] Open the current tab's URL in a new browser window. */
+        default void onOpenCurrentTabInNewWindow() {}
+        /** [WINDOW] [INCOGNITO] Open the current tab's URL in a new incognito browser window. */
+        default void onOpenCurrentTabInNewIncognitoWindow() {}
         boolean canGoForward();
         void onForward();
         void onReload();
@@ -141,6 +147,14 @@ public final class PopupsController {
         addMenuItem(container, R.drawable.ic_incognito, "New incognito tab", null, false, false, host::onNewIncognitoTab);
         addMenuItem(container, R.drawable.ic_new_window, "New window", null, false, false, host::onNewWindow);
         addMenuItem(container, R.drawable.ic_incognito_window, "New incognito window", null, false, false, host::onNewIncognitoWindow);
+        if (host.canOpenCurrentTabInNewWindow()) {
+            addMenuItem(container, R.drawable.ic_new_window,
+                    activity.getString(R.string.menu_open_tab_new_window),
+                    null, false, false, host::onOpenCurrentTabInNewWindow);
+            addMenuItem(container, R.drawable.ic_incognito_window,
+                    activity.getString(R.string.menu_open_tab_new_incognito_window),
+                    null, false, false, host::onOpenCurrentTabInNewIncognitoWindow);
+        }
 
         addDivider(container);
 
@@ -197,7 +211,7 @@ public final class PopupsController {
         // [FIT] Measure items against the padded inner width and track visible window bounds
         // (excluding IME + system bars) so bottom-toolbar / keyboard transitions keep the menu
         // strictly framed inside bg_glass_dialog without items bleeding past the border.
-        final int baseMenuWidth = dp(272);
+        final int baseMenuWidth = dp(296);
         final int[] lastContentW = {-1};
         final int[] wanted = {0};
         final int[] lastPlacement = {-1, -1, -1, -1}; // x, y, w, h

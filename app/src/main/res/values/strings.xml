@@ -56,6 +56,30 @@
     <string name="tab_switcher_new_group">New group</string>
     <string name="tab_switcher_add_to_group">Add to group</string>
     <string name="tab_switcher_ungroup">Ungroup</string>
+    <string name="tab_switcher_to_incognito">To incognito</string>
+    <string name="tab_switcher_to_normal">To normal</string>
+    <string name="tab_reopen_in_incognito">Reopen in incognito</string>
+    <string name="tab_reopen_in_normal">Reopen in normal tab</string>
+    <plurals name="tab_reopen_incognito_title">
+        <item quantity="one">Reopen %1$d tab in incognito?</item>
+        <item quantity="other">Reopen %1$d tabs in incognito?</item>
+    </plurals>
+    <plurals name="tab_reopen_normal_title">
+        <item quantity="one">Reopen %1$d tab in normal mode?</item>
+        <item quantity="other">Reopen %1$d tabs in normal mode?</item>
+    </plurals>
+    <string name="tab_reopen_incognito_message">Opens fresh incognito copies and reloads their URLs. Existing history, cookies, and site data from normal tabs are not erased.</string>
+    <string name="tab_reopen_normal_message">These URLs will start saving to history and disk persistence after restarting.</string>
+    <string name="tab_reopen_action_replace">Reopen &amp; close</string>
+    <string name="tab_reopen_action_keep">Keep originals</string>
+    <plurals name="tab_reopened_incognito_toast">
+        <item quantity="one">Reopened %1$d tab in incognito</item>
+        <item quantity="other">Reopened %1$d tabs in incognito</item>
+    </plurals>
+    <plurals name="tab_reopened_normal_toast">
+        <item quantity="one">Reopened %1$d tab in normal mode</item>
+        <item quantity="other">Reopened %1$d tabs in normal mode</item>
+    </plurals>
     <string name="tab_switcher_close_selected">Close</string>
     <string name="tab_switcher_selected_count">%1$d selected</string>
     <string name="tab_group_default_name">Tab group</string>
@@ -324,6 +348,8 @@
 
     <!-- Open in another app -->
     <string name="menu_open_in_app">Open in another app</string>
+    <string name="menu_open_tab_new_window">Open tab in new window</string>
+    <string name="menu_open_tab_new_incognito_window">Open tab in incognito window</string>
     <string name="context_open_link_in_app">Open link in another app</string>
     <string name="open_in_app_title">Open in another app</string>
     <string name="open_in_app_section_supported">Supported apps</string>
