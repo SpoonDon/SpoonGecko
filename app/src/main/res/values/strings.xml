@@ -413,6 +413,11 @@
     <string name="pdf_print_open_failed">Could not open PDF in viewer app</string>
     <string name="pdf_print_viewer_title">Open PDF with</string>
     <string name="pdf_print_default_job">Web page</string>
+    <string name="pdf_print_headers_footers">Headers &amp; footers</string>
+    <string name="pdf_print_headers_footers_desc">Title, URL, date, and page numbers</string>
+    <string name="pdf_print_updating">Updating PDF\u2026</string>
+    <string name="settings_pdf_headers_footers_title">PDF headers &amp; footers</string>
+    <string name="settings_pdf_headers_footers_summary">Include page title, URL, date, and page numbers when printing or exporting PDFs</string>
 
     <!-- Extension filter list subscription links -->
     <string name="ext_sub_dialog_title">Filter list subscription</string>

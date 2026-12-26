@@ -59,6 +59,7 @@ public class SettingsActivity extends Activity {
     private Switch switchDefaultDesktop;
     private Switch switchBottomToolbar;
     private Switch switchPdfViewer;
+    private Switch switchPdfHeadersFooters;
     private Switch switchTabGroups;
     private View rowAutoGroupLinks;
     private Switch switchAutoGroupLinks;
@@ -128,6 +129,7 @@ public class SettingsActivity extends Activity {
         switchDefaultDesktop = findViewById(R.id.switch_default_desktop);
         switchBottomToolbar = findViewById(R.id.switch_bottom_toolbar);
         switchPdfViewer = findViewById(R.id.switch_pdf_viewer);
+        switchPdfHeadersFooters = findViewById(R.id.switch_pdf_headers_footers);
         switchTabGroups = findViewById(R.id.switch_tab_groups);
         rowAutoGroupLinks = findViewById(R.id.row_auto_group_links);
         switchAutoGroupLinks = findViewById(R.id.switch_auto_group_links);
@@ -170,6 +172,8 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setBottomToolbar(this, enabled));
         wireSwitchRow(R.id.row_pdf_viewer, switchPdfViewer, enabled ->
                 BrowserSettings.setPdfViewerEnabled(this, enabled));
+        wireSwitchRow(R.id.row_pdf_headers_footers, switchPdfHeadersFooters, enabled ->
+                BrowserSettings.setPdfHeadersFootersEnabled(this, enabled));
         wireSwitchRow(R.id.row_tab_groups, switchTabGroups, enabled ->
                 BrowserSettings.setTabGroupsEnabled(this, enabled));
         wireSwitchRow(R.id.row_auto_group_links, switchAutoGroupLinks, enabled ->
@@ -356,6 +360,9 @@ public class SettingsActivity extends Activity {
         setSwitchSilently(switchPdfViewer,
                 BrowserSettings.isPdfViewerEnabled(this),
                 enabled -> BrowserSettings.setPdfViewerEnabled(this, enabled));
+        setSwitchSilently(switchPdfHeadersFooters,
+                BrowserSettings.isPdfHeadersFootersEnabled(this),
+                enabled -> BrowserSettings.setPdfHeadersFootersEnabled(this, enabled));
         final boolean tabGroupsOn = BrowserSettings.isTabGroupsEnabled(this);
         setSwitchSilently(switchTabGroups,
                 tabGroupsOn,

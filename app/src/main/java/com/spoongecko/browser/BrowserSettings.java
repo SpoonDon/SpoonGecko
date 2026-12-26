@@ -38,6 +38,7 @@ final class BrowserSettings {
     private static final String KEY_RAM_PERSISTENCE_MODE = "pref_ram_persistence_mode";
     private static final String KEY_AUTO_DOWNLOAD_LINKS = "pref_auto_download_links";
     private static final String KEY_PDF_VIEWER = "pref_pdf_viewer";
+    private static final String KEY_PDF_HEADERS_FOOTERS = "pref_pdf_headers_footers";
     private static final String KEY_AUTOPLAY_POLICY = "pref_autoplay_policy";
     private static final String KEY_TRACKING_LEVEL = "pref_tracking_level";
     private static final String KEY_DOH_MODE = "pref_doh_mode";
@@ -479,6 +480,16 @@ final class BrowserSettings {
     static void setPdfViewerEnabled(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(KEY_PDF_VIEWER, enabled).apply();
         PdfSupport.setViewerEnabled(enabled);
+    }
+
+    static boolean isPdfHeadersFootersEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_PDF_HEADERS_FOOTERS, true);
+    }
+
+    static org.mozilla.geckoview.GeckoResult<Void> setPdfHeadersFootersEnabled(
+            Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_PDF_HEADERS_FOOTERS, enabled).apply();
+        return PdfSupport.applyHeadersFootersPref(enabled);
     }
 
     // Downloads

@@ -31,6 +31,27 @@ public class PdfAndTabGroupPureTest {
     }
 
     @Test
+    public void pdfSupport_mapsHeadersFootersPrefsForHideAndShow() {
+        final java.util.Map<String, String> hidden = PdfSupport.headersFootersPrefMap(false);
+        assertEquals(6, hidden.size());
+        assertEquals("", hidden.get(PdfSupport.PREF_PRINT_HEADER_LEFT));
+        assertEquals("", hidden.get(PdfSupport.PREF_PRINT_HEADER_CENTER));
+        assertEquals("", hidden.get(PdfSupport.PREF_PRINT_HEADER_RIGHT));
+        assertEquals("", hidden.get(PdfSupport.PREF_PRINT_FOOTER_LEFT));
+        assertEquals("", hidden.get(PdfSupport.PREF_PRINT_FOOTER_CENTER));
+        assertEquals("", hidden.get(PdfSupport.PREF_PRINT_FOOTER_RIGHT));
+
+        final java.util.Map<String, String> shown = PdfSupport.headersFootersPrefMap(true);
+        assertEquals(6, shown.size());
+        assertEquals("&T", shown.get(PdfSupport.PREF_PRINT_HEADER_LEFT));
+        assertEquals("", shown.get(PdfSupport.PREF_PRINT_HEADER_CENTER));
+        assertEquals("&U", shown.get(PdfSupport.PREF_PRINT_HEADER_RIGHT));
+        assertEquals("&PT", shown.get(PdfSupport.PREF_PRINT_FOOTER_LEFT));
+        assertEquals("", shown.get(PdfSupport.PREF_PRINT_FOOTER_CENTER));
+        assertEquals("&D", shown.get(PdfSupport.PREF_PRINT_FOOTER_RIGHT));
+    }
+
+    @Test
     public void tabGroup_clampsColorsSanitizesTitlesAndSuggestsHosts() {
         assertEquals(0, TabGroup.clampColorIndex(-1));
         assertEquals(0, TabGroup.clampColorIndex(99));
