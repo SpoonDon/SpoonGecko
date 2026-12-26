@@ -60,4 +60,56 @@ public class DataUriAndErrorPageTest {
         assertTrue(html.contains("href=\"https://192.168.1.1/status\""));
         assertTrue(html.contains("Continue to 192.168.1.1 (unsafe)"));
     }
+
+    @Test
+    public void errorPageHtml_publicCertErrorUsesCollapsedSessionOnlyOverride() {
+        final ErrorPageHtml.Model pub = new ErrorPageHtml.Model();
+        pub.title = "Connection isn\u2019t private";
+        pub.failedUrl = "https://www.psc.wb.gov.in/";
+        pub.offerProceed = true;
+        pub.proceedInAdvanced = true;
+        pub.proceedAllowRemember = false;
+        pub.proceedHost = "www.psc.wb.gov.in";
+
+        final String html = ErrorPageHtml.render(pub);
+        assertTrue(html.contains("<details class=\"adv\"><summary>Advanced</summary>"));
+        assertTrue(html.contains("Continue to www.psc.wb.gov.in for this session (unsafe)"));
+        assertFalse(html.contains("Remember this certificate for this device"));
+        assertTrue(html.contains("role=\"dialog\""));
+        assertTrue(html.contains("I understand the risks and want to continue"));
+        assertTrue(html.contains("id=\"ok\" disabled"));
+        assertTrue(html.contains("var temp=k?!k.checked:true;"));
+    }
+
+    @Test
+    public void errorPageHtml_httpsOnlyConfirmAltRequiresAcknowledgment() {
+        final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
+        m.title = "Secure connection isn\u2019t available";
+        m.altUrl = "http://example.org/";
+        m.altLabel = "Continue to HTTP site (unencrypted)";
+        m.confirmAlt = true;
+        m.confirmTitle = "Open unencrypted HTTP site?";
+        m.confirmRisks.add("No encryption <script>alert(1)</script>");
+
+        final String html = ErrorPageHtml.render(m);
+        assertTrue(html.contains("id=\"alt\""));
+        assertTrue(html.contains("Open unencrypted HTTP site?"));
+        assertTrue(html.contains("No encryption &lt;script&gt;alert(1)&lt;/script&gt;"));
+        assertFalse(html.contains("<script>alert(1)</script>"));
+        assertTrue(html.contains("alt.addEventListener('click',function(ev){ev.preventDefault();openCfm('alt');});"));
+    }
+
+    @Test
+    public void errorPageHtml_infoBoxRendersEscapedItemsWithoutBypass() {
+        final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
+        m.title = "Connection isn\u2019t private";
+        m.infoTitle = "Ways this might be resolved";
+        m.infoItems.add("Check date & time <b>now</b>");
+
+        final String html = ErrorPageHtml.render(m);
+        assertTrue(html.contains("<div class=\"bx\"><h2>Ways this might be resolved</h2>"));
+        assertTrue(html.contains("<li>Check date &amp; time &lt;b&gt;now&lt;/b&gt;</li>"));
+        assertFalse(html.contains("id=\"g\""));
+        assertFalse(html.contains("id=\"cfm\""));
+    }
 }

@@ -5098,7 +5098,8 @@ public class MainActivity extends Activity
         final LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setBackgroundResource(R.drawable.bg_chip);
+        statusRow.setBackgroundResource(
+                (isHttp && !isLocal) ? R.drawable.bg_status_banner_warn : R.drawable.bg_status_banner);
         final int pad = BrowserDialogs.dp(this, 12);
         statusRow.setPadding(pad, BrowserDialogs.dp(this, 10), pad, BrowserDialogs.dp(this, 10));
         final LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
@@ -5119,7 +5120,8 @@ public class MainActivity extends Activity
         statusLabel.setTextColor(statusColor);
         statusLabel.setTextSize(13.5f);
         statusLabel.setTypeface(null, Typeface.BOLD);
-        statusRow.addView(statusLabel);
+        statusRow.addView(statusLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView etpLabel = BrowserDialogs.glassMessage(
                 this,

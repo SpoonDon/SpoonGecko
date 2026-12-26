@@ -196,6 +196,7 @@ public final class ExtensionManager {
                     // --- WebExtensions ---
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs
                     .extensionsProcessEnabled(true)  // run extensions in their own process
+                    .enterpriseRootsEnabled(true)    // trust root CAs from Android's OS store
                     .configFilePath(getGeckoRuntimeConfig(app))
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);

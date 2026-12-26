@@ -200,7 +200,7 @@
     <string name="site_info_reenable_https">Require HTTPS again</string>
     <string name="site_info_clear_data">Clear cookies &amp; site data</string>
     <string name="site_info_data_cleared">Cleared cookies and site data for %1$s</string>
-    <string name="site_info_privacy_settings">Privacy &amp; security settings</string>
+    <string name="site_info_privacy_settings">Privacy settings</string>
     <string name="site_info_manage_permissions">Permissions &amp; site settings</string>
 
     <!-- Site Permissions & Per-Site Settings -->
@@ -221,7 +221,7 @@
     <string name="site_settings_state_default">Default</string>
     <string name="site_settings_state_allow">Allow</string>
     <string name="site_settings_state_block">Block</string>
-    <string name="site_settings_reset_host">Reset site settings</string>
+    <string name="site_settings_reset_host">Reset site</string>
     <string name="site_settings_reset_done">Reset settings for %1$s</string>
     <string name="site_settings_clear_all">Clear all</string>
     <string name="site_settings_clear_all_confirm_title">Clear all site settings?</string>

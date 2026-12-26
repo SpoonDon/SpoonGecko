@@ -130,15 +130,18 @@ public final class BrowserDialogs {
         b.setText(label);
         b.setGravity(Gravity.CENTER);
         b.setTextSize(13.5f);
+        b.setMaxLines(2);
+        b.setEllipsize(TextUtils.TruncateAt.END);
         b.setTypeface(b.getTypeface(), Typeface.BOLD);
         b.setClickable(true);
         b.setFocusable(true);
         b.setMinHeight(dp(ctx, 48));
-        final int ph = dp(ctx, 14);
-        b.setPadding(ph, 0, ph, 0);
+        final int ph = dp(ctx, 12);
+        final int pv = dp(ctx, 6);
+        b.setPadding(ph, pv, ph, pv);
         if (style == BTN_PRIMARY) {
             b.setTextColor(0xFF93C5FD);
-            b.setBackgroundResource(R.drawable.bg_chip_selected);
+            b.setBackgroundResource(R.drawable.bg_glass_button_blue);
         } else if (style == BTN_DANGER) {
             b.setTextColor(0xFFFF5E54);
             b.setBackgroundResource(R.drawable.bg_glass_button_red);
@@ -152,6 +155,7 @@ public final class BrowserDialogs {
     static LinearLayout glassButtonRow(Context ctx, View negativeOrSecondary, View positiveOrPrimary) {
         final LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setBaselineAligned(false);
         final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = dp(ctx, 16);
@@ -159,13 +163,13 @@ public final class BrowserDialogs {
 
         if (negativeOrSecondary != null) {
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(ctx, 48), 1f);
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             if (positiveOrPrimary != null) lp.setMarginEnd(dp(ctx, 6));
             row.addView(negativeOrSecondary, lp);
         }
         if (positiveOrPrimary != null) {
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(ctx, 48), 1f);
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             if (negativeOrSecondary != null) lp.setMarginStart(dp(ctx, 6));
             row.addView(positiveOrPrimary, lp);
         }

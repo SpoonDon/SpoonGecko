@@ -2,13 +2,14 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.res.ColorStateList;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -86,14 +87,18 @@ final class SiteSettingsDialogs {
             for (int i = 0; i < hosts.size(); i++) {
                 final String host = hosts.get(i);
                 final LinearLayout row = new LinearLayout(activity);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setBackgroundResource(R.drawable.bg_glass_row_selector);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackgroundResource(R.drawable.bg_glass_menu_item);
                 row.setClickable(true);
                 row.setFocusable(true);
-                final int ph = BrowserDialogs.dp(activity, 12);
+                final int ph = BrowserDialogs.dp(activity, 10);
                 final int pv = BrowserDialogs.dp(activity, 10);
                 row.setPadding(ph, pv, ph, pv);
                 row.setMinimumHeight(BrowserDialogs.dp(activity, 52));
+
+                final LinearLayout textCol = new LinearLayout(activity);
+                textCol.setOrientation(LinearLayout.VERTICAL);
 
                 final TextView hostTv = new TextView(activity);
                 hostTv.setText(host);
@@ -102,7 +107,7 @@ final class SiteSettingsDialogs {
                 hostTv.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
                 hostTv.setSingleLine(true);
                 hostTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                row.addView(hostTv);
+                textCol.addView(hostTv);
 
                 final String summary = SitePermissionsStore.summaryForHost(activity, host, false);
                 if (!summary.isEmpty()) {
@@ -111,11 +116,25 @@ final class SiteSettingsDialogs {
                     subTv.setTextColor(0xA6FFFFFF);
                     subTv.setTextSize(12f);
                     subTv.setTypeface(BrowserDialogs.interTypeface(activity));
+                    subTv.setMaxLines(2);
+                    subTv.setEllipsize(TextUtils.TruncateAt.END);
                     final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     slp.topMargin = BrowserDialogs.dp(activity, 2);
-                    row.addView(subTv, slp);
+                    textCol.addView(subTv, slp);
                 }
+
+                final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                tlp.setMarginEnd(BrowserDialogs.dp(activity, 10));
+                row.addView(textCol, tlp);
+
+                final ImageView chevron = new ImageView(activity);
+                chevron.setImageResource(R.drawable.ic_chevron_right);
+                chevron.setColorFilter(0x80FFFFFF, PorterDuff.Mode.SRC_IN);
+                chevron.setContentDescription(null);
+                row.addView(chevron, new LinearLayout.LayoutParams(
+                        BrowserDialogs.dp(activity, 18), BrowserDialogs.dp(activity, 18)));
 
                 row.setOnClickListener(v -> showSiteSettings(host, false, null, () -> {
                     render[0].run();
@@ -227,6 +246,10 @@ final class SiteSettingsDialogs {
             chip.setText(activity.getString(deskLabels[i]));
             chip.setGravity(Gravity.CENTER);
             chip.setTextSize(12.5f);
+            chip.setSingleLine(true);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            final int cph = BrowserDialogs.dp(activity, 8);
+            chip.setPadding(cph, 0, cph, 0);
             chip.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
             chip.setClickable(true);
             chip.setFocusable(true);
@@ -251,7 +274,7 @@ final class SiteSettingsDialogs {
             final LinearLayout httpsRow = new LinearLayout(activity);
             httpsRow.setOrientation(LinearLayout.HORIZONTAL);
             httpsRow.setGravity(Gravity.CENTER_VERTICAL);
-            httpsRow.setBackgroundResource(R.drawable.bg_chip);
+            httpsRow.setBackgroundResource(R.drawable.bg_status_banner_warn);
             final int hp = BrowserDialogs.dp(activity, 12);
             httpsRow.setPadding(hp, BrowserDialogs.dp(activity, 8), BrowserDialogs.dp(activity, 8), BrowserDialogs.dp(activity, 8));
             final LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
@@ -263,13 +286,17 @@ final class SiteSettingsDialogs {
             httpsTv.setText(activity.getString(R.string.site_settings_https_exception_title));
             httpsTv.setTextColor(0xFFF59E0B);
             httpsTv.setTextSize(12.5f);
-            httpsRow.addView(httpsTv, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            final LinearLayout.LayoutParams htlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            htlp.setMarginEnd(BrowserDialogs.dp(activity, 10));
+            httpsRow.addView(httpsTv, htlp);
 
             final TextView revokeBtn = BrowserDialogs.glassButton(
                     activity, activity.getString(R.string.site_settings_https_require),
                     BrowserDialogs.BTN_PRIMARY);
             revokeBtn.setTextSize(12f);
+            revokeBtn.setSingleLine(true);
+            revokeBtn.setEllipsize(TextUtils.TruncateAt.END);
             revokeBtn.setOnClickListener(v -> {
                 HttpsOnlyController.disallowHostForSession(host, isPrivate);
                 httpsRow.setVisibility(View.GONE);
@@ -301,10 +328,10 @@ final class SiteSettingsDialogs {
             final LinearLayout row = new LinearLayout(activity);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setBackgroundResource(R.drawable.bg_glass_row_selector);
+            row.setBackgroundResource(R.drawable.bg_glass_menu_item);
             row.setClickable(true);
             row.setFocusable(true);
-            row.setMinimumHeight(BrowserDialogs.dp(activity, 48));
+            row.setMinimumHeight(BrowserDialogs.dp(activity, 50));
             final int rp = BrowserDialogs.dp(activity, 8);
             row.setPadding(rp, BrowserDialogs.dp(activity, 6), rp, BrowserDialogs.dp(activity, 6));
 
@@ -313,17 +340,21 @@ final class SiteSettingsDialogs {
             labelTv.setTextColor(0xF0FFFFFF);
             labelTv.setTextSize(14f);
             labelTv.setTypeface(BrowserDialogs.interTypeface(activity));
-            row.addView(labelTv, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            final LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            llp.setMarginEnd(BrowserDialogs.dp(activity, 12));
+            row.addView(labelTv, llp);
 
             final TextView badge = new TextView(activity);
             badge.setTextSize(12f);
             badge.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
             badge.setGravity(Gravity.CENTER);
+            badge.setSingleLine(true);
+            badge.setEllipsize(TextUtils.TruncateAt.END);
+            badge.setMinWidth(BrowserDialogs.dp(activity, 68));
             final int bph = BrowserDialogs.dp(activity, 12);
             final int bpv = BrowserDialogs.dp(activity, 6);
             badge.setPadding(bph, bpv, bph, bpv);
-            badge.setBackgroundResource(R.drawable.bg_chip);
             row.addView(badge, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -333,17 +364,17 @@ final class SiteSettingsDialogs {
                 if (cur == SitePermissionsStore.Decision.ALLOW) {
                     badge.setText(activity.getString(R.string.site_settings_state_allow));
                     badge.setTextColor(0xFF4ADE80);
-                    badge.setBackgroundTintList(ColorStateList.valueOf(0x284ADE80));
+                    badge.setBackgroundResource(R.drawable.bg_perm_badge_allow);
                 } else if (cur == SitePermissionsStore.Decision.BLOCK) {
                     badge.setText(activity.getString(R.string.site_settings_state_block));
                     badge.setTextColor(0xFFFF6B6B);
-                    badge.setBackgroundTintList(ColorStateList.valueOf(0x28FF6B6B));
+                    badge.setBackgroundResource(R.drawable.bg_perm_badge_block);
                 } else {
                     badge.setText(activity.getString(
                             isAutoplay ? R.string.site_settings_state_default
                                     : R.string.site_settings_state_ask));
-                    badge.setTextColor(0xB3FFFFFF);
-                    badge.setBackgroundTintList(null);
+                    badge.setTextColor(0xCCFFFFFF);
+                    badge.setBackgroundResource(R.drawable.bg_perm_badge_default);
                 }
             };
             permRefreshers.add(updateBadge);

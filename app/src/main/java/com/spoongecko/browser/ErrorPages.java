@@ -29,8 +29,9 @@ import java.util.TimeZone;
  * page for every failure — including a router with a self-signed certificate.
  * The page returned here is a data: URI, which GeckoView treats as a trusted
  * error page and exposes document.addCertException() to (see the contract in
- * the onLoadError Javadoc). The override button is only ever rendered for
- * addresses on the user's own network.
+ * the onLoadError Javadoc). Local devices offer a direct override with an option
+ * to remember it; public non-HSTS certificate errors tuck a temporary session-only
+ * override behind a collapsed Advanced section, and HSTS errors are never bypassable.
  */
 final class ErrorPages {
 
@@ -202,7 +203,14 @@ final class ErrorPages {
         } else if (code == WebRequestError.ERROR_BAD_HSTS_CERT) {
             m.title = TITLE_CERT;
             m.lead = "SpoonGecko couldn\u2019t verify the security certificate of " + shownHost + ".";
-            m.paragraphs.add("This site insists on a secure connection, so the warning can\u2019t be bypassed.");
+            m.paragraphs.add(shownHost + " uses HTTP Strict Transport Security (HSTS), which tells browsers "
+                    + "to refuse any unverified connection. For your protection against impersonation and "
+                    + "interception, browsers cannot bypass this warning.");
+            m.infoTitle = "Ways this might be resolved";
+            m.infoItems.add("Check your device date and time: enable automatic date & time in Android settings, then try again.");
+            m.infoItems.add("Switch networks: public Wi\u2011Fi, captive portals, or ISP filters can intercept HTTPS. Try mobile data or another network.");
+            m.infoItems.add("Pause VPN, proxy, or security apps: some tools filter HTTPS traffic using untrusted certificates.");
+            m.infoItems.add("Wait for the site owner: if the same error appears on other devices and networks, the site\u2019s certificate may be expired or misconfigured.");
             addCertificateDetails(m, e, host);
         } else if (code == WebRequestError.ERROR_SECURITY_BAD_CERT) {
             m.title = TITLE_CERT;
@@ -215,9 +223,28 @@ final class ErrorPages {
                         + "so don\u2019t enter passwords for other accounts here.");
                 m.offerProceed = true;
                 m.proceedHost = shownHost;
+                m.confirmTitle = "Continue to " + shownHost + "?";
+                m.confirmActionLabel = "Open anyway";
+                m.confirmRisks.add("Self-signed certificates cannot confirm this device\u2019s identity.");
+                m.confirmRisks.add("Other people on the same network may be able to read or alter traffic.");
+                m.confirmRisks.add("Do not reuse passwords from other accounts on this page.");
             } else {
-                m.paragraphs.add("For your safety SpoonGecko only lets you continue past this warning for "
-                        + "devices on your own network (IP addresses and local names), not for public websites.");
+                m.paragraphs.add("This can happen if the site didn\u2019t send its full certificate chain "
+                        + "(some other browsers fill in missing intermediate certificates automatically), "
+                        + "if the certificate is expired or mismatched, or if something on your network "
+                        + "is interfering.");
+                m.paragraphs.add("Avoid entering passwords, payment details, or sensitive information "
+                        + "if you aren\u2019t sure this connection is genuine.");
+                m.offerProceed = true;
+                m.proceedInAdvanced = true;
+                m.proceedAllowRemember = false;
+                m.proceedHost = shownHost;
+                m.confirmTitle = "Continue to " + shownHost + "?";
+                m.confirmActionLabel = "Open anyway";
+                m.confirmRisks.add("Identity not verified: this site may be impersonated or spoofed.");
+                m.confirmRisks.add("Data interception: someone on your network could read or modify what you send.");
+                m.confirmRisks.add("Do not enter passwords, banking details, OTPs, or other sensitive information.");
+                m.confirmRisks.add("This exception is temporary and lasts for the current session only.");
             }
             addCertificateDetails(m, e, host);
         } else if (code == WebRequestError.ERROR_SECURITY_SSL) {
@@ -275,6 +302,13 @@ final class ErrorPages {
         if (!safeUrl.isEmpty()) {
             m.altUrl = safeUrl;
             m.altLabel = "Continue to HTTP site (unencrypted)";
+            m.confirmAlt = true;
+            m.confirmTitle = "Open unencrypted HTTP site?";
+            m.confirmActionLabel = "Open anyway";
+            m.confirmRisks.add("No encryption: anyone on your network can see pages you visit and data you send.");
+            m.confirmRisks.add("Tampering risk: attackers or proxies could inject ads, redirects, or malware.");
+            m.confirmRisks.add("Do not enter passwords, payment details, or personal information.");
+            m.confirmRisks.add("HTTP access will be allowed for " + shownHost + " for this session only.");
         }
         final String retryCandidate = (retryHttpsUrl != null && !retryHttpsUrl.isEmpty())
                 ? retryHttpsUrl
