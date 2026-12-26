@@ -1,0 +1,30 @@
+# Gradle & build caches
+.gradle/
+build/
+app/build/
+.build-outputs/
+captures/
+
+# Local machine configuration
+local.properties
+
+# Keystores & signing secrets
+*.jks
+*.keystore
+debug.keystore.base64
+keystore.properties
+
+# Packaged outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# OS metadata
+.DS_Store
+Thumbs.db

@@ -78,12 +78,14 @@ public class TabManager {
 
     /** [INCOGNITO] The one place a GeckoSession is made, so private and normal ones can't be mixed up. */
     private static GeckoSession newSession(boolean privateMode) {
-        if (!privateMode) return new GeckoSession();
-        return new GeckoSession(new GeckoSessionSettings.Builder().usePrivateMode(true).build());
+        final GeckoSessionSettings.Builder b = new GeckoSessionSettings.Builder()
+                .useTrackingProtection(true);
+        if (privateMode) b.usePrivateMode(true);
+        return new GeckoSession(b.build());
     }
 
     public Tab createTabWithState(GeckoSession.SessionState state) {
-        GeckoSession session = new GeckoSession();
+        GeckoSession session = newSession(false);
         GeckoSession.SessionState applied = null;
         if (state != null) {
             try {

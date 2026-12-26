@@ -37,6 +37,16 @@ public final class BrowserDelegates {
     private static final Set<String> BROWSER_SCHEMES = new HashSet<>(Arrays.asList(
             "http", "https", "about", "data", "blob", "file", "ws", "wss", "javascript",
             "moz-extension", "extension"));
+    private static final Set<String> NEW_SESSION_SCHEMES = new HashSet<>(Arrays.asList(
+            "http", "https", "about", "data", "blob", "moz-extension", "extension"));
+
+    static boolean isAllowedNewSessionUri(String rawUri) {
+        if (rawUri == null) return true;
+        final String trimmed = rawUri.trim();
+        if (trimmed.isEmpty()) return true;
+        final String scheme = uriScheme(trimmed);
+        return scheme != null && NEW_SESSION_SCHEMES.contains(scheme);
+    }
 
     public interface Host {
         TabManager getTabManager();
@@ -440,6 +450,12 @@ public final class BrowserDelegates {
                 }
                 final boolean isWindowNav =
                         request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NONE;
+                if (request.isRedirect && "javascript".equals(scheme)) {
+                    tab.pendingLoadUrl = null;
+                    tab.isLoading = false;
+                    activity.runOnUiThread(() -> host.onNavigationDenied(tab));
+                    return GeckoResult.deny();
+                }
                 if (BROWSER_SCHEMES.contains(scheme)) {
                     if ("file".equals(scheme)) {
                         if (!request.isDirectNavigation) {
@@ -695,6 +711,9 @@ public final class BrowserDelegates {
                 // itself, attaching it to the window the page asked for; a session that is
                 // already open fails with "Must use an unopened GeckoSession instance" and
                 // crashed the app for every target=_blank link and window.open().
+                if (!isAllowedNewSessionUri(finalUri)) {
+                    return GeckoResult.fromValue(null);
+                }
                 final GeckoResult<GeckoSession> result = new GeckoResult<>();
                 activity.runOnUiThread(() -> {
                     final Tab newTab = host.createNewSessionTab();

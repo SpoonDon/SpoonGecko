@@ -46,6 +46,7 @@ import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
 import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.WebExtension;
 import org.mozilla.geckoview.WebExtensionController;
@@ -1748,7 +1749,10 @@ public final class ExtensionManager {
         GeckoSession popupSession = null;
         GeckoView surface = null;
         try {
-            popupSession = new GeckoSession();
+            final boolean tpEnabled =
+                    BrowserSettings.getTrackingLevel(activity) != BrowserSettings.TrackingLevel.OFF;
+            popupSession = new GeckoSession(
+                    new GeckoSessionSettings.Builder().useTrackingProtection(tpEnabled).build());
             final Dialog dialog = new Dialog(activity);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             attachPopupDelegates(activity, popupSession, dialog);
@@ -1892,7 +1896,8 @@ public final class ExtensionManager {
                     GeckoSession session, LoadRequest request) {
                 final String uri = request != null ? request.uri : null;
                 final String scheme = uriScheme(uri);
-                if (scheme == null || "file".equals(scheme)) {
+                if (scheme == null || "file".equals(scheme)
+                        || (request.isRedirect && "javascript".equals(scheme))) {
                     return GeckoResult.deny();
                 }
                 if (POPUP_BROWSER_SCHEMES.contains(scheme)) {
@@ -1913,6 +1918,9 @@ public final class ExtensionManager {
 
             @Override
             public GeckoResult<GeckoSession> onNewSession(GeckoSession source, String finalUri) {
+                if (!BrowserDelegates.isAllowedNewSessionUri(finalUri)) {
+                    return GeckoResult.fromValue(null);
+                }
                 final GeckoResult<GeckoSession> result = new GeckoResult<>();
                 main.post(() -> {
                     final Host h = (activity instanceof Host) ? (Host) activity : host;

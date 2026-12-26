@@ -1094,6 +1094,11 @@ public class MainActivity extends Activity
      * opened by a link, created by an extension) can miss it.
      */
     private void attachDelegates(Tab tab) {
+        final boolean tpEnabled =
+                BrowserSettings.getTrackingLevel(this) != BrowserSettings.TrackingLevel.OFF;
+        if (tab.session.getSettings().getUseTrackingProtection() != tpEnabled) {
+            tab.session.getSettings().setUseTrackingProtection(tpEnabled);
+        }
         delegates.attach(tab);
         tab.session.setSelectionActionDelegate(
                 new SearchSelectionDelegate(this, this::searchSelectedText, (session, selection) -> {
@@ -4617,9 +4622,22 @@ public class MainActivity extends Activity
         }
     }
 
+    private void syncTrackingProtectionToTabs() {
+        if (tabManager == null) return;
+        final boolean tpEnabled =
+                BrowserSettings.getTrackingLevel(this) != BrowserSettings.TrackingLevel.OFF;
+        for (Tab tab : tabManager.getTabs()) {
+            if (tab != null && tab.session != null
+                    && tab.session.getSettings().getUseTrackingProtection() != tpEnabled) {
+                tab.session.getSettings().setUseTrackingProtection(tpEnabled);
+            }
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        syncTrackingProtectionToTabs();
         cancelBackgroundPriorityHold();
         releaseOtherBackgroundPriorityHolds();
         applyToolbarChrome();
