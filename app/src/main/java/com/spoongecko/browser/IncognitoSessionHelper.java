@@ -88,7 +88,6 @@ final class IncognitoSessionHelper {
     }
 
     private static void ensureChannel(Context ctx, NotificationManager nm) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         final NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
         if (existing != null) return;
         final NotificationChannel channel = new NotificationChannel(

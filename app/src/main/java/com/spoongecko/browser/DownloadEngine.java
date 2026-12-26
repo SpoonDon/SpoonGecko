@@ -1063,7 +1063,6 @@ final class DownloadEngine {
     }
 
     static boolean canRequestPackageInstalls(Context ctx) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
         try {
             return ctx.getPackageManager().canRequestPackageInstalls();
         } catch (RuntimeException e) {

@@ -456,8 +456,7 @@ final class FilePicker {
     }
 
     private boolean hasPermission(String perm) {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                || activity.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+        return activity.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
     }
 
     private static String permissionForCapture(int category) {
@@ -633,7 +632,7 @@ final class FilePicker {
         if (multiple) {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialUri != null) {
+        if (initialUri != null) {
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri);
         }
         return intent;
@@ -647,7 +646,6 @@ final class FilePicker {
     }
 
     private static Uri defaultInitialDocumentUri(String[] types) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null;
         if (types != null && types.length > 0) {
             if (UploadFiles.isVisualMediaOnly(types)) {
                 final boolean hasImg = UploadFiles.hasImageTypes(types);
@@ -2005,14 +2003,7 @@ final class FilePicker {
                     || isUnderContextDir(path, context.getObbDir())) {
                 return true;
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                if (isUnderContextDir(path, context.getDataDir())) return true;
-            } else {
-                final File filesDir = context.getFilesDir();
-                if (filesDir != null && isUnderContextDir(path, filesDir.getParentFile())) {
-                    return true;
-                }
-            }
+            if (isUnderContextDir(path, context.getDataDir())) return true;
             final String pkg = context.getPackageName();
             if (pkg != null && !pkg.isEmpty() && path.contains("/" + pkg + "/")
                     && (path.startsWith("/data/data/")

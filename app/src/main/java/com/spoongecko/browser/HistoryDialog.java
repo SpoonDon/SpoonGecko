@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -133,8 +134,12 @@ final class HistoryDialog {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.7f);
             w.setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
-            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+                        | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            } else {
+                setLegacyAdjustResize(w);
+            }
             w.setLayout(dialogWidthPx(), WindowManager.LayoutParams.WRAP_CONTENT);
         }
 
@@ -753,6 +758,12 @@ final class HistoryDialog {
     private int windowHeightPx() {
         final int h = activity.getWindow().getDecorView().getHeight();
         return h > 0 ? h : activity.getResources().getDisplayMetrics().heightPixels;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setLegacyAdjustResize(Window w) {
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
     }
 
     private int dialogWidthPx() {

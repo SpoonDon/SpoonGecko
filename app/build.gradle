@@ -23,7 +23,7 @@ def appVersionCode = (project.findProperty('APP_VERSION_CODE')
         ?: '1').toString().toInteger()
 
 android {
-    namespace 'com.spoongecko.browser'
+    namespace = 'com.spoongecko.browser'
     compileSdk 37
 
     defaultConfig {

@@ -250,7 +250,6 @@ public final class AppUpdateManager {
 
     static boolean canRequestPackageInstalls(Context ctx) {
         if (ctx == null) return false;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
         try {
             return ctx.getPackageManager().canRequestPackageInstalls();
         } catch (RuntimeException e) {
@@ -981,7 +980,7 @@ public final class AppUpdateManager {
 
     private static void proceedWithVerifiedApk(Activity activity, File apkFile) {
         if (!isActivityUsable(activity) || apkFile == null || !apkFile.isFile()) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canRequestPackageInstalls(activity)) {
+        if (!canRequestPackageInstalls(activity)) {
             currentPhase = Phase.AWAITING_PERMISSION;
             dismissProgressDialog();
             showAllowUnknownAppsDialog(activity, apkFile);
@@ -1186,8 +1185,7 @@ public final class AppUpdateManager {
                 MAIN.post(() -> {
                     dismissProgressDialog();
                     final Activity act = getUsableForegroundActivity();
-                    if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                            && !canRequestPackageInstalls(act)) {
+                    if (act != null && !canRequestPackageInstalls(act)) {
                         currentPhase = Phase.AWAITING_PERMISSION;
                         showAllowUnknownAppsDialog(act, apkFile);
                     } else {
@@ -1354,8 +1352,7 @@ public final class AppUpdateManager {
                     dismissProgressDialog();
                     Log.w(TAG, "PackageInstaller status " + status + ": " + message);
                     final Activity act = getUsableForegroundActivity();
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                            && !canRequestPackageInstalls(appCtx)
+                    if (!canRequestPackageInstalls(appCtx)
                             && verifiedApkFile != null && verifiedApkFile.isFile()) {
                         if (act != null && foregroundActivityResumed) {
                             currentPhase = Phase.AWAITING_PERMISSION;
@@ -1617,19 +1614,17 @@ public final class AppUpdateManager {
 
     private static boolean openUnknownAppSourcesSettings(Activity activity) {
         final String pkg = activity.getPackageName();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.fromParts("package", pkg, null));
-                activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
-                return true;
-            } catch (Exception ignored) {}
-            try {
-                final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
-                activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
-                return true;
-            } catch (Exception ignored) {}
-        }
+        try {
+            final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.fromParts("package", pkg, null));
+            activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
+            return true;
+        } catch (Exception ignored) {}
+        try {
+            final Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+            activity.startActivityForResult(intent, REQ_UNKNOWN_APP_SOURCES);
+            return true;
+        } catch (Exception ignored) {}
         try {
             final Intent appInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", pkg, null));

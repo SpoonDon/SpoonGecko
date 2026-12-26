@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Build;
 import android.provider.DocumentsContract;
 import android.text.Html;
 import android.text.TextUtils;
@@ -74,11 +73,9 @@ final class BookmarkSync {
                     | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             intent.setType("application/json");
             intent.putExtra(Intent.EXTRA_TITLE, "spoongecko-bookmarks.json");
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
-                        DocumentsContract.buildDocumentUri(
-                                "com.android.externalstorage.documents", "primary:Download"));
-            }
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage.documents", "primary:Download"));
             try {
                 activity.startActivityForResult(intent, REQ_EXPORT_BOOKMARKS);
             } catch (Exception e) {
@@ -107,8 +104,7 @@ final class BookmarkSync {
         if (mimeTypes != null && mimeTypes.length > 0) {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
         }
-        if (Intent.ACTION_OPEN_DOCUMENT.equals(action)
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Intent.ACTION_OPEN_DOCUMENT.equals(action)) {
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
                     DocumentsContract.buildDocumentUri(
                             "com.android.externalstorage.documents", "primary:Download"));

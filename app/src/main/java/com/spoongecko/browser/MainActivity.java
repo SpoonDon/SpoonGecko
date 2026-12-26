@@ -3331,10 +3331,6 @@ public class MainActivity extends Activity
 
     @Override public void requestAndroidPermissions(
             String[] permissions, GeckoSession.PermissionDelegate.Callback callback) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            callback.grant();
-            return;
-        }
         boolean allGranted = true;
         for (String p : permissions) {
             if (checkSelfPermission(p)

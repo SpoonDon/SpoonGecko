@@ -157,8 +157,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             Toast.makeText(this, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && DownloadEngine.isApkEntry(item)
+        if (DownloadEngine.isApkEntry(item)
                 && !DownloadEngine.canRequestPackageInstalls(this)) {
             showAllowUnknownAppsDialog(item);
             return;
