@@ -1491,6 +1491,7 @@ public final class TabSwitcher {
             placeholderIcon.setVisibility(t.isPrivate ? View.VISIBLE : View.GONE);
         }
         if (t.isPrivate) {
+            MotionPolish.clearThumbnailKey(thumb);
             thumb.setImageDrawable(null);
             thumb.setVisibility(View.GONE);
             placeholder.setText("Incognito");
@@ -1498,8 +1499,10 @@ public final class TabSwitcher {
         } else if (t.thumbnail != null && !blank) {
             thumb.setImageBitmap(t.thumbnail);
             thumb.setVisibility(View.VISIBLE);
+            MotionPolish.fadeInThumbnail(thumb, t.thumbnail);
             placeholder.setVisibility(View.GONE);
         } else {
+            MotionPolish.clearThumbnailKey(thumb);
             thumb.setImageDrawable(null);
             thumb.setVisibility(View.GONE);
             placeholder.setText(blank ? "SpoonGecko" : !site.isEmpty() ? site : t.url);

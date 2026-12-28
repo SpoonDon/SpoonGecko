@@ -78,6 +78,10 @@ public class ExtensionsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_extensions);
+        final View extRoot = findViewById(R.id.ext_root);
+        if (extRoot != null) {
+            extRoot.setBackground(AmbientBackdropDrawable.extensions());
+        }
         sourceWindowId = getIntent() != null
                 ? getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
                 : -1;

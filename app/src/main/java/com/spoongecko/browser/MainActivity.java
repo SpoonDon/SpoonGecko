@@ -427,6 +427,9 @@ public class MainActivity extends Activity
         searchBar = findViewById(R.id.search_bar);
         searchBarHint = findViewById(R.id.search_bar_hint);
         homePanelView = findViewById(R.id.home_panel);
+        if (homePanelView != null) {
+            homePanelView.setBackground(AmbientBackdropDrawable.startNormal());
+        }
         homeModeBadge = findViewById(R.id.home_mode_badge);
         homeBookmarksSection = findViewById(R.id.home_bookmarks_section);
         homeBookmarksGrid = findViewById(R.id.home_bookmarks_grid);
@@ -455,6 +458,9 @@ public class MainActivity extends Activity
         ListView suggestionsList = findViewById(R.id.suggestions_list);
         extensionActions = findViewById(R.id.extension_actions);
         incognitoLockOverlay = findViewById(R.id.incognito_lock_overlay);
+        if (incognitoLockOverlay != null) {
+            incognitoLockOverlay.setBackground(AmbientBackdropDrawable.startIncognito());
+        }
         tabGroupBarController = new TabGroupBarController(this, new TabGroupBarController.Host() {
             @Override public boolean isAlive() { return !destroying && !isFinishing() && !isDestroyed(); }
             @Override public TabManager getTabManager() { return tabManager; }
@@ -1846,7 +1852,7 @@ public class MainActivity extends Activity
         runOnUiThread(() -> {
             int total = tabManager.count();
             int current = tabManager.getActiveIndex() + 1;
-            tabCountText.setText(current + "/" + total);
+            MotionPolish.pulseTabCount(tabCountText, current + "/" + total);
         });
     }
 
@@ -2012,10 +2018,13 @@ public class MainActivity extends Activity
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         applyToolbarChrome();
         updateTabButtonAppearance();
+        if (screen != null) {
+            screen.setProgressIncognito(priv);
+        }
         if (homePanelView != null) {
-            homePanelView.setBackgroundResource(priv
-                    ? R.drawable.bg_glass_start_backdrop_incognito
-                    : R.drawable.bg_glass_start_backdrop);
+            homePanelView.setBackground(priv
+                    ? AmbientBackdropDrawable.startIncognito()
+                    : AmbientBackdropDrawable.startNormal());
         }
         final TextView logo = findViewById(R.id.logo_text);
         if (logo != null) {
@@ -2768,6 +2777,9 @@ public class MainActivity extends Activity
                     suggestions.setText(restore);
                 }
             }
+        }
+        if (urlInputContainer != null) {
+            MotionPolish.animateFocusGlow(urlInputContainer, hasFocus);
         }
         updateUrlFavicon();
     }
@@ -4048,7 +4060,8 @@ public class MainActivity extends Activity
                 if (urlBar.getText().length() > 0) {
                     if (lastUrlActionIconRes != R.drawable.ic_close) {
                         lastUrlActionIconRes = R.drawable.ic_close;
-                        urlActionButton.setImageResource(R.drawable.ic_close);
+                        MotionPolish.crossfadeSwap(urlActionButton,
+                                () -> urlActionButton.setImageResource(R.drawable.ic_close));
                         urlActionButton.setContentDescription(getString(R.string.cd_clear_address));
                     }
                     if (urlActionButton.getVisibility() != View.VISIBLE) {
@@ -4060,7 +4073,8 @@ public class MainActivity extends Activity
             } else if (!onHome && hasUrl) {
                 if (lastUrlActionIconRes != R.drawable.ic_retry) {
                     lastUrlActionIconRes = R.drawable.ic_retry;
-                    urlActionButton.setImageResource(R.drawable.ic_retry);
+                    MotionPolish.crossfadeSwap(urlActionButton,
+                            () -> urlActionButton.setImageResource(R.drawable.ic_retry));
                     urlActionButton.setContentDescription(getString(R.string.cd_reload_page));
                 }
                 if (urlActionButton.getVisibility() != View.VISIBLE) {

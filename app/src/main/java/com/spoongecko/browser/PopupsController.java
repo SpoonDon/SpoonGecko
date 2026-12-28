@@ -344,24 +344,26 @@ public final class PopupsController {
                 activity.getString(R.string.cd_forward),
                 canForward,
                 false,
+                false,
                 host::onForward));
         strip.addView(quickIconButton(
                 isBookmarked ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark,
                 canBookmark ? bookmarkLabel : "Bookmark page",
-                canBookmark, isBookmarked, host::onToggleBookmark));
+                canBookmark, isBookmarked, true, host::onToggleBookmark));
         final boolean canShare = host.canShare();
         final boolean canFind = host.canFindInPage();
         final boolean canHome = host.canGoHome();
-        strip.addView(quickIconButton(R.drawable.ic_share, "Share", canShare, false, host::onShare));
-        strip.addView(quickIconButton(R.drawable.ic_search, "Find in page", canFind, false, host::onFindInPage));
-        strip.addView(quickIconButton(R.drawable.ic_home, "Home", canHome, false, host::onHome));
+        strip.addView(quickIconButton(R.drawable.ic_share, "Share", canShare, false, false, host::onShare));
+        strip.addView(quickIconButton(R.drawable.ic_search, "Find in page", canFind, false, false, host::onFindInPage));
+        strip.addView(quickIconButton(R.drawable.ic_home, "Home", canHome, false, false, host::onHome));
 
         parent.addView(strip, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private ImageButton quickIconButton(int iconRes, String description,
-                                        boolean enabled, boolean accentBlue, Runnable action) {
+                                        boolean enabled, boolean accentBlue,
+                                        boolean bookmarkPop, Runnable action) {
         final ImageButton btn = new ImageButton(activity);
         btn.setImageResource(iconRes);
         btn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -373,9 +375,19 @@ public final class PopupsController {
         if (accentBlue) {
             btn.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
         }
+        MotionPolish.attachPressScale(btn, 0.90f);
+        final boolean[] fired = {false};
         btn.setOnClickListener(v -> {
-            dismissAll();
-            action.run();
+            if (bookmarkPop && MotionPolish.animatorsEnabled()) {
+                if (fired[0]) return;
+                fired[0] = true;
+                MotionPolish.popBookmarkIcon(btn, !accentBlue);
+                action.run();
+                btn.postDelayed(this::dismissAll, 210L);
+            } else {
+                dismissAll();
+                action.run();
+            }
         });
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         lp.leftMargin = dp(2);

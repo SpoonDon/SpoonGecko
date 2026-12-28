@@ -44,4 +44,14 @@ public class MotionPolishTest {
                 + MotionPolish.CURSOR_BLINK_PERIOD_MS;
         assertEquals(1f, MotionPolish.cursorBlinkAlpha(fullCycle), 0.0001f);
     }
+
+    @Test
+    public void clampProgress_boundsAndEdgeCases() {
+        assertEquals(0, MotionPolish.clampProgress(-10, 100));
+        assertEquals(0, MotionPolish.clampProgress(0, 100));
+        assertEquals(42, MotionPolish.clampProgress(42, 100));
+        assertEquals(100, MotionPolish.clampProgress(150, 100));
+        assertEquals(0, MotionPolish.clampProgress(50, 0));
+        assertEquals(0, MotionPolish.clampProgress(50, -5));
+    }
 }

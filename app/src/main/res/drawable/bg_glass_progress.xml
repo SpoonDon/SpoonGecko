@@ -13,7 +13,8 @@
                 <gradient
                     android:angle="0"
                     android:startColor="@color/glass_accent_blue"
-                    android:endColor="@color/glass_accent_blue_text" />
+                    android:centerColor="@color/glass_accent_blue_text"
+                    android:endColor="#FFE0F0FF" />
             </shape>
         </clip>
     </item>

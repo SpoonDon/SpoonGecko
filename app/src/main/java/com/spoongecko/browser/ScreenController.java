@@ -3,6 +3,7 @@ package com.spoongecko.browser;
 import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.os.Build;
 import android.view.Gravity;
@@ -27,6 +28,7 @@ public final class ScreenController {
     private final FrameLayout contentContainer;
     private final View homePanel;
     private final ProgressBar progressBar;
+    private final GlassProgressDrawable glassProgressDrawable;
     private final EditText urlBar;
     private final EditText searchBar;
     private final View suggestionsList;
@@ -62,6 +64,10 @@ public final class ScreenController {
         this.contentContainer = activity.findViewById(R.id.content_container);
         this.homePanel = activity.findViewById(R.id.home_panel);
         this.progressBar = activity.findViewById(R.id.progress_bar);
+        this.glassProgressDrawable = new GlassProgressDrawable(false);
+        if (this.progressBar != null) {
+            this.progressBar.setProgressDrawable(this.glassProgressDrawable);
+        }
         this.urlBar = activity.findViewById(R.id.url_bar);
         this.searchBar = activity.findViewById(R.id.search_bar);
         this.suggestionsList = activity.findViewById(R.id.suggestions_list);
@@ -71,6 +77,14 @@ public final class ScreenController {
         this.originalPaddingBottom = urlPanel.getPaddingBottom();
         this.groupBarBasePadLeft = tabGroupBar != null ? tabGroupBar.getPaddingLeft() : 0;
         this.groupBarBasePadRight = tabGroupBar != null ? tabGroupBar.getPaddingRight() : 0;
+    }
+
+    public void setProgressIncognito(boolean incognito) {
+        glassProgressDrawable.setIncognito(incognito);
+        if (progressBar != null) {
+            progressBar.setIndeterminateTintList(ColorStateList.valueOf(
+                    incognito ? 0xFFA78BFA : 0xFF0A84FF));
+        }
     }
 
     public static void applyImmersiveWindow(Window w) {

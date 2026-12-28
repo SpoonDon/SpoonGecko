@@ -60,6 +60,10 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_downloads);
+        final View dlRoot = findViewById(R.id.dl_root);
+        if (dlRoot != null) {
+            dlRoot.setBackground(AmbientBackdropDrawable.downloads());
+        }
 
         engine = DownloadEngine.get(this);
 
@@ -593,6 +597,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             this.status = v.findViewById(R.id.dl_status);
             this.meta = v.findViewById(R.id.dl_meta);
             this.progress = v.findViewById(R.id.dl_progress);
+            this.progress.setProgressDrawable(new GlassProgressDrawable(false));
             this.primary = v.findViewById(R.id.dl_btn_primary);
             this.secondary = v.findViewById(R.id.dl_btn_secondary);
         }
@@ -640,8 +645,13 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
                         || e.status == DownloadEntry.Status.SAVING
                         || e.totalBytes <= 0;
                 h.progress.setIndeterminate(indet);
-                if (!indet) h.progress.setProgress(e.progressPercent());
+                if (!indet) {
+                    MotionPolish.animateProgressTo(h.progress, e.progressPercent(), 220L);
+                } else {
+                    MotionPolish.cancelProgressAnimation(h.progress);
+                }
             } else {
+                MotionPolish.cancelProgressAnimation(h.progress);
                 h.progress.setVisibility(View.GONE);
             }
 

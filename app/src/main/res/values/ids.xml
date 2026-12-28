@@ -2,4 +2,6 @@
 <resources>
     <item name="tag_favicon_key" type="id" />
     <item name="tag_motion_crossfade_gen" type="id" />
+    <item name="tag_progress_animator" type="id" />
+    <item name="tag_thumb_key" type="id" />
 </resources>

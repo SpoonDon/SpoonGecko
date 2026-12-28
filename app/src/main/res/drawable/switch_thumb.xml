@@ -1,17 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
+<selector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:enterFadeDuration="140"
+    android:exitFadeDuration="140">
     <item android:state_checked="true">
-        <shape android:shape="oval">
-            <size android:width="24dp" android:height="24dp" />
-            <solid android:color="#FFFFFFFF" />
-            <stroke android:width="3dp" android:color="@android:color/transparent" />
-        </shape>
+        <layer-list>
+            <!-- Soft luminous outer ring on checked state -->
+            <item>
+                <shape android:shape="oval">
+                    <size android:width="24dp" android:height="24dp" />
+                    <solid android:color="#3364B5FF" />
+                </shape>
+            </item>
+            <!-- Crisp bright thumb slightly fuller than off state -->
+            <item
+                android:left="2dp"
+                android:top="2dp"
+                android:right="2dp"
+                android:bottom="2dp">
+                <shape android:shape="oval">
+                    <solid android:color="#FFFFFFFF" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
     <item>
-        <shape android:shape="oval">
-            <size android:width="24dp" android:height="24dp" />
-            <solid android:color="#B3FFFFFF" />
-            <stroke android:width="3dp" android:color="@android:color/transparent" />
-        </shape>
+        <layer-list>
+            <item>
+                <shape android:shape="oval">
+                    <size android:width="24dp" android:height="24dp" />
+                    <solid android:color="@android:color/transparent" />
+                </shape>
+            </item>
+            <!-- Slightly inset quieter thumb when unchecked for physical bloom feel -->
+            <item
+                android:left="4dp"
+                android:top="4dp"
+                android:right="4dp"
+                android:bottom="4dp">
+                <shape android:shape="oval">
+                    <solid android:color="#B3FFFFFF" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
 </selector>
