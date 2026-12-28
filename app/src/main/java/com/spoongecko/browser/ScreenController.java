@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
@@ -43,6 +44,8 @@ public final class ScreenController {
     private boolean bottomToolbar = false;
     private boolean fullScreenMode = false;
     private boolean tabGroupBarDesiredVisible = false;
+    private ObjectAnimator progressAnimator;
+    private int progressFadeGen = 0;
     private boolean compactToolbarInsets = false;
     private int lastHorizontalInsetPx = 0;
     private boolean lastInsetsBottomToolbar = false;
@@ -238,19 +241,53 @@ public final class ScreenController {
             if (progressBar == null) return;
             if (progress >= 100) {
                 progressBar.setIndeterminate(false);
-                progressBar.setProgress(100);
-                progressBar.setVisibility(View.GONE);
+                progressBar.animate().cancel();
+                cancelProgressAnimator();
+                final int gen = ++progressFadeGen;
+                if (MotionPolish.animatorsEnabled() && progressBar.getVisibility() == View.VISIBLE) {
+                    animateProgressTo(100, 140L);
+                    progressBar.animate()
+                            .alpha(0f)
+                            .setStartDelay(90L)
+                            .setDuration(200L)
+                            .setInterpolator(MotionPolish.EMPHASIZED_ACCELERATE)
+                            .withEndAction(() -> {
+                                if (progressFadeGen != gen) return;
+                                progressBar.setVisibility(View.GONE);
+                                progressBar.setAlpha(1f);
+                                progressBar.setProgress(0);
+                            })
+                            .start();
+                } else {
+                    progressBar.setProgress(100);
+                    progressBar.setVisibility(View.GONE);
+                    progressBar.setAlpha(1f);
+                }
             } else if (progress <= 0) {
+                progressFadeGen++;
+                progressBar.animate().cancel();
+                cancelProgressAnimator();
+                progressBar.setAlpha(1f);
                 if (!progressBar.isIndeterminate()) {
                     progressBar.setIndeterminate(true);
                 }
                 progressBar.setVisibility(View.VISIBLE);
             } else {
+                progressFadeGen++;
+                progressBar.animate().cancel();
+                progressBar.setAlpha(1f);
                 if (progressBar.isIndeterminate()) {
                     progressBar.setIndeterminate(false);
+                    progressBar.setProgress(0);
                 }
-                progressBar.setProgress(progress);
                 progressBar.setVisibility(View.VISIBLE);
+                if (MotionPolish.animatorsEnabled()) {
+                    final int clamped = Math.max(progressBar.getProgress(), progress);
+                    animateProgressTo(clamped, 220L);
+                } else {
+                    cancelProgressAnimator();
+                    progressBar.setProgress(progress);
+                }
             }
         });
     }
@@ -258,6 +295,10 @@ public final class ScreenController {
     public void setProgressBarVisible(boolean visible) {
         activity.runOnUiThread(() -> {
             if (progressBar == null) return;
+            progressFadeGen++;
+            progressBar.animate().cancel();
+            cancelProgressAnimator();
+            progressBar.setAlpha(1f);
             if (visible) {
                 if (!progressBar.isIndeterminate()) {
                     progressBar.setIndeterminate(true);
@@ -265,9 +306,28 @@ public final class ScreenController {
                 progressBar.setVisibility(View.VISIBLE);
             } else {
                 progressBar.setIndeterminate(false);
+                progressBar.setProgress(0);
                 progressBar.setVisibility(View.GONE);
             }
         });
+    }
+
+    private void animateProgressTo(int target, long durationMs) {
+        if (progressBar == null) return;
+        cancelProgressAnimator();
+        final int current = progressBar.getProgress();
+        if (current == target) return;
+        progressAnimator = ObjectAnimator.ofInt(progressBar, "progress", current, target);
+        progressAnimator.setDuration(durationMs);
+        progressAnimator.setInterpolator(MotionPolish.EMPHASIZED_DECELERATE);
+        progressAnimator.start();
+    }
+
+    private void cancelProgressAnimator() {
+        if (progressAnimator != null) {
+            progressAnimator.cancel();
+            progressAnimator = null;
+        }
     }
 
     public void setupWindowInsets() {
@@ -376,6 +436,10 @@ public final class ScreenController {
                 tabGroupBar.setVisibility(View.GONE);
             }
             if (progressBar != null && progressBar.getVisibility() != View.GONE) {
+                progressFadeGen++;
+                progressBar.animate().cancel();
+                cancelProgressAnimator();
+                progressBar.setAlpha(1f);
                 progressBar.setVisibility(View.GONE);
             }
             hideSystemBars(window);

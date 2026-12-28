@@ -109,7 +109,13 @@ public class SwipeableUrlContainer extends LinearLayout {
 
     private void resetVisual() {
         final View target = targetView();
-        target.animate().translationX(0f).alpha(1f).setDuration(140).start();
+        target.animate().cancel();
+        target.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(MotionPolish.animatorsEnabled() ? 200L : 0L)
+                .setInterpolator(MotionPolish.EMPHASIZED_DECELERATE)
+                .start();
     }
 
     private void cancelDrag() {

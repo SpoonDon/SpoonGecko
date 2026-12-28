@@ -157,7 +157,9 @@
         android:divider="@color/glass_divider"
         android:dividerHeight="1dp"
         android:clipToPadding="true"
-        android:paddingBottom="12dp" />
+        android:paddingBottom="12dp"
+        android:requiresFadingEdge="vertical"
+        android:fadingEdgeLength="18dp" />
 
     <TextView
         android:id="@+id/ext_empty"

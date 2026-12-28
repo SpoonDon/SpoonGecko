@@ -115,6 +115,7 @@ final class BookmarksDialog {
         final View saveCurrentRow = d.findViewById(R.id.btn_bookmark_current);
         final TextView saveCurrentSubtitle = d.findViewById(R.id.bookmark_current_subtitle);
         final ListView list = d.findViewById(R.id.dlg_list);
+        MotionPolish.smoothScrollFriction(list);
         final TextView empty = d.findViewById(R.id.dlg_empty);
         final View transferBar = d.findViewById(R.id.bookmarks_transfer_bar);
         final TextView importBtn = d.findViewById(R.id.btn_bookmarks_import);

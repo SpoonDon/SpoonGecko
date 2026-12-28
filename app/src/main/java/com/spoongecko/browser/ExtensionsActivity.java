@@ -119,6 +119,7 @@ public class ExtensionsActivity extends Activity {
 
         adapter = new Adapter();
         ListView list = findViewById(R.id.ext_list);
+        MotionPolish.smoothScrollFriction(list);
         list.setAdapter(adapter);
         list.setEmptyView(findViewById(R.id.ext_empty));
         list.setOnItemClickListener((parent, view, position, id) ->

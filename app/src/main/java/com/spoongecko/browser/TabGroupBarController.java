@@ -1,5 +1,6 @@
 package com.spoongecko.browser;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.PorterDuff;
@@ -69,6 +70,7 @@ final class TabGroupBarController {
     private final TextView tabGroupBarTitle;
     private final HorizontalScrollView tabGroupBarScroll;
     private final LinearLayout tabGroupBarTabs;
+    private final View tabGroupBarIndicator;
     private final ImageButton tabGroupBarAdd;
     private final View tabGroupUndoBar;
     private final TextView tabGroupUndoText;
@@ -79,6 +81,10 @@ final class TabGroupBarController {
     private final Runnable mainGroupUndoTimeout = this::hideUndoBanner;
     private String lastSignature;
     private Boolean lastCompact;
+    private String lastActiveGroupId;
+    private float lastIndicatorLeft = -1f;
+    private int lastIndicatorWidth = -1;
+    private ValueAnimator indicatorAnimator;
 
     TabGroupBarController(Activity activity, Host host) {
         this.activity = activity;
@@ -89,6 +95,7 @@ final class TabGroupBarController {
         tabGroupBarTitle = activity.findViewById(R.id.tab_group_bar_title);
         tabGroupBarScroll = activity.findViewById(R.id.tab_group_bar_scroll);
         tabGroupBarTabs = activity.findViewById(R.id.tab_group_bar_tabs);
+        tabGroupBarIndicator = activity.findViewById(R.id.tab_group_bar_indicator);
         tabGroupBarAdd = activity.findViewById(R.id.tab_group_bar_add);
         tabGroupUndoBar = activity.findViewById(R.id.tab_group_undo_bar);
         tabGroupUndoText = activity.findViewById(R.id.tab_group_undo_text);
@@ -97,10 +104,18 @@ final class TabGroupBarController {
     }
 
     void destroy() {
+        cancelIndicatorAnimator();
         host.getUiHandler().removeCallbacks(mainGroupUndoTimeout);
         host.closeDialog(activeGroupDialog);
         activeGroupDialog = null;
         pendingMainGroupUndo = null;
+    }
+
+    private void cancelIndicatorAnimator() {
+        if (indicatorAnimator != null) {
+            indicatorAnimator.cancel();
+            indicatorAnimator = null;
+        }
     }
 
     boolean isVisible() {
@@ -117,7 +132,11 @@ final class TabGroupBarController {
     }
 
     private void setupControls() {
+        if (tabGroupBarBadge != null) {
+            MotionPolish.attachPressScale(tabGroupBarBadge, 0.95f);
+        }
         if (tabGroupBarAdd != null) {
+            MotionPolish.attachPressScale(tabGroupBarAdd, 0.92f);
             tabGroupBarAdd.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 final TabManager tabManager = host.getTabManager();
@@ -178,6 +197,11 @@ final class TabGroupBarController {
                 ? tabManager.getGroupForTab(active) : null;
         if (group == null) {
             lastSignature = null;
+            lastActiveGroupId = null;
+            lastIndicatorLeft = -1f;
+            lastIndicatorWidth = -1;
+            cancelIndicatorAnimator();
+            if (tabGroupBarIndicator != null) tabGroupBarIndicator.setVisibility(View.GONE);
             screen.setTabGroupBarVisible(false);
             if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
             return;
@@ -185,6 +209,11 @@ final class TabGroupBarController {
         final List<Tab> members = tabManager.getGroupTabs(group.id);
         if (members.isEmpty()) {
             lastSignature = null;
+            lastActiveGroupId = null;
+            lastIndicatorLeft = -1f;
+            lastIndicatorWidth = -1;
+            cancelIndicatorAnimator();
+            if (tabGroupBarIndicator != null) tabGroupBarIndicator.setVisibility(View.GONE);
             screen.setTabGroupBarVisible(false);
             if (tabGroupBarTabs != null) tabGroupBarTabs.removeAllViews();
             return;
@@ -298,11 +327,16 @@ final class TabGroupBarController {
             pill.setOrientation(LinearLayout.HORIZONTAL);
             pill.setGravity(Gravity.CENTER_VERTICAL);
             pill.setPadding(chipPadH, 0, isActive ? activePadEnd : chipPadH, 0);
+            final boolean useSlidingIndicator = tabGroupBarIndicator != null;
             final GradientDrawable pillBg = new GradientDrawable();
             pillBg.setCornerRadius(999f * density);
             if (isActive) {
-                pillBg.setColor(group.fillColor(0x44));
-                pillBg.setStroke(Math.max(1, Math.round(density)), group.fillColor(0xCC));
+                if (useSlidingIndicator) {
+                    pillBg.setColor(0x00000000);
+                } else {
+                    pillBg.setColor(group.fillColor(0x44));
+                    pillBg.setStroke(Math.max(1, Math.round(density)), group.fillColor(0xCC));
+                }
             } else {
                 pillBg.setColor(0x18FFFFFF);
                 pillBg.setStroke(Math.max(1, Math.round(density)), 0x26FFFFFF);
@@ -385,18 +419,79 @@ final class TabGroupBarController {
                 return true;
             });
 
+            MotionPolish.attachPressScale(touchSlot, 0.95f);
             if (isActive) activeChipView = touchSlot;
             tabGroupBarTabs.addView(touchSlot);
         }
 
         if (activeChipView != null && tabGroupBarScroll != null) {
             final View targetChip = activeChipView;
+            final String groupId = group.id;
+            final int fillColor = group.fillColor(0x44);
+            final int strokeColor = group.fillColor(0xCC);
+            final int strokePx = Math.max(1, Math.round(density));
+            final float cornerPx = 999f * density;
             tabGroupBarScroll.post(() -> {
                 if (!host.isAlive() || !targetChip.isAttachedToWindow()) return;
                 final int scrollX = Math.max(0,
                         targetChip.getLeft() - (tabGroupBarScroll.getWidth() - targetChip.getWidth()) / 2);
                 tabGroupBarScroll.smoothScrollTo(scrollX, 0);
+
+                if (tabGroupBarIndicator == null) return;
+                final float targetLeft = targetChip.getLeft();
+                final int targetWidth = targetChip.getWidth();
+                if (targetWidth <= 0) {
+                    tabGroupBarIndicator.setVisibility(View.GONE);
+                    return;
+                }
+                final GradientDrawable indicatorBg = new GradientDrawable();
+                indicatorBg.setCornerRadius(cornerPx);
+                indicatorBg.setColor(fillColor);
+                indicatorBg.setStroke(strokePx, strokeColor);
+                tabGroupBarIndicator.setBackground(indicatorBg);
+                tabGroupBarIndicator.setVisibility(View.VISIBLE);
+
+                cancelIndicatorAnimator();
+                final boolean sameGroup = groupId.equals(lastActiveGroupId);
+                final boolean hasPrevious = lastIndicatorLeft >= 0f && lastIndicatorWidth > 0;
+                final float startLeft = lastIndicatorLeft;
+                final int startWidth = lastIndicatorWidth;
+
+                lastActiveGroupId = groupId;
+                lastIndicatorLeft = targetLeft;
+                lastIndicatorWidth = targetWidth;
+
+                final ViewGroup.LayoutParams ilp = tabGroupBarIndicator.getLayoutParams();
+                if (!sameGroup || !hasPrevious || !MotionPolish.animatorsEnabled()
+                        || (Math.abs(startLeft - targetLeft) < 1f && startWidth == targetWidth)) {
+                    if (ilp != null) {
+                        ilp.width = targetWidth;
+                        tabGroupBarIndicator.setLayoutParams(ilp);
+                    }
+                    tabGroupBarIndicator.setTranslationX(targetLeft);
+                    return;
+                }
+
+                indicatorAnimator = ValueAnimator.ofFloat(0f, 1f);
+                indicatorAnimator.setDuration(220L);
+                indicatorAnimator.setInterpolator(MotionPolish.EMPHASIZED_DECELERATE);
+                indicatorAnimator.addUpdateListener(anim -> {
+                    if (!host.isAlive() || tabGroupBarIndicator == null) return;
+                    final float f = (Float) anim.getAnimatedValue();
+                    final float curLeft = startLeft + (targetLeft - startLeft) * f;
+                    final int curWidth = Math.round(startWidth + (targetWidth - startWidth) * f);
+                    final ViewGroup.LayoutParams lp = tabGroupBarIndicator.getLayoutParams();
+                    if (lp != null && lp.width != curWidth) {
+                        lp.width = curWidth;
+                        tabGroupBarIndicator.setLayoutParams(lp);
+                    }
+                    tabGroupBarIndicator.setTranslationX(curLeft);
+                });
+                indicatorAnimator.start();
             });
+        } else if (tabGroupBarIndicator != null) {
+            cancelIndicatorAnimator();
+            tabGroupBarIndicator.setVisibility(View.GONE);
         }
     }
 

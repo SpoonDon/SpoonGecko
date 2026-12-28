@@ -144,6 +144,7 @@ final class HistoryDialog {
         }
 
         final ListView list = d.findViewById(R.id.dlg_list);
+        MotionPolish.smoothScrollFriction(list);
         final TextView empty = d.findViewById(R.id.dlg_empty);
         final TextView selectBtn = d.findViewById(R.id.btn_history_select);
         final View searchBar = d.findViewById(R.id.history_search_bar);

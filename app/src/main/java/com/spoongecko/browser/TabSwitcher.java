@@ -99,8 +99,8 @@ public final class TabSwitcher {
     private Dialog confirm;
     private Dialog subDialog;
     private View rootView;
-    private static final Interpolator FLIP_INTERPOLATOR = new DecelerateInterpolator(1.6f);
-    private static final long FLIP_DURATION_MS = 190L;
+    private static final Interpolator FLIP_INTERPOLATOR = MotionPolish.EMPHASIZED_DECELERATE;
+    private static final long FLIP_DURATION_MS = 210L;
 
     private TabSwitcherStage stageView;
     private ScrollView scrollView;
@@ -366,15 +366,19 @@ public final class TabSwitcher {
         selReopenModeBtn = d.findViewById(R.id.ts_sel_reopen_mode);
         selCloseBtn = d.findViewById(R.id.ts_sel_close);
 
-        d.findViewById(R.id.ts_back).setOnClickListener(v -> {
+        final View backBtn = d.findViewById(R.id.ts_back);
+        MotionPolish.attachPressScale(backBtn, 0.94f);
+        backBtn.setOnClickListener(v -> {
             if (selectionMode) exitSelectionMode();
             else if (rearrangeMode) exitRearrangeMode();
             else d.dismiss();
         });
         if (closeAllBtn != null) {
+            MotionPolish.attachPressScale(closeAllBtn, 0.95f);
             closeAllBtn.setOnClickListener(v -> confirmCloseAll());
         }
         if (groupModeBtn != null) {
+            MotionPolish.attachPressScale(groupModeBtn, 0.95f);
             groupModeBtn.setOnClickListener(v -> {
                 if (selectionMode) exitSelectionMode();
                 else if (rearrangeMode) exitRearrangeMode();
@@ -382,6 +386,7 @@ public final class TabSwitcher {
             });
         }
         if (moreBtn != null) {
+            MotionPolish.attachPressScale(moreBtn, 0.94f);
             moreBtn.setOnClickListener(v -> openSwitcherMoreMenu());
         }
         if (filterAllBtn != null) {
@@ -394,6 +399,7 @@ public final class TabSwitcher {
             filterIncognitoBtn.setOnClickListener(v -> setFilterMode(FilterMode.INCOGNITO));
         }
         if (newTabFab != null) {
+            MotionPolish.attachPressScale(newTabFab, 0.93f);
             newTabFab.setOnClickListener(v -> {
                 final FilterMode currentFilter = filterMode;
                 d.dismiss();

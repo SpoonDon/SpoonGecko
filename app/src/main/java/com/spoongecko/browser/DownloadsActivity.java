@@ -88,6 +88,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
 
         adapter = new Adapter();
         listView = findViewById(R.id.dl_list);
+        MotionPolish.smoothScrollFriction(listView);
         emptyView = findViewById(R.id.dl_empty);
         listView.setAdapter(adapter);
         listView.setEmptyView(emptyView);

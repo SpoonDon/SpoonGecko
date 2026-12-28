@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.AttributeSet;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -72,6 +73,7 @@ public class PullToRefreshLayout extends FrameLayout {
     private boolean disarmed = true;
     private boolean pulling = false;
     private boolean refreshing = false;
+    private boolean wasReady = false;
 
     private float downX;
     private float downY;
@@ -453,24 +455,53 @@ public class PullToRefreshLayout extends FrameLayout {
     }
 
     private void updatePullVisual(float rawPull) {
-        indicatorPill.animate().cancel();
         if (indicatorPill.getVisibility() != VISIBLE) {
+            indicatorPill.animate().cancel();
             indicatorPill.setVisibility(VISIBLE);
         }
         arrowIcon.setVisibility(VISIBLE);
         spinner.setVisibility(GONE);
 
         final float progress = Math.min(1f, rawPull / triggerDistance);
-        final float dampedDrop = (float) (maxDropPx * (1.0 - Math.exp(-rawPull / (triggerDistance * 1.15f))));
+        final float extraPull = Math.max(0f, rawPull - triggerDistance);
+        final float effectivePull = rawPull <= triggerDistance
+                ? rawPull
+                : triggerDistance + extraPull * 0.55f;
+        final float dampedDrop = (float) (maxDropPx * (1.0 - Math.exp(-effectivePull / (triggerDistance * 1.12f))));
         final float restStartY = -dpF(48f);
         indicatorPill.setTranslationY(restStartY + dampedDrop);
-        indicatorPill.setAlpha(Math.min(1f, progress * 1.4f));
-        final float scale = 0.72f + 0.28f * progress;
-        indicatorPill.setScaleX(scale);
-        indicatorPill.setScaleY(scale);
-        arrowIcon.setRotation(progress * 260f);
+        indicatorPill.setAlpha(Math.min(1f, progress * 1.45f));
 
         final boolean ready = rawPull >= triggerDistance;
+        final float overStretch = Math.min(0.05f, (extraPull / (triggerDistance * 3f)) * 0.05f);
+        final float scale = 0.72f + 0.28f * progress + (ready ? overStretch : 0f);
+        if (ready && !wasReady) {
+            wasReady = true;
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            indicatorPill.animate().cancel();
+            if (MotionPolish.animatorsEnabled()) {
+                indicatorPill.setScaleX(1.07f);
+                indicatorPill.setScaleY(1.07f);
+                indicatorPill.animate()
+                        .scaleX(scale)
+                        .scaleY(scale)
+                        .setDuration(140L)
+                        .setInterpolator(MotionPolish.EMPHASIZED_DECELERATE)
+                        .start();
+            } else {
+                indicatorPill.setScaleX(scale);
+                indicatorPill.setScaleY(scale);
+            }
+        } else if (!ready) {
+            if (wasReady) {
+                wasReady = false;
+                indicatorPill.animate().cancel();
+            }
+            indicatorPill.setScaleX(scale);
+            indicatorPill.setScaleY(scale);
+        }
+        arrowIcon.setRotation(progress * 260f + (extraPull / triggerDistance) * 45f);
+
         indicatorBg.setColor(ready ? 0xF5252529 : 0xEE18181A);
         indicatorBg.setStroke(dp(1), ready ? 0xAAFFFFFF : 0x44FFFFFF);
         arrowIcon.setImageTintList(ColorStateList.valueOf(ready ? Color.WHITE : 0xAAFFFFFF));
@@ -478,6 +509,7 @@ public class PullToRefreshLayout extends FrameLayout {
 
     private void startRefreshing() {
         refreshing = true;
+        wasReady = false;
         indicatorPill.animate().cancel();
         indicatorPill.setVisibility(VISIBLE);
         arrowIcon.setVisibility(GONE);
@@ -490,7 +522,8 @@ public class PullToRefreshLayout extends FrameLayout {
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(150L)
+                .setDuration(MotionPolish.animatorsEnabled() ? 220L : 0L)
+                .setInterpolator(MotionPolish.SOFT_OVERSHOOT)
                 .start();
 
         main.removeCallbacks(refreshTimeoutTask);
@@ -500,13 +533,15 @@ public class PullToRefreshLayout extends FrameLayout {
     }
 
     private void animateHideIndicator() {
+        wasReady = false;
         indicatorPill.animate().cancel();
         indicatorPill.animate()
                 .translationY(hiddenY)
                 .alpha(0f)
                 .scaleX(0.75f)
                 .scaleY(0.75f)
-                .setDuration(180L)
+                .setDuration(MotionPolish.animatorsEnabled() ? 170L : 0L)
+                .setInterpolator(MotionPolish.EMPHASIZED_ACCELERATE)
                 .withEndAction(() -> {
                     if (!pulling && !refreshing) {
                         indicatorPill.setVisibility(INVISIBLE);

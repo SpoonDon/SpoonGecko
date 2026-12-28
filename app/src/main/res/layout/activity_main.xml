@@ -103,7 +103,7 @@
                 android:visibility="gone"
                 android:contentDescription="@string/cd_site_info" />
 
-            <EditText
+            <com.spoongecko.browser.SmoothCursorEditText
                 android:id="@+id/url_bar"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
@@ -213,12 +213,26 @@
             android:requiresFadingEdge="horizontal"
             android:fadingEdgeLength="14dp">
 
-            <LinearLayout
-                android:id="@+id/tab_group_bar_tabs"
+            <FrameLayout
+                android:id="@+id/tab_group_bar_tabs_host"
                 android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:orientation="horizontal"
-                android:gravity="center_vertical" />
+                android:layout_height="match_parent">
+
+                <View
+                    android:id="@+id/tab_group_bar_indicator"
+                    android:layout_width="0dp"
+                    android:layout_height="32dp"
+                    android:layout_gravity="start|center_vertical"
+                    android:visibility="gone"
+                    android:importantForAccessibility="no" />
+
+                <LinearLayout
+                    android:id="@+id/tab_group_bar_tabs"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical" />
+            </FrameLayout>
         </HorizontalScrollView>
 
         <ImageButton
@@ -321,7 +335,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="52dp">
 
-                    <EditText
+                    <com.spoongecko.browser.SmoothCursorEditText
                         android:id="@+id/search_bar"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"

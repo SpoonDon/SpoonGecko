@@ -234,6 +234,7 @@ public class MainActivity extends Activity
     private int lastActionBtnVis = -1;
     private int lastUrlActionIconRes = 0;
     private int lastSecBadgeState = -1;
+    private int lastFaviconIdentity = 0;
     private Boolean lastCompactToolbar = null;
     private Boolean lastCrampedUrlBar = null;
     private int lastToolbarPanelWidthPx = -1;
@@ -445,6 +446,10 @@ public class MainActivity extends Activity
         tabCountText = findViewById(R.id.tab_count_text);
         forwardButton = findViewById(R.id.forward_button);
         menuButton = findViewById(R.id.menu_button);
+        MotionPolish.attachPressScale(tabButton, 0.94f);
+        MotionPolish.attachPressScale(forwardButton, 0.94f);
+        MotionPolish.attachPressScale(menuButton, 0.94f);
+        MotionPolish.attachPressScale(urlActionButton, 0.92f);
         urlBarPanel = findViewById(R.id.url_bar_panel);
         urlInputContainer = findViewById(R.id.url_input_container);
         ListView suggestionsList = findViewById(R.id.suggestions_list);
@@ -3942,11 +3947,40 @@ public class MainActivity extends Activity
                     && t.favicon != null
                     && !t.favicon.isRecycled();
             if (showFavicon) {
-                urlFavicon.setImageBitmap(t.favicon);
-                if (urlFavicon.getVisibility() != View.VISIBLE) {
+                final int favId = System.identityHashCode(t.favicon);
+                final boolean wasVisible = urlFavicon.getVisibility() == View.VISIBLE;
+                if (!wasVisible) {
+                    lastFaviconIdentity = favId;
+                    urlFavicon.animate().cancel();
+                    urlFavicon.setImageBitmap(t.favicon);
                     urlFavicon.setVisibility(View.VISIBLE);
+                    if (MotionPolish.animatorsEnabled()) {
+                        urlFavicon.setAlpha(0f);
+                        urlFavicon.setScaleX(0.86f);
+                        urlFavicon.setScaleY(0.86f);
+                        urlFavicon.animate()
+                                .alpha(1f)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(150L)
+                                .setInterpolator(MotionPolish.EMPHASIZED_DECELERATE)
+                                .start();
+                    }
+                } else if (lastFaviconIdentity != favId) {
+                    lastFaviconIdentity = favId;
+                    final Bitmap nextFav = t.favicon;
+                    MotionPolish.crossfadeSwap(urlFavicon, () -> {
+                        if (!destroying && nextFav != null && !nextFav.isRecycled()) {
+                            urlFavicon.setImageBitmap(nextFav);
+                        }
+                    });
                 }
             } else {
+                lastFaviconIdentity = 0;
+                urlFavicon.animate().cancel();
+                urlFavicon.setAlpha(1f);
+                urlFavicon.setScaleX(1f);
+                urlFavicon.setScaleY(1f);
                 if (urlFavicon.getDrawable() != null) {
                     urlFavicon.setImageDrawable(null);
                 }
@@ -3972,19 +4006,27 @@ public class MainActivity extends Activity
                 }
                 if (lastSecBadgeState != badgeState) {
                     lastSecBadgeState = badgeState;
-                    if (badgeState == 1) {
-                        urlSecurityIcon.setImageResource(R.drawable.ic_lock);
-                        urlSecurityIcon.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
-                        urlSecurityIcon.setContentDescription(getString(R.string.cd_secure_connection));
-                    } else if (badgeState == 2 || badgeState == 3) {
-                        urlSecurityIcon.setImageResource(R.drawable.ic_info);
-                        urlSecurityIcon.setColorFilter(
-                                badgeState == 2 ? 0x99FFFFFF : 0xFFF59E0B, PorterDuff.Mode.SRC_IN);
-                        urlSecurityIcon.setContentDescription(getString(R.string.cd_insecure_connection));
+                    final Runnable applyBadge = () -> {
+                        if (destroying) return;
+                        if (badgeState == 1) {
+                            urlSecurityIcon.setImageResource(R.drawable.ic_lock);
+                            urlSecurityIcon.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
+                            urlSecurityIcon.setContentDescription(getString(R.string.cd_secure_connection));
+                        } else if (badgeState == 2 || badgeState == 3) {
+                            urlSecurityIcon.setImageResource(R.drawable.ic_info);
+                            urlSecurityIcon.setColorFilter(
+                                    badgeState == 2 ? 0x99FFFFFF : 0xFFF59E0B, PorterDuff.Mode.SRC_IN);
+                            urlSecurityIcon.setContentDescription(getString(R.string.cd_insecure_connection));
+                        } else {
+                            urlSecurityIcon.setImageResource(R.drawable.ic_info);
+                            urlSecurityIcon.setColorFilter(0x99FFFFFF, PorterDuff.Mode.SRC_IN);
+                            urlSecurityIcon.setContentDescription(getString(R.string.cd_site_info));
+                        }
+                    };
+                    if (urlSecurityIcon.getVisibility() == View.VISIBLE) {
+                        MotionPolish.crossfadeSwap(urlSecurityIcon, applyBadge);
                     } else {
-                        urlSecurityIcon.setImageResource(R.drawable.ic_info);
-                        urlSecurityIcon.setColorFilter(0x99FFFFFF, PorterDuff.Mode.SRC_IN);
-                        urlSecurityIcon.setContentDescription(getString(R.string.cd_site_info));
+                        applyBadge.run();
                     }
                 }
             }
