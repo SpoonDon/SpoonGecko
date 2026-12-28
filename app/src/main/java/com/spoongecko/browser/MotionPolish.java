@@ -46,7 +46,6 @@ final class MotionPolish {
 
     private static final int TAG_CROSSFADE_GEN = R.id.tag_motion_crossfade_gen;
     private static final int TAG_PROGRESS_ANIM = R.id.tag_progress_animator;
-    private static final int TAG_THUMB_KEY = R.id.tag_thumb_key;
 
     private MotionPolish() {}
 
@@ -301,40 +300,22 @@ final class MotionPolish {
     }
 
     /**
-     * Fades a tab-card thumbnail in smoothly (~140ms) only when a new bitmap arrives;
-     * unchanged rebinds stay at alpha 1.0 with zero flicker.
+     * Fades a freshly captured tab-card thumbnail in smoothly (~140ms).
+     * Existing previews pass {@code false} so grid rebuilds (e.g., after rearranging tabs)
+     * render crisply at alpha 1.0 with zero flash or stutter.
      */
-    static void fadeInThumbnail(ImageView view, Object thumbKey) {
+    static void fadeInThumbnail(ImageView view, boolean animate) {
         if (view == null) return;
-        final int newKey = thumbKey != null ? System.identityHashCode(thumbKey) : 0;
-        final Object prev = view.getTag(TAG_THUMB_KEY);
-        final int prevKey = prev instanceof Integer ? (Integer) prev : 0;
-        view.setTag(TAG_THUMB_KEY, newKey);
-
-        if (thumbKey == null) {
-            view.animate().cancel();
-            view.setAlpha(1f);
-            return;
-        }
-        if (prevKey == newKey || !animatorsEnabled()) {
-            view.animate().cancel();
-            view.setAlpha(1f);
-            return;
-        }
         view.animate().cancel();
+        if (!animate || !animatorsEnabled()) {
+            view.setAlpha(1f);
+            return;
+        }
         view.setAlpha(0f);
         view.animate()
                 .alpha(1f)
                 .setDuration(140L)
                 .setInterpolator(EMPHASIZED_DECELERATE)
                 .start();
-    }
-
-    /** Clears the tracked thumbnail key when a tab card reverts to placeholder or incognito. */
-    static void clearThumbnailKey(ImageView view) {
-        if (view == null) return;
-        view.animate().cancel();
-        view.setAlpha(1f);
-        view.setTag(TAG_THUMB_KEY, null);
     }
 }

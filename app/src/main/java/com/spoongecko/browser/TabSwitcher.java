@@ -42,6 +42,7 @@ import android.widget.Toast;
 import org.mozilla.geckoview.GeckoView;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -49,6 +50,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * [TABS] Full-screen tab switcher with optional color-coded, collapsible tab groups.
@@ -141,6 +143,7 @@ public final class TabSwitcher {
     private final Map<String, View> renderedGroupViews = new HashMap<>();
     private final Map<String, GradientDrawable> renderedGroupBgs = new HashMap<>();
     private final Map<View, String> cardParentGroupMap = new HashMap<>();
+    private final Set<Bitmap> pendingFadeThumbnails = Collections.newSetFromMap(new WeakHashMap<>());
     private Object selectionBackCallback;
 
     private Tab draggingTab = null;
@@ -231,15 +234,20 @@ public final class TabSwitcher {
         if (!tab.session.isOpen() || geckoView.getSession() != tab.session) return false;
         geckoView.capturePixels()
                 .accept(bitmap -> activity.runOnUiThread(() -> {
+                    final boolean alreadyOpen = !opening && dialog != null && dialog.isShowing();
                     if (bitmap != null) {
                         try {
                             final Bitmap small = makeThumbnail(bitmap);
-                            if (small != null) tab.thumbnail = small;
+                            if (small != null) {
+                                tab.thumbnail = small;
+                                if (alreadyOpen) {
+                                    pendingFadeThumbnails.add(small);
+                                }
+                            }
                         } finally {
                             if (!bitmap.isRecycled()) bitmap.recycle();
                         }
                     }
-                    final boolean alreadyOpen = !opening && dialog != null && dialog.isShowing();
                     onDone.run();
                     if (alreadyOpen) refresh();
                 }))
@@ -1491,18 +1499,19 @@ public final class TabSwitcher {
             placeholderIcon.setVisibility(t.isPrivate ? View.VISIBLE : View.GONE);
         }
         if (t.isPrivate) {
-            MotionPolish.clearThumbnailKey(thumb);
+            MotionPolish.fadeInThumbnail(thumb, false);
             thumb.setImageDrawable(null);
             thumb.setVisibility(View.GONE);
             placeholder.setText("Incognito");
             placeholder.setVisibility(View.VISIBLE);
         } else if (t.thumbnail != null && !blank) {
+            final boolean shouldFade = pendingFadeThumbnails.remove(t.thumbnail);
             thumb.setImageBitmap(t.thumbnail);
             thumb.setVisibility(View.VISIBLE);
-            MotionPolish.fadeInThumbnail(thumb, t.thumbnail);
+            MotionPolish.fadeInThumbnail(thumb, shouldFade);
             placeholder.setVisibility(View.GONE);
         } else {
-            MotionPolish.clearThumbnailKey(thumb);
+            MotionPolish.fadeInThumbnail(thumb, false);
             thumb.setImageDrawable(null);
             thumb.setVisibility(View.GONE);
             placeholder.setText(blank ? "SpoonGecko" : !site.isEmpty() ? site : t.url);
