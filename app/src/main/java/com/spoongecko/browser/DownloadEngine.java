@@ -108,6 +108,7 @@ final class DownloadEngine {
         volatile InputStream stream;
         final AtomicBoolean paused = new AtomicBoolean();
         final AtomicBoolean cancelled = new AtomicBoolean();
+        final AtomicBoolean streamDonePosted = new AtomicBoolean();
         boolean pinned;
         boolean resetRangeRetried;
         long lastSpeedTimeMs;
@@ -763,6 +764,7 @@ final class DownloadEngine {
     }
 
     private void postStreamDone(ActiveJob job) {
+        if (job == null || !job.streamDonePosted.compareAndSet(false, true)) return;
         final Runnable done = job.request == null ? null : job.request.onStreamDone;
         if (done != null) main.post(done);
     }
@@ -898,6 +900,7 @@ final class DownloadEngine {
             else DownloadService.release();
         }
         if (nm != null) nm.cancel(PROGRESS_BASE + (int) (job.entry.id & ID_MASK));
+        postStreamDone(job);
         updateWakeLock();
     }
 

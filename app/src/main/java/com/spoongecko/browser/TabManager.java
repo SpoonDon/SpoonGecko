@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 public class TabManager {
@@ -160,7 +161,35 @@ public class TabManager {
      * beacon, or {@code window.opener} hand-off completes cleanly.
      */
     public void closeTab(int index, long sessionCloseDelayMs) {
-        if (index < 0 || index >= tabs.size()) return;
+        final Tab t = detachTab(index);
+        if (t == null) return;
+        closeSessionLater(t.session, sessionCloseDelayMs);
+    }
+
+    /**
+     * Immediately removes a tab from the tab list and switches back to its opener/neighbor,
+     * while keeping its underlying GeckoSession alive in {@link #pendingCloseSessions} until the
+     * returned {@link Runnable} is invoked (e.g. once an in-flight download stream finishes).
+     * If the activity exits before the runnable fires, {@link #closeAll()} still closes it.
+     */
+    public Runnable closeTabDeferringSession(int index) {
+        final Tab t = detachTab(index);
+        if (t == null || t.session == null) return null;
+        final GeckoSession session = t.session;
+        pendingCloseSessions.add(session);
+        final AtomicBoolean closed = new AtomicBoolean(false);
+        return () -> {
+            if (!closed.compareAndSet(false, true)) return;
+            mainHandler.post(() -> {
+                if (pendingCloseSessions.remove(session)) {
+                    closeSessionQuietly(session);
+                }
+            });
+        };
+    }
+
+    private Tab detachTab(int index) {
+        if (index < 0 || index >= tabs.size()) return null;
         final boolean closingActive = (index == activeIndex);
         final Tab t = tabs.remove(index);
         final String closedGroupId = t.groupId;
@@ -218,8 +247,7 @@ public class TabManager {
         // Switch GeckoView / UI onto the next tab BEFORE closing t.session.
         notifyChanged();
         notifyActive();
-
-        closeSessionLater(t.session, sessionCloseDelayMs);
+        return t;
     }
 
     public void closeAll() {

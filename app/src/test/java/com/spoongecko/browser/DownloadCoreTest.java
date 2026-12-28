@@ -149,4 +149,13 @@ public class DownloadCoreTest {
         clock[0] = 1250L;
         assertTrue(t.shouldReport());
     }
+
+    @Test
+    public void shouldAutoCloseDownloadTab_preservesContentAndHistoryTabs() {
+        assertTrue(DownloadBridge.shouldAutoCloseDownloadTab(true, false, false, 2));
+        assertEquals(false, DownloadBridge.shouldAutoCloseDownloadTab(false, false, false, 2));
+        assertEquals(false, DownloadBridge.shouldAutoCloseDownloadTab(true, true, false, 2));
+        assertEquals(false, DownloadBridge.shouldAutoCloseDownloadTab(true, false, true, 2));
+        assertEquals(false, DownloadBridge.shouldAutoCloseDownloadTab(true, false, false, 1));
+    }
 }

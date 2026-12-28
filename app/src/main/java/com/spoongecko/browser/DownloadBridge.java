@@ -71,38 +71,47 @@ final class DownloadBridge {
         return downloadProbeExecutor;
     }
 
+    /**
+     * Only auto-close a download tab when a page opened it automatically, nothing was ever
+     * painted inside it (preserving countdown/warning/landing pages that sites deliberately open),
+     * it has no back history, and at least one other tab remains in the window.
+     */
+    static boolean shouldAutoCloseDownloadTab(boolean openedByPage, boolean hasContent,
+                                              boolean canGoBack, int tabCount) {
+        return openedByPage && !hasContent && !canGoBack && tabCount > 1;
+    }
+
     boolean onDownloadResponse(final Tab tab, WebResponse response) {
+        Runnable whenStreamDone = null;
         try {
             final TabManager tabManager = host.getTabManager();
             final GeckoRuntime runtime = host.getRuntime();
-            if (runtime == null) return false;
+            if (runtime == null || tab == null || tabManager == null) return false;
             final String mime = responseHeader(response, "content-type");
             final String disposition = responseHeader(response, "content-disposition");
-            Runnable whenStreamDone = null;
-            if (tab.openedByPage && !tab.hasContent) {
-                final Tab opener = tab.opener;
-                if (opener != null && tab == tabManager.getActiveTab()) {
-                    final int at = tabManager.getTabs().indexOf(opener);
-                    if (at >= 0) tabManager.switchTo(at);
+            final String fallbackTitle = tab.title;
+            final boolean isPrivate = tab.isPrivate;
+            if (shouldAutoCloseDownloadTab(
+                    tab.openedByPage, tab.hasContent, tab.canGoBack, tabManager.count())) {
+                final int idx = tabManager.getTabs().indexOf(tab);
+                if (idx >= 0) {
+                    whenStreamDone = tabManager.closeTabDeferringSession(idx);
                 }
-                whenStreamDone = () -> {
-                    final int idx = tabManager.getTabs().indexOf(tab);
-                    if (idx >= 0 && !tab.hasContent) tabManager.closeTab(idx);
-                };
             }
             if (!BrowserSettings.isPdfViewerEnabled(activity)
                     && response.body != null
                     && PdfSupport.isPdfResponse(response.uri, mime, disposition)) {
                 if (PdfSupport.handleExternalPdfResponse(
-                        activity, runtime, response, tab.title, tab.isPrivate, whenStreamDone)) {
+                        activity, runtime, response, fallbackTitle, isPrivate, whenStreamDone)) {
                     return true;
                 }
             }
             host.askForNotificationPermissionOnce();
             DownloadEngine.get(activity).enqueue(runtime,
-                    DownloadEngine.requestFromResponse(response, whenStreamDone, tab.isPrivate));
+                    DownloadEngine.requestFromResponse(response, whenStreamDone, isPrivate));
             return true;
         } catch (RuntimeException e) {
+            if (whenStreamDone != null) whenStreamDone.run();
             Log.w(TAG, "download engine could not start, using the fallback", e);
             return false;
         }
