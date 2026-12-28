@@ -195,12 +195,14 @@ final class ErrorPages {
                 : (https ? "Try the unencrypted http:// address" : "Try the secure https:// address");
 
         if (localNetworkBlocked) {
+            m.visual = ErrorPageHtml.VisualKind.LOCAL_NETWORK;
             m.title = TITLE_LOCAL_BLOCKED;
             m.lead = "Android is blocking SpoonGecko from reaching devices on your local network, "
                     + "such as your router.";
             m.paragraphs.add("Turn on \u201cNearby devices\u201d for SpoonGecko in Settings \u203a Apps "
                     + "\u203a SpoonGecko \u203a Permissions, then try again.");
         } else if (code == WebRequestError.ERROR_BAD_HSTS_CERT) {
+            m.visual = ErrorPageHtml.VisualKind.HSTS_ERROR;
             m.title = TITLE_CERT;
             m.lead = "SpoonGecko couldn\u2019t verify the security certificate of " + shownHost + ".";
             m.paragraphs.add(shownHost + " uses HTTP Strict Transport Security (HSTS), which tells browsers "
@@ -213,6 +215,7 @@ final class ErrorPages {
             m.infoItems.add("Wait for the site owner: if the same error appears on other devices and networks, the site\u2019s certificate may be expired or misconfigured.");
             addCertificateDetails(m, e, host);
         } else if (code == WebRequestError.ERROR_SECURITY_BAD_CERT) {
+            m.visual = ErrorPageHtml.VisualKind.CERT_ERROR;
             m.title = TITLE_CERT;
             m.lead = "SpoonGecko couldn\u2019t verify that the connection to " + shownHost + " is private.";
             if (eligible) {
@@ -248,6 +251,7 @@ final class ErrorPages {
             }
             addCertificateDetails(m, e, host);
         } else if (code == WebRequestError.ERROR_SECURITY_SSL) {
+            m.visual = ErrorPageHtml.VisualKind.SSL_ERROR;
             m.title = TITLE_SSL;
             m.lead = "A secure connection to " + shownHost + " couldn\u2019t be set up.";
             m.paragraphs.add(eligible
@@ -261,18 +265,39 @@ final class ErrorPages {
                     || code == WebRequestError.ERROR_NET_RESET
                     || code == WebRequestError.ERROR_NET_INTERRUPT;
             if (code == WebRequestError.ERROR_UNKNOWN_HOST) {
+                m.visual = ErrorPageHtml.VisualKind.DNS_NOT_FOUND;
                 m.lead = "SpoonGecko couldn\u2019t find " + shownHost + ".";
+                if (!eligible) {
+                    m.paragraphs.add("Check the spelling of the address, or try again after switching Wi\u2011Fi, mobile data, or DNS settings.");
+                }
             } else if (code == WebRequestError.ERROR_OFFLINE) {
+                m.visual = ErrorPageHtml.VisualKind.OFFLINE;
                 m.lead = "This device isn\u2019t connected to a network.";
+                m.paragraphs.add("Turn on Wi\u2011Fi or mobile data, or check if airplane mode is enabled, then try again.");
             } else if (code == WebRequestError.ERROR_CONNECTION_REFUSED) {
+                m.visual = ErrorPageHtml.VisualKind.CONNECTION_REFUSED;
                 m.lead = shownHost + " refused the connection.";
+                if (!eligible) {
+                    m.paragraphs.add("The server may be offline, restarting, or blocking incoming connections right now.");
+                }
             } else if (code == WebRequestError.ERROR_NET_TIMEOUT) {
+                m.visual = ErrorPageHtml.VisualKind.TIMEOUT;
                 m.lead = shownHost + " took too long to respond.";
+                if (!eligible) {
+                    m.paragraphs.add("The site could be busy, or your connection may be slow or unstable. Wait a moment and try again.");
+                }
             } else if (code == WebRequestError.ERROR_PORT_BLOCKED) {
+                m.visual = ErrorPageHtml.VisualKind.PORT_BLOCKED;
                 m.lead = "SpoonGecko doesn\u2019t allow connections to this port.";
+                m.paragraphs.add("This port is restricted for security because it is normally used for non-web services.");
             } else if (mayBeWrongScheme) {
+                m.visual = ErrorPageHtml.VisualKind.CONNECTION_RESET;
                 m.lead = "The connection to " + shownHost + " was interrupted.";
+                if (!eligible) {
+                    m.paragraphs.add("Your network may have switched, or the server closed the connection unexpectedly.");
+                }
             } else {
+                m.visual = ErrorPageHtml.VisualKind.CONNECTION_RESET;
                 m.lead = "Something went wrong while connecting to " + shownHost + ".";
             }
             if (eligible) {
@@ -281,8 +306,10 @@ final class ErrorPages {
                 if (mayBeWrongScheme) { m.altUrl = alt; m.altLabel = altLabel; }
             }
         } else {
+            m.visual = ErrorPageHtml.VisualKind.GENERIC;
             m.title = TITLE_GENERIC;
             m.lead = "SpoonGecko couldn\u2019t open this page.";
+            m.paragraphs.add("The site returned an unexpected response or encountered an error while loading.");
         }
 
         m.details.add("Error: category " + category + ", code " + code);
@@ -292,6 +319,7 @@ final class ErrorPages {
     private static ErrorPageHtml.Model httpsOnlyModel(String httpUrl, String retryHttpsUrl,
                                                       WebRequestError e) {
         final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
+        m.visual = ErrorPageHtml.VisualKind.HTTPS_ONLY;
         final String safeUrl = httpUrl == null ? "" : httpUrl;
         final String host = LocalAddress.hostOf(safeUrl);
         final String shownHost = host == null || host.isEmpty() ? "this site" : host;

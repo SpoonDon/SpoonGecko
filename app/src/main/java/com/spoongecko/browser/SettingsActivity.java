@@ -101,6 +101,10 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
+        final View settingsRoot = findViewById(R.id.settings_root);
+        if (settingsRoot != null) {
+            settingsRoot.setBackground(new SettingsBackdropDrawable());
+        }
         sourceWindowId = getIntent() != null
                 ? getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
                 : -1;

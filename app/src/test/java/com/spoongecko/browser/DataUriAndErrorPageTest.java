@@ -112,4 +112,21 @@ public class DataUriAndErrorPageTest {
         assertFalse(html.contains("id=\"g\""));
         assertFalse(html.contains("id=\"cfm\""));
     }
+
+    @Test
+    public void errorPageHtml_allVisualKindsRenderDistinctIconsAndBadges() {
+        final java.util.Set<String> svgs = new java.util.HashSet<>();
+        final java.util.Set<String> badges = new java.util.HashSet<>();
+        for (ErrorPageHtml.VisualKind kind : ErrorPageHtml.VisualKind.values()) {
+            final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
+            m.visual = kind;
+            m.title = "Test error";
+            final String html = ErrorPageHtml.render(m);
+            assertTrue("Missing data-kind for " + kind, html.contains("data-kind=\"" + kind.name() + "\""));
+            assertTrue("Missing badge for " + kind, html.contains(kind.badge));
+            assertTrue("Missing SVG for " + kind, html.contains("<svg "));
+            assertTrue("Duplicate SVG for " + kind, svgs.add(kind.svg));
+            assertTrue("Duplicate badge for " + kind, badges.add(kind.badge));
+        }
+    }
 }

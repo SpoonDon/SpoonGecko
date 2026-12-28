@@ -1,34 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Pure AMOLED void base -->
+    <!-- Full-height symmetrical velvet obsidian-to-amethyst base (fallback before dynamic drawable) -->
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/glass_bg_void" />
+            <gradient
+                android:angle="270"
+                android:startColor="#FF0E0919"
+                android:centerColor="#FF06040D"
+                android:endColor="#FF07040F" />
         </shape>
     </item>
-    <!-- Subtle upper-left amethyst ambient bloom -->
+    <!-- Wide centered atmospheric amethyst bloom -->
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:type="radial"
-                android:centerX="0.18"
-                android:centerY="0.12"
-                android:gradientRadius="380dp"
-                android:startColor="#307C3AED"
-                android:centerColor="#127C3AED"
+                android:centerX="0.5"
+                android:centerY="0.2"
+                android:gradientRadius="520dp"
+                android:startColor="#247C3AED"
+                android:centerColor="#106D28D9"
                 android:endColor="#00000000" />
         </shape>
     </item>
-    <!-- Soft lower-right amethyst counter-glow for depth while scrolling -->
+    <!-- Soft centered lower counter-bloom -->
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:type="radial"
-                android:centerX="0.88"
-                android:centerY="0.78"
-                android:gradientRadius="360dp"
-                android:startColor="#247C3AED"
-                android:centerColor="#0B7C3AED"
+                android:centerX="0.5"
+                android:centerY="0.88"
+                android:gradientRadius="460dp"
+                android:startColor="#1A7C3AED"
+                android:centerColor="#0A5B21B6"
                 android:endColor="#00000000" />
         </shape>
     </item>
