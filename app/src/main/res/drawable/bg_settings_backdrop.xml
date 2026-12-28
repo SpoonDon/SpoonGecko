@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Pure AMOLED void base -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/glass_bg_void" />
+        </shape>
+    </item>
+    <!-- Subtle upper-left amethyst ambient bloom -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.18"
+                android:centerY="0.12"
+                android:gradientRadius="380dp"
+                android:startColor="#307C3AED"
+                android:centerColor="#127C3AED"
+                android:endColor="#00000000" />
+        </shape>
+    </item>
+    <!-- Soft lower-right amethyst counter-glow for depth while scrolling -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.88"
+                android:centerY="0.78"
+                android:gradientRadius="360dp"
+                android:startColor="#247C3AED"
+                android:centerColor="#0B7C3AED"
+                android:endColor="#00000000" />
+        </shape>
+    </item>
+</layer-list>

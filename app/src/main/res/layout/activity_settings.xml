@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@drawable/bg_glass_home_backdrop"
+    android:background="@drawable/bg_settings_backdrop"
     android:fitsSystemWindows="true">
 
     <!-- Frosted Glass Header -->
@@ -16,7 +16,7 @@
         android:paddingEnd="10dp"
         android:paddingTop="10dp"
         android:paddingBottom="12dp"
-        android:background="@drawable/bg_glass_url_bar">
+        android:background="@drawable/bg_settings_header">
 
         <ImageButton
             android:id="@+id/btn_settings_back"
@@ -73,7 +73,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:background="@drawable/bg_glass_dialog"
+                android:background="@drawable/bg_settings_card"
                 android:clipToOutline="true"
                 android:padding="4dp">
 
@@ -180,7 +180,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:background="@drawable/bg_glass_dialog"
+                android:background="@drawable/bg_settings_card"
                 android:clipToOutline="true"
                 android:padding="4dp">
 
@@ -539,7 +539,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:background="@drawable/bg_glass_dialog"
+                android:background="@drawable/bg_settings_card"
                 android:clipToOutline="true"
                 android:padding="4dp">
 
@@ -690,7 +690,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:background="@drawable/bg_glass_dialog"
+                android:background="@drawable/bg_settings_card"
                 android:clipToOutline="true"
                 android:padding="4dp">
 
@@ -948,7 +948,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:background="@drawable/bg_glass_dialog"
+                android:background="@drawable/bg_settings_card"
                 android:clipToOutline="true"
                 android:padding="4dp">
 
@@ -1360,7 +1360,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:background="@drawable/bg_glass_dialog"
+                android:background="@drawable/bg_settings_card"
                 android:clipToOutline="true"
                 android:padding="4dp">
 
