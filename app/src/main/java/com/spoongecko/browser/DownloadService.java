@@ -96,6 +96,8 @@ public final class DownloadService extends Service {
     /** Android 15 gives data-sync services a time limit; leave the foreground gracefully when it is hit. */
     @Override
     public void onTimeout(int startId, int fgsType) {
+        final DownloadEngine engine = DownloadEngine.getIfCreated();
+        if (engine != null) engine.onForegroundServiceTimeout();
         shutdown();
     }
 

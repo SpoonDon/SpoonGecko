@@ -35,6 +35,8 @@ final class DownloadNames {
     static final String FALLBACK_NAME = "download";
     static final String GENERIC_MIME = "application/octet-stream";
     private static final int MAX_NAME_LENGTH = 120;
+    /** Leaves headroom below ext4/Linux's 255-byte name limit for MediaStore " (N)" suffixes. */
+    private static final int MAX_NAME_BYTES = 240;
 
     /** Types servers use when they have no real type to offer. */
     private static final Set<String> GENERIC_MIMES = new HashSet<>(Arrays.asList(
@@ -275,12 +277,46 @@ final class DownloadNames {
         int end = s.length();
         while (end > start && (s.charAt(end - 1) == '.' || s.charAt(end - 1) == ' ')) end--;
         s = s.substring(start, end);
-        if (s.length() > MAX_NAME_LENGTH) {
+        if (s.length() > MAX_NAME_LENGTH || utf8Length(s) > MAX_NAME_BYTES) {
             final String ext = extensionOf(s);
             final String tail = ext.isEmpty() ? "" : "." + ext;
-            s = s.substring(0, MAX_NAME_LENGTH - tail.length()) + tail;
+            final int tailChars = tail.length();
+            final int tailBytes = utf8Length(tail);
+            final String stem = ext.isEmpty() ? s : s.substring(0, s.length() - tailChars);
+            if (tailChars < MAX_NAME_LENGTH && tailBytes < MAX_NAME_BYTES) {
+                s = truncateSafe(stem, MAX_NAME_LENGTH - tailChars, MAX_NAME_BYTES - tailBytes) + tail;
+            } else {
+                s = truncateSafe(s, MAX_NAME_LENGTH, MAX_NAME_BYTES);
+            }
         }
         return s.isEmpty() ? FALLBACK_NAME : s;
+    }
+
+    private static int utf8Length(String s) {
+        return s.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private static String truncateSafe(String s, int maxChars, int maxBytes) {
+        final StringBuilder out = new StringBuilder();
+        int bytes = 0;
+        int i = 0;
+        while (i < s.length()) {
+            final int cp = s.codePointAt(i);
+            final int cc = Character.charCount(cp);
+            final int cb = utf8ByteCount(cp);
+            if (out.length() + cc > maxChars || bytes + cb > maxBytes) break;
+            out.appendCodePoint(cp);
+            bytes += cb;
+            i += cc;
+        }
+        return out.toString();
+    }
+
+    private static int utf8ByteCount(int cp) {
+        if (cp <= 0x7F) return 1;
+        if (cp <= 0x7FF) return 2;
+        if (cp <= 0xFFFF) return 3;
+        return 4;
     }
 
     /** Percent-decoding to raw bytes; text outside %XX is kept as UTF-8, bad escapes are kept literally. */

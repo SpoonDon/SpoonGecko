@@ -300,6 +300,8 @@
     <string name="dl_pause_all">Pause all</string>
     <string name="dl_resume_all">Resume all</string>
     <string name="dl_clear_finished">Clear finished</string>
+    <string name="dl_clear_finished_title">Clear finished downloads?</string>
+    <string name="dl_clear_finished_message">Remove all completed, failed, and cancelled items from the list? Saved files stay on your device.</string>
     <string name="dl_empty">No downloads yet.\nFiles you save from web pages or add with + appear here.</string>
     <string name="dl_delete_title">Delete file?</string>
     <string name="dl_delete_message">Delete \"%1$s\" from device storage?</string>

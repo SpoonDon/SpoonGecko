@@ -67,6 +67,29 @@ public class DownloadNamesTest {
         final String sanitized = DownloadNames.sanitize(longBase + ".pdf");
         assertTrue(sanitized.length() <= 120);
         assertTrue(sanitized.endsWith(".pdf"));
+
+        // 90 CJK chars (270 UTF-8 bytes) + ".pdf" must stay <= 240 UTF-8 bytes.
+        final String longCjk = new String(new char[90]).replace('\0', '\u4e2d');
+        final String sanitizedCjk = DownloadNames.sanitize(longCjk + ".pdf");
+        assertTrue(sanitizedCjk.getBytes(StandardCharsets.UTF_8).length <= 240);
+        assertTrue(sanitizedCjk.endsWith(".pdf"));
+
+        // Emoji surrogate pairs must never be split into lone surrogates.
+        final StringBuilder emojis = new StringBuilder();
+        for (int i = 0; i < 80; i++) emojis.append("\uD83D\uDE00");
+        final String sanitizedEmoji = DownloadNames.sanitize(emojis + ".png");
+        assertTrue(sanitizedEmoji.length() <= 120);
+        assertTrue(sanitizedEmoji.getBytes(StandardCharsets.UTF_8).length <= 240);
+        assertTrue(sanitizedEmoji.endsWith(".png"));
+        for (int i = 0; i < sanitizedEmoji.length(); i++) {
+            final char c = sanitizedEmoji.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                assertTrue(i + 1 < sanitizedEmoji.length() && Character.isLowSurrogate(sanitizedEmoji.charAt(i + 1)));
+                i++;
+            } else {
+                assertFalse(Character.isLowSurrogate(c));
+            }
+        }
     }
 
     @Test

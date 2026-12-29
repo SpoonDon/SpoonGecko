@@ -15,6 +15,7 @@ import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.ImageButton;
@@ -95,7 +96,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             ensureNotificationPermission();
             engine.resumeAll(ExtensionManager.ensureRuntime(this));
         });
-        clearFinishedBtn.setOnClickListener(v -> engine.clearFinished());
+        clearFinishedBtn.setOnClickListener(v -> confirmClearFinished());
 
         adapter = new Adapter();
         listView = findViewById(R.id.dl_list);
@@ -107,7 +108,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             final DownloadEntry item = adapter.getItem(position);
             if (item == null) return;
             if (item.status == DownloadEntry.Status.COMPLETED && engine.isBackedFilePresent(item)) {
-                openEntry(item);
+                openEntryVerified(item);
             } else {
                 showDetailsDialog(item);
             }
@@ -177,12 +178,17 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             Toast.makeText(this, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
             return;
         }
+        openEntryVerified(item);
+    }
+
+    private void openEntryVerified(final DownloadEntry item) {
+        if (item == null) return;
         if (DownloadEngine.isApkEntry(item)
                 && !DownloadEngine.canRequestPackageInstalls(this)) {
             showAllowUnknownAppsDialog(item);
             return;
         }
-        engine.openDownloadedFile(this, item);
+        engine.openDownloadedFileVerified(this, item);
     }
 
     private void showAllowUnknownAppsDialog(final DownloadEntry item) {
@@ -321,7 +327,23 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     // Dialogs
     // ------------------------------------------------------------------
 
+    private void confirmClearFinished() {
+        if (isFinishing() || isDestroyed()) return;
+        final Dialog d = BrowserDialogs.showGlassMessageDialog(
+                this,
+                getString(R.string.dl_clear_finished_title),
+                getString(R.string.dl_clear_finished_message),
+                getString(R.string.action_clear),
+                BrowserDialogs.BTN_DANGER,
+                () -> engine.clearFinished(),
+                getString(R.string.action_cancel),
+                null,
+                null);
+        if (d != null) trackDialog(d);
+    }
+
     private void showAddUrlDialog() {
+        if (isFinishing() || isDestroyed()) return;
         final LinearLayout content = dialogContent(20);
         content.addView(text("New download", 0xFFFFFFFF, 17, true));
 
@@ -336,7 +358,8 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         input.setHintTextColor(0x66FFFFFF);
         input.setTextSize(13);
         input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setImeOptions(EditorInfo.IME_ACTION_GO);
         input.setBackgroundResource(R.drawable.bg_glass_input);
         final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
@@ -349,6 +372,14 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         content.addView(cancelBtn);
 
         final Dialog dialog = glassDialog(content);
+        if (dialog == null) return;
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                startBtn.performClick();
+                return true;
+            }
+            return false;
+        });
         startBtn.setOnClickListener(v -> {
             String raw = input.getText().toString().trim();
             if (raw.isEmpty()) {
@@ -356,9 +387,8 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
                 return;
             }
             if (!raw.contains("://")) raw = "https://" + raw;
-            final String lower = raw.toLowerCase(Locale.ROOT);
-            if (!(lower.startsWith("http://") || lower.startsWith("https://"))) {
-                Toast.makeText(this, "Only http:// and https:// links are supported",
+            if (!DownloadEngine.isHttpUrl(raw)) {
+                Toast.makeText(this, "Enter a valid http:// or https:// link",
                         Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -370,6 +400,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     }
 
     private void showDetailsDialog(final DownloadEntry e) {
+        if (e == null || isFinishing() || isDestroyed()) return;
         final LinearLayout content = dialogContent(20);
         content.addView(text(e.fileName, 0xFFFFFFFF, 17, true));
 
@@ -768,6 +799,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     }
 
     private Dialog glassDialog(View content) {
+        if (isFinishing() || isDestroyed()) return null;
         final Dialog dialog = BrowserDialogs.createGlassDialog(this, content, true, 0.88f);
         trackDialog(dialog);
         dialog.show();

@@ -97,4 +97,11 @@ final class DownloadRequest {
         return new DownloadRequest(uri, referrer, null, null, filename, method, headers,
                 body, allowHttpErrors, -1L, null, null, false);
     }
+
+    /** Returns a replayable copy for retries (no one-shot stream/callback; duplicates body buffer). */
+    DownloadRequest copyForRetry() {
+        final ByteBuffer bodyCopy = body != null ? body.duplicate() : null;
+        return new DownloadRequest(url, referrer, mimeHint, dispositionHint, suggestedFileName,
+                method, headers, bodyCopy, allowHttpErrors, length, null, null, isPrivate);
+    }
 }

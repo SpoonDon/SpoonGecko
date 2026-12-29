@@ -101,6 +101,10 @@ final class DownloadEngine {
         return instance;
     }
 
+    static synchronized DownloadEngine getIfCreated() {
+        return instance;
+    }
+
     private static final class ActiveJob {
         final DownloadEntry entry;
         final DownloadRequest request;
@@ -108,6 +112,7 @@ final class DownloadEngine {
         volatile InputStream stream;
         final AtomicBoolean paused = new AtomicBoolean();
         final AtomicBoolean cancelled = new AtomicBoolean();
+        final AtomicBoolean removed = new AtomicBoolean();
         final AtomicBoolean streamDonePosted = new AtomicBoolean();
         boolean pinned;
         boolean resetRangeRetried;
@@ -133,6 +138,7 @@ final class DownloadEngine {
     private final DownloadStore store;
     private final Map<Long, DownloadEntry> entries = new LinkedHashMap<>();
     private final Map<Long, ActiveJob> activeJobs = new LinkedHashMap<>();
+    private final Map<Long, DownloadRequest> retryRequests = new LinkedHashMap<>();
     private final Queue<ActiveJob> waitingQueue = new ArrayDeque<>();
     private final List<Listener> listeners = new ArrayList<>();
     private final Map<Long, DownloadObserver> observers = new LinkedHashMap<>();
@@ -226,6 +232,23 @@ final class DownloadEngine {
         return !activeJobs.isEmpty();
     }
 
+    void onForegroundServiceTimeout() {
+        for (ActiveJob j : activeJobs.values()) {
+            j.pinned = false;
+        }
+    }
+
+    private boolean isCurrentJob(ActiveJob job) {
+        return job != null && activeJobs.get(job.entry.id) == job;
+    }
+
+    private static void closeStreamAsync(final InputStream stream) {
+        if (stream == null) return;
+        final Thread t = new Thread(() -> DownloadCore.closeQuietly(stream), "spoongecko-dl-close");
+        t.setDaemon(true);
+        t.start();
+    }
+
     // ------------------------------------------------------------------
     // Entry points (UI thread)
     // ------------------------------------------------------------------
@@ -266,6 +289,9 @@ final class DownloadEngine {
                 name, request.length, resumable, now);
         entry.isPrivate = request.isPrivate;
         entries.put(id, entry);
+        if (request.stream == null) {
+            retryRequests.put(id, request.copyForRetry());
+        }
         if (observer != null) observers.put(id, observer);
 
         final ActiveJob job = new ActiveJob(entry, request, runtime);
@@ -280,7 +306,7 @@ final class DownloadEngine {
         final ActiveJob job = activeJobs.get(id);
         if (job == null) return;
         if (waitingQueue.remove(job)) {
-            activeJobs.remove(id);
+            if (!activeJobs.remove(id, job)) return;
             entry.status = DownloadEntry.Status.PAUSED;
             entry.speedBytesPerSec = 0;
             entry.errorMessage = null;
@@ -292,8 +318,12 @@ final class DownloadEngine {
             return;
         }
         job.paused.set(true);
-        DownloadCore.closeQuietly(job.stream);
-        if (job.stream == null) finishPaused(job, entry.bytesDone);
+        final InputStream s = job.stream;
+        if (s != null) {
+            closeStreamAsync(s);
+        } else {
+            finishPaused(job, entry.bytesDone);
+        }
     }
 
     void resumeOrRetry(GeckoRuntime runtime, long id) {
@@ -303,21 +333,46 @@ final class DownloadEngine {
         if (!entry.canResume() && !entry.canRetry()) return;
         if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
 
-        // If failed/cancelled and not keeping partial (e.g. cancelled or non-resumable), ensure clean start
+        final boolean saveOnlyRetry = entry.status == DownloadEntry.Status.FAILED
+                && entry.resumable && entry.totalBytes > 0;
+        final File existingPart = store.partFileFor(id);
+        final boolean partAlreadyComplete = saveOnlyRetry
+                && existingPart.exists() && existingPart.length() == entry.totalBytes;
+
+        // If cancelled or non-resumable, ensure clean start
         if (entry.status == DownloadEntry.Status.CANCELLED) {
             store.deletePartFile(id);
             entry.bytesDone = 0;
+            entry.eTag = null;
         } else {
-            final File part = store.partFileFor(id);
-            entry.bytesDone = (entry.resumable && part.exists()) ? part.length() : 0L;
+            entry.bytesDone = (entry.resumable && existingPart.exists()) ? existingPart.length() : 0L;
         }
         entry.status = DownloadEntry.Status.QUEUED;
         entry.errorMessage = null;
         entry.speedBytesPerSec = 0;
         entry.updatedAt = System.currentTimeMillis();
 
-        final DownloadRequest req = DownloadRequest.forUrl(entry.url, entry.referrer, entry.isPrivate);
+        final DownloadRequest saved = retryRequests.get(id);
+        final DownloadRequest req = saved != null
+                ? saved.copyForRetry()
+                : DownloadRequest.forUrl(entry.url, entry.referrer, entry.isPrivate);
         final ActiveJob job = new ActiveJob(entry, req, runtime != null ? runtime : cachedRuntime);
+        if (partAlreadyComplete) {
+            activeJobs.put(entry.id, job);
+            entry.status = DownloadEntry.Status.SAVING;
+            entry.updatedAt = System.currentTimeMillis();
+            postProgress(job);
+            pinIfNeeded(job);
+            updateWakeLock();
+            persistNow();
+            notifyObserver(entry);
+            notifyListeners();
+            final String targetName = entry.fileName;
+            final String targetMime = entry.mimeType;
+            final long targetBytes = entry.totalBytes;
+            pool.execute(() -> saveCompletedPart(job, existingPart, targetBytes, targetName, targetMime));
+            return;
+        }
         scheduleOrStart(job, false);
     }
 
@@ -331,10 +386,16 @@ final class DownloadEngine {
                 return;
             }
             job.cancelled.set(true);
-            DownloadCore.closeQuietly(job.stream);
-            if (job.stream == null) finishCancelled(job);
+            final InputStream s = job.stream;
+            if (s != null) {
+                closeStreamAsync(s);
+            } else {
+                finishCancelled(job);
+            }
         } else if (entry.status == DownloadEntry.Status.PAUSED) {
             store.deletePartFile(id);
+            entry.bytesDone = 0;
+            entry.eTag = null;
             entry.status = DownloadEntry.Status.CANCELLED;
             entry.speedBytesPerSec = 0;
             entry.errorMessage = null;
@@ -362,7 +423,11 @@ final class DownloadEngine {
     void removeEntry(long id, boolean deleteFile) {
         final DownloadEntry entry = entries.get(id);
         if (entry == null) return;
-        if (activeJobs.containsKey(id) || entry.status == DownloadEntry.Status.PAUSED) {
+        final ActiveJob job = activeJobs.get(id);
+        if (job != null) {
+            job.removed.set(true);
+            cancel(id);
+        } else if (entry.status == DownloadEntry.Status.PAUSED) {
             cancel(id);
         }
         if (deleteFile) {
@@ -370,6 +435,7 @@ final class DownloadEngine {
         }
         store.deletePartFile(id);
         entries.remove(id);
+        retryRequests.remove(id);
         observers.remove(id);
         if (nm != null) {
             nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
@@ -390,6 +456,7 @@ final class DownloadEngine {
             if (e != null && e.isPrivate && !e.status.isInProgressOrPaused()) {
                 store.deletePartFile(id);
                 entries.remove(id);
+                retryRequests.remove(id);
                 observers.remove(id);
                 if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
                 changed = true;
@@ -409,6 +476,7 @@ final class DownloadEngine {
                 if (sinceMs > 0L && ts < sinceMs) continue;
                 store.deletePartFile(id);
                 entries.remove(id);
+                retryRequests.remove(id);
                 observers.remove(id);
                 if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
                 changed = true;
@@ -483,7 +551,7 @@ final class DownloadEngine {
         while (runningCount() < MAX_PARALLEL && !waitingQueue.isEmpty()) {
             final ActiveJob next = waitingQueue.poll();
             if (next == null || next.cancelled.get() || next.paused.get()) continue;
-            if (!activeJobs.containsKey(next.entry.id)) continue;
+            if (!isCurrentJob(next)) continue;
             next.entry.status = DownloadEntry.Status.RUNNING;
             next.entry.updatedAt = System.currentTimeMillis();
             next.lastSpeedTimeMs = System.currentTimeMillis();
@@ -502,7 +570,7 @@ final class DownloadEngine {
         final DownloadRequest r = job.request;
         final DownloadEntry e = job.entry;
         if (r.stream != null) {
-            submitDirectStream(job, r.stream, r.length);
+            submitDirectStream(job, r.stream, r.length, e.fileName, e.mimeType);
         } else if (DataUri.isDataUri(r.url)) {
             pool.execute(() -> {
                 final DataUri.Parsed p = DataUri.parse(r.url);
@@ -510,10 +578,19 @@ final class DownloadEngine {
                     main.post(() -> fail(job, "The data in this address is not valid"));
                     return;
                 }
-                e.fileName = DownloadNames.fileName(r.url, null, p.mime, LOOKUP);
-                e.mimeType = DownloadNames.effectiveMime(e.fileName, p.mime, LOOKUP);
-                e.totalBytes = p.data.length;
-                workDirect(job, new ByteArrayInputStream(p.data), p.data.length);
+                final String fileName = DownloadNames.fileName(r.url, null, p.mime, LOOKUP);
+                final String mimeType = DownloadNames.effectiveMime(fileName, p.mime, LOOKUP);
+                final long totalBytes = p.data.length;
+                main.post(() -> {
+                    if (!isCurrentJob(job)) return;
+                    e.fileName = fileName;
+                    e.mimeType = mimeType;
+                    e.totalBytes = totalBytes;
+                    postProgress(job);
+                    notifyObserver(e);
+                    notifyListeners();
+                });
+                workDirect(job, new ByteArrayInputStream(p.data), totalBytes, fileName, mimeType);
             });
         } else {
             fetch(job);
@@ -571,27 +648,35 @@ final class DownloadEngine {
                     : GeckoWebExecutor.FETCH_FLAGS_NONE;
             executorFor(job.runtime).fetch(b.build(), flags).accept(
                     resp -> {
-                        if (resp == null) { fail(job, "No response"); return; }
+                        if (resp == null) {
+                            if (isCurrentJob(job)) fail(job, "No response");
+                            return;
+                        }
+                        if (!isCurrentJob(job)) {
+                            closeStreamAsync(resp.body);
+                            return;
+                        }
                         if (job.cancelled.get()) {
-                            DownloadCore.closeQuietly(resp.body);
+                            closeStreamAsync(resp.body);
                             finishCancelled(job);
                             return;
                         }
                         if (job.paused.get()) {
-                            DownloadCore.closeQuietly(resp.body);
+                            closeStreamAsync(resp.body);
                             finishPaused(job, existingBytes);
                             return;
                         }
                         if (resp.statusCode == 416 && existingBytes > 0 && !job.resetRangeRetried) {
-                            DownloadCore.closeQuietly(resp.body);
+                            closeStreamAsync(resp.body);
                             job.resetRangeRetried = true;
                             store.deletePartFile(e.id);
                             e.bytesDone = 0L;
+                            e.eTag = null;
                             fetch(job);
                             return;
                         }
                         if (!job.request.allowHttpErrors && resp.statusCode >= 400) {
-                            DownloadCore.closeQuietly(resp.body);
+                            closeStreamAsync(resp.body);
                             fail(job, "The server answered HTTP " + resp.statusCode);
                             return;
                         }
@@ -641,8 +726,10 @@ final class DownloadEngine {
                                         resp.uri != null ? resp.uri : job.request.url, disp, mimeHint, LOOKUP);
                             }
                             e.mimeType = DownloadNames.effectiveMime(e.fileName, mimeHint, LOOKUP);
+                            e.eTag = (etag != null && !etag.trim().isEmpty()) ? etag.trim() : null;
+                        } else if (etag != null && !etag.trim().isEmpty()) {
+                            e.eTag = etag.trim();
                         }
-                        if (etag != null && !etag.trim().isEmpty()) e.eTag = etag.trim();
                         e.bytesDone = initialDone;
                         if (totalLength > 0) e.totalBytes = totalLength;
                         job.stream = resp.body;
@@ -650,34 +737,40 @@ final class DownloadEngine {
                         job.lastSpeedBytes = initialDone;
                         try { resp.setReadTimeoutMillis(120_000); } catch (RuntimeException ignored) {}
                         postProgress(job);
+                        persistAsync();
                         notifyObserver(e);
                         notifyListeners();
-                        submitStagedPart(job, resp.body, partFile, append, initialDone, e.totalBytes);
+                        submitStagedPart(job, resp.body, partFile, append, initialDone, e.totalBytes,
+                                e.fileName, e.mimeType);
                     },
-                    error -> fail(job, describe(error)));
+                    error -> {
+                        if (isCurrentJob(job)) fail(job, describe(error));
+                    });
         } catch (RuntimeException ex) {
             fail(job, describe(ex));
         }
     }
 
-    private void submitDirectStream(final ActiveJob job, final InputStream in, final long total) {
-        pool.execute(() -> workDirect(job, in, total));
+    private void submitDirectStream(final ActiveJob job, final InputStream in, final long total,
+                                    final String fileName, final String mimeType) {
+        pool.execute(() -> workDirect(job, in, total, fileName, mimeType));
     }
 
     private void submitStagedPart(final ActiveJob job, final InputStream in, final File partFile,
-                                  final boolean append, final long initialDone, final long total) {
-        pool.execute(() -> workStaged(job, in, partFile, append, initialDone, total));
+                                  final boolean append, final long initialDone, final long total,
+                                  final String targetName, final String targetMime) {
+        pool.execute(() -> workStaged(job, in, partFile, append, initialDone, total, targetName, targetMime));
     }
 
     // ------------------------------------------------------------------
     // Transfers (worker thread)
     // ------------------------------------------------------------------
 
-    private void workDirect(final ActiveJob job, final InputStream in, final long total) {
-        final DownloadEntry e = job.entry;
+    private void workDirect(final ActiveJob job, final InputStream in, final long total,
+                            final String targetName, final String targetMime) {
         final AndroidSink sink;
         try {
-            sink = createSink(e.fileName, e.mimeType);
+            sink = createSink(targetName, targetMime);
         } catch (RuntimeException ex) {
             DownloadCore.closeQuietly(in);
             main.post(() -> fail(job, describe(ex)));
@@ -705,7 +798,8 @@ final class DownloadEngine {
     }
 
     private void workStaged(final ActiveJob job, final InputStream in, final File partFile,
-                            final boolean append, final long initialDone, final long total) {
+                            final boolean append, final long initialDone, final long total,
+                            final String targetName, final String targetMime) {
         final DownloadEntry e = job.entry;
         final PartFileSink partSink = new PartFileSink(partFile, append);
         final DownloadCore.Result r;
@@ -734,7 +828,7 @@ final class DownloadEngine {
 
         // Move completed partial file into final Downloads storage
         main.post(() -> {
-            if (activeJobs.containsKey(e.id)) {
+            if (isCurrentJob(job)) {
                 e.status = DownloadEntry.Status.SAVING;
                 e.speedBytesPerSec = 0;
                 e.bytesDone = r.bytes;
@@ -744,11 +838,16 @@ final class DownloadEngine {
             }
         });
 
+        saveCompletedPart(job, partFile, r.bytes, targetName, targetMime);
+    }
+
+    private void saveCompletedPart(final ActiveJob job, final File partFile, final long expectedBytes,
+                                   final String targetName, final String targetMime) {
         try {
-            final AndroidSink dest = createSink(e.fileName, e.mimeType);
+            final AndroidSink dest = createSink(targetName, targetMime);
             final DownloadCore.Result saved;
             try (InputStream partIn = new FileInputStream(partFile)) {
-                saved = DownloadCore.run(partIn, dest, r.bytes, job.cancelled, null, null);
+                saved = DownloadCore.run(partIn, dest, expectedBytes, job.cancelled, null, null);
             }
             //noinspection ResultOfMethodCallIgnored
             partFile.delete();
@@ -756,7 +855,10 @@ final class DownloadEngine {
             final String localPath = dest.localPath();
             main.post(() -> finishOk(job, saved.finalName, saved.bytes, uri, localPath));
         } catch (DownloadCore.CancelledException ex) {
-            partSink.abort();
+            if (partFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+            }
             main.post(() -> finishCancelled(job));
         } catch (IOException | RuntimeException ex) {
             main.post(() -> fail(job, describe(ex)));
@@ -774,7 +876,7 @@ final class DownloadEngine {
     // ------------------------------------------------------------------
 
     private void onProgress(ActiveJob job, long done, long total) {
-        if (!activeJobs.containsKey(job.entry.id)) return;
+        if (!isCurrentJob(job)) return;
         final DownloadEntry e = job.entry;
         final long now = System.currentTimeMillis();
         final long dt = now - job.lastSpeedTimeMs;
@@ -801,7 +903,8 @@ final class DownloadEngine {
 
     private void finishOk(ActiveJob job, String finalName, long finalBytes, Uri uri, String localPath) {
         final DownloadEntry e = job.entry;
-        if (activeJobs.remove(e.id) == null) return;
+        if (!activeJobs.remove(e.id, job)) return;
+        retryRequests.remove(e.id);
         leave(job);
 
         final String shown = finalName == null || finalName.isEmpty() ? e.fileName : finalName;
@@ -833,8 +936,12 @@ final class DownloadEngine {
 
     private void finishPaused(ActiveJob job, long bytesDone) {
         final DownloadEntry e = job.entry;
-        if (activeJobs.remove(e.id) == null) return;
+        if (!activeJobs.remove(e.id, job)) return;
         leave(job);
+        if (job.removed.get()) {
+            pumpQueue();
+            return;
+        }
         e.bytesDone = Math.max(0L, bytesDone);
         e.speedBytesPerSec = 0;
         e.status = DownloadEntry.Status.PAUSED;
@@ -848,8 +955,12 @@ final class DownloadEngine {
 
     private void fail(ActiveJob job, String reason) {
         final DownloadEntry e = job.entry;
-        if (activeJobs.remove(e.id) == null) return;
+        if (!activeJobs.remove(e.id, job)) return;
         leave(job);
+        if (job.removed.get()) {
+            pumpQueue();
+            return;
+        }
 
         e.speedBytesPerSec = 0;
         e.status = DownloadEntry.Status.FAILED;
@@ -877,10 +988,16 @@ final class DownloadEngine {
 
     private void finishCancelled(ActiveJob job) {
         final DownloadEntry e = job.entry;
-        if (activeJobs.remove(e.id) == null) return;
+        if (!activeJobs.remove(e.id, job)) return;
         leave(job);
 
         store.deletePartFile(e.id);
+        if (job.removed.get()) {
+            pumpQueue();
+            return;
+        }
+        e.bytesDone = 0;
+        e.eTag = null;
         e.speedBytesPerSec = 0;
         e.status = DownloadEntry.Status.CANCELLED;
         e.errorMessage = null;
@@ -1098,8 +1215,16 @@ final class DownloadEngine {
     }
 
     boolean openDownloadedFile(Context ctx, DownloadEntry e) {
+        return openDownloadedFile(ctx, e, false);
+    }
+
+    boolean openDownloadedFileVerified(Context ctx, DownloadEntry e) {
+        return openDownloadedFile(ctx, e, true);
+    }
+
+    private boolean openDownloadedFile(Context ctx, DownloadEntry e, boolean alreadyVerified) {
         final Uri uri = resolveViewUri(e);
-        if (uri == null || !isBackedFilePresent(e)) {
+        if (uri == null || (!alreadyVerified && !isBackedFilePresent(e))) {
             Toast.makeText(ctx, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
             return false;
         }
@@ -1142,7 +1267,7 @@ final class DownloadEngine {
         }
         try {
             final Intent share = new Intent(Intent.ACTION_SEND)
-                    .setType(e.mimeType != null ? e.mimeType : "*/*")
+                    .setType(effectiveViewMime(e))
                     .putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             ctx.startActivity(Intent.createChooser(share, "Share " + e.fileName));
@@ -1350,7 +1475,7 @@ final class DownloadEngine {
     // Small helpers
     // ------------------------------------------------------------------
 
-    private static boolean isHttpUrl(String url) {
+    static boolean isHttpUrl(String url) {
         if (url == null) return false;
         final String trimmed = url.trim();
         if (trimmed.isEmpty()) return false;
