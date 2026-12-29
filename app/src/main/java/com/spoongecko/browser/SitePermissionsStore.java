@@ -268,9 +268,11 @@ final class SitePermissionsStore {
     static List<String> getConfiguredHosts(Context ctx) {
         final TreeSet<String> hosts = new TreeSet<>();
         if (ctx != null) {
-            final Set<String> stored = prefs(ctx).getStringSet(KEY_HOSTS, Collections.emptySet());
+            final SharedPreferences sp = prefs(ctx);
+            final Map<String, ?> all = sp.getAll();
+            final Set<String> stored = sp.getStringSet(KEY_HOSTS, Collections.emptySet());
             for (String h : stored) {
-                if (h != null && !h.isEmpty() && hasAnyPersistentSetting(ctx, h)) {
+                if (h != null && !h.isEmpty() && hasAnyPersistentSetting(all, h, null)) {
                     hosts.add(h);
                 }
             }
@@ -279,6 +281,21 @@ final class SitePermissionsStore {
             if (h != null && !h.isEmpty()) hosts.add(h);
         }
         return new ArrayList<>(hosts);
+    }
+
+    /** Fast host count using the maintained host index plus active HTTPS-Only exceptions. */
+    static int countConfiguredHostsFast(Context ctx) {
+        final Set<String> hosts = new HashSet<>();
+        if (ctx != null) {
+            final Set<String> stored = prefs(ctx).getStringSet(KEY_HOSTS, Collections.emptySet());
+            for (String h : stored) {
+                if (h != null && !h.isEmpty()) hosts.add(h);
+            }
+        }
+        for (String h : HttpsOnlyController.getAllowedHosts(false)) {
+            if (h != null && !h.isEmpty()) hosts.add(h);
+        }
+        return hosts.size();
     }
 
     static int countConfiguredHosts(Context ctx) {
@@ -308,9 +325,10 @@ final class SitePermissionsStore {
     }
 
     static void clearHost(Context ctx, String urlOrHost, boolean isPrivate) {
-        final String host = normalizeHost(urlOrHost);
+        final String scopedKey = HttpsOnlyController.extractExceptionKey(urlOrHost);
+        final String host = scopedKey.isEmpty() ? normalizeHost(urlOrHost) : scopedKey;
         if (host.isEmpty()) return;
-        HttpsOnlyController.disallowHostForSession(host, isPrivate);
+        HttpsOnlyController.disallowHostForSession(urlOrHost, isPrivate);
         if (isPrivate) {
             PRIVATE_OVERRIDES.remove(host);
             return;
@@ -341,23 +359,28 @@ final class SitePermissionsStore {
         PRIVATE_OVERRIDES.clear();
     }
 
-    private static boolean hasAnyPersistentSetting(Context ctx, String host) {
-        return hasAnyPersistentSetting(prefs(ctx), host, null);
-    }
-
-    private static boolean hasAnyPersistentSetting(SharedPreferences sp, String host, String excludeKey) {
+    private static boolean hasAnyPersistentSetting(Map<String, ?> all, String host, String excludeKey) {
+        if (all == null || all.isEmpty()) return false;
         if (!KEY_DESKTOP.equals(excludeKey)
-                && sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
+                && intValue(all.get(prefKey(host, KEY_DESKTOP)), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
             return true;
         }
         for (String k : managedPermissionKeys()) {
             if (!k.equals(excludeKey)
-                    && sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
+                    && intValue(all.get(prefKey(host, k)), Decision.ASK.code) != Decision.ASK.code) {
                 return true;
             }
         }
         return !"tracking".equals(excludeKey)
-                && sp.getInt(prefKey(host, "tracking"), Decision.ASK.code) != Decision.ASK.code;
+                && intValue(all.get(prefKey(host, "tracking")), Decision.ASK.code) != Decision.ASK.code;
+    }
+
+    private static int intValue(Object v, int fallback) {
+        return v instanceof Integer ? (Integer) v : fallback;
+    }
+
+    private static boolean hasAnyPersistentSetting(SharedPreferences sp, String host, String excludeKey) {
+        return hasAnyPersistentSetting(sp.getAll(), host, excludeKey);
     }
 
     private static void updateHostIndex(SharedPreferences sp, SharedPreferences.Editor ed,

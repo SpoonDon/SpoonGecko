@@ -150,6 +150,28 @@ public final class BookmarkRepository {
         });
     }
 
+    /** Loads only the newest {@code limit} bookmarks without modifying {@link #cachedUrls}. */
+    public void loadTop(final int limit, final Consumer<List<BookmarkEntity>> callback) {
+        if (limit <= 0) {
+            if (callback != null) mainHandler.post(() -> callback.accept(Collections.emptyList()));
+            return;
+        }
+        io.execute(() -> {
+            List<BookmarkEntity> items;
+            try {
+                final List<BookmarkEntity> loaded = dao.getTopOrdered(limit);
+                items = loaded != null ? loaded : Collections.emptyList();
+            } catch (Exception e) {
+                Log.w(TAG, "top bookmarks load failed", e);
+                items = Collections.emptyList();
+            }
+            final List<BookmarkEntity> result = items;
+            if (callback != null) {
+                mainHandler.post(() -> callback.accept(result));
+            }
+        });
+    }
+
     public void saveBookmark(final String rawUrl, final String rawTitle,
                              final Consumer<Boolean> callback) {
         if (!isBookmarkable(rawUrl, rawTitle)) {
@@ -450,55 +472,62 @@ public final class BookmarkRepository {
         }
         final List<BookmarkEntity> snapshot = new ArrayList<>(entries);
         io.execute(() -> {
-            int added = 0;
-            int updated = 0;
-            int skipped = 0;
+            final int[] counts = new int[3];
             try {
-                final List<BookmarkEntity> existingList = dao.getAllOrdered();
-                final Map<String, BookmarkEntity> existingByUrl = new HashMap<>();
-                if (existingList != null) {
-                    for (BookmarkEntity existing : existingList) {
-                        if (existing != null && existing.url != null) {
-                            existingByUrl.put(existing.url.trim(), existing);
+                database.runInTransaction(() -> {
+                    final List<BookmarkEntity> existingList = dao.getAllOrdered();
+                    final Map<String, BookmarkEntity> existingByUrl = new HashMap<>();
+                    if (existingList != null) {
+                        for (BookmarkEntity existing : existingList) {
+                            if (existing != null && existing.url != null) {
+                                existingByUrl.put(existing.url.trim(), existing);
+                            }
                         }
                     }
-                }
-                final Set<String> seenInImport = new HashSet<>();
-                final long now = System.currentTimeMillis();
-                for (BookmarkEntity raw : snapshot) {
-                    if (raw == null || !isBookmarkable(raw.url, raw.title)) {
-                        skipped++;
-                        continue;
+                    final Set<String> seenInImport = new HashSet<>();
+                    final long now = System.currentTimeMillis();
+                    for (BookmarkEntity raw : snapshot) {
+                        if (raw == null || !isBookmarkable(raw.url, raw.title)) {
+                            counts[2]++;
+                            continue;
+                        }
+                        final String url = raw.url.trim();
+                        if (!seenInImport.add(url)) {
+                            continue;
+                        }
+                        final String title = normalizeTitle(raw.title, url);
+                        final long createdAt = raw.createdAt > 0L ? raw.createdAt : now;
+                        final BookmarkEntity existing = existingByUrl.get(url);
+                        if (existing == null) {
+                            final BookmarkEntity created = new BookmarkEntity(url, title, createdAt);
+                            created.id = dao.insertOrReplace(created);
+                            existingByUrl.put(url, created);
+                            cachedUrls.add(url);
+                            counts[0]++;
+                        } else if (!title.equals(existing.title)
+                                && !title.equals(SuggestionRanker.shortUrl(url))) {
+                            if (existing.id > 0) {
+                                dao.updateTitleById(existing.id, title);
+                                final BookmarkEntity updatedEntity = new BookmarkEntity(url, title, existing.createdAt);
+                                updatedEntity.id = existing.id;
+                                existingByUrl.put(url, updatedEntity);
+                            } else {
+                                final long keepCreated = existing.createdAt > 0L ? existing.createdAt : createdAt;
+                                final BookmarkEntity replacement = new BookmarkEntity(url, title, keepCreated);
+                                replacement.id = dao.insertOrReplace(replacement);
+                                existingByUrl.put(url, replacement);
+                            }
+                            cachedUrls.add(url);
+                            counts[1]++;
+                        } else {
+                            counts[2]++;
+                        }
                     }
-                    final String url = raw.url.trim();
-                    if (!seenInImport.add(url)) {
-                        continue;
-                    }
-                    final String title = normalizeTitle(raw.title, url);
-                    final long createdAt = raw.createdAt > 0L ? raw.createdAt : now;
-                    final BookmarkEntity existing = existingByUrl.get(url);
-                    if (existing == null) {
-                        final BookmarkEntity created = new BookmarkEntity(url, title, createdAt);
-                        dao.insertOrReplace(created);
-                        existingByUrl.put(url, created);
-                        cachedUrls.add(url);
-                        added++;
-                    } else if (!title.equals(existing.title)
-                            && !title.equals(SuggestionRanker.shortUrl(url))) {
-                        final long keepCreated = existing.createdAt > 0L ? existing.createdAt : createdAt;
-                        final BookmarkEntity replacement = new BookmarkEntity(url, title, keepCreated);
-                        dao.insertOrReplace(replacement);
-                        existingByUrl.put(url, replacement);
-                        cachedUrls.add(url);
-                        updated++;
-                    } else {
-                        skipped++;
-                    }
-                }
+                });
             } catch (Exception e) {
                 Log.w(TAG, "importBookmarks failed", e);
             }
-            final ImportSummary summary = new ImportSummary(added, updated, skipped);
+            final ImportSummary summary = new ImportSummary(counts[0], counts[1], counts[2]);
             if (callback != null) {
                 mainHandler.post(() -> callback.accept(summary));
             }

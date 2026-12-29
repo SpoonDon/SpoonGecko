@@ -188,4 +188,21 @@ public class SitePermissionsStoreTest {
         assertEquals(Collections.singletonList("two.example"),
                 SitePermissionsStore.getConfiguredHosts(ctx));
     }
+
+    @Test
+    public void countConfiguredHostsFast_andPortScopedClearHost() {
+        SitePermissionsStore.setDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA,
+                SitePermissionsStore.Decision.ALLOW, false);
+        HttpsOnlyController.allowHostForSession("http://one.example:8080/app", false);
+        HttpsOnlyController.allowHostForSession("http://only-https.example/", false);
+
+        assertEquals(SitePermissionsStore.countConfiguredHosts(ctx),
+                SitePermissionsStore.countConfiguredHostsFast(ctx));
+        assertEquals(3, SitePermissionsStore.countConfiguredHostsFast(ctx));
+
+        SitePermissionsStore.clearHost(ctx, "http://one.example:8080/other", false);
+        assertTrue(!HttpsOnlyController.isHostAllowedForSession("http://one.example:8080/", false));
+        assertEquals(SitePermissionsStore.Decision.ALLOW,
+                SitePermissionsStore.getDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA, false));
+    }
 }

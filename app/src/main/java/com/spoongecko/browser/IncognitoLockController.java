@@ -194,10 +194,11 @@ final class IncognitoLockController {
                     @Override
                     public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                         mainHandler.post(() -> {
+                            if (activeSignal != signal) {
+                                return;
+                            }
                             if (activity.isFinishing() || activity.isDestroyed()) {
-                                if (activeSignal == signal) {
-                                    clearPendingAuthState();
-                                }
+                                clearPendingAuthState();
                                 return;
                             }
                             unlockForSession();

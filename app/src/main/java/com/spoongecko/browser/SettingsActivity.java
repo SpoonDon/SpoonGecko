@@ -10,6 +10,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
@@ -41,6 +43,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -52,6 +56,12 @@ public class SettingsActivity extends Activity {
     static final int RESULT_RETURN_TO_BROWSER = RESULT_FIRST_USER + 1;
     private static final int REQ_EXTENSIONS = 4401;
     private static final String REPO_URL = "https://github.com/SpoonDon/SpoonGecko";
+    private static final long PICKER_FILTER_DEBOUNCE_MS = 150L;
+    private static final ExecutorService PICKER_BUILD_EXEC = Executors.newSingleThreadExecutor(r -> {
+        final Thread t = new Thread(r, "spoongecko-settings-bg");
+        t.setDaemon(true);
+        return t;
+    });
 
     private int sourceWindowId = -1;
     private TextView valSearchEngine;
@@ -429,7 +439,7 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.isHttpsOnlyMode(this),
                 enabled -> BrowserSettings.setHttpsOnlyMode(this, enabled));
         if (valSitePermissions != null) {
-            final int siteCount = SitePermissionsStore.countConfiguredHosts(this);
+            final int siteCount = SitePermissionsStore.countConfiguredHostsFast(this);
             valSitePermissions.setText(siteCount == 0
                     ? getString(R.string.settings_site_permissions_empty)
                     : getString(R.string.settings_site_permissions_count, siteCount));
@@ -1289,41 +1299,46 @@ public class SettingsActivity extends Activity {
                 btn -> pickBookmarksBtn[0] = btn,
                 () -> bookmarkRepo.loadAll(entries -> {
                     if (isFinishing() || isDestroyed()) return;
-                    final List<ClearPickItem> items = new ArrayList<>();
-                    if (entries != null) {
-                        for (BookmarkEntity b : entries) {
+                    final List<BookmarkEntity> snapshot = entries != null
+                            ? new ArrayList<>(entries) : new ArrayList<>();
+                    PICKER_BUILD_EXEC.execute(() -> {
+                        final List<ClearPickItem> items = new ArrayList<>(snapshot.size());
+                        for (BookmarkEntity b : snapshot) {
                             if (b == null || b.url == null || b.url.trim().isEmpty()) continue;
                             final String shortUrl = SuggestionRanker.shortUrl(b.url);
                             final String title = (b.title == null || b.title.trim().isEmpty())
                                     ? shortUrl : b.title.trim();
                             items.add(new ClearPickItem(b.url, title, shortUrl, b));
                         }
-                    }
-                    if (items.isEmpty()) {
-                        Toast.makeText(this, "No bookmarks to choose", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    final Set<String> preselected = new HashSet<>();
-                    if (hasCustomBookmarks[0]) {
-                        for (BookmarkEntity b : pickedBookmarks) preselected.add(b.url);
-                    }
-                    showClearItemPicker("Select bookmarks", items,
-                            hasCustomBookmarks[0] ? preselected : null,
-                            picked -> {
-                                pickedBookmarks.clear();
-                                if (picked == null) {
-                                    hasCustomBookmarks[0] = false;
-                                } else {
-                                    for (ClearPickItem p : picked) {
-                                        if (p.payload instanceof BookmarkEntity) {
-                                            pickedBookmarks.add((BookmarkEntity) p.payload);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (items.isEmpty()) {
+                                Toast.makeText(this, "No bookmarks to choose", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            final Set<String> preselected = new HashSet<>();
+                            if (hasCustomBookmarks[0]) {
+                                for (BookmarkEntity b : pickedBookmarks) preselected.add(b.url);
+                            }
+                            showClearItemPicker("Select bookmarks", items,
+                                    hasCustomBookmarks[0] ? preselected : null,
+                                    picked -> {
+                                        pickedBookmarks.clear();
+                                        if (picked == null) {
+                                            hasCustomBookmarks[0] = false;
+                                        } else {
+                                            for (ClearPickItem p : picked) {
+                                                if (p.payload instanceof BookmarkEntity) {
+                                                    pickedBookmarks.add((BookmarkEntity) p.payload);
+                                                }
+                                            }
+                                            hasCustomBookmarks[0] = !pickedBookmarks.isEmpty();
+                                            if (hasCustomBookmarks[0]) cbs[4].setChecked(true);
                                         }
-                                    }
-                                    hasCustomBookmarks[0] = !pickedBookmarks.isEmpty();
-                                    if (hasCustomBookmarks[0]) cbs[4].setChecked(true);
-                                }
-                                refreshUi.run();
-                            });
+                                        refreshUi.run();
+                                    });
+                        });
+                    });
                 }));
 
         cbs[0] = cbHistory;
@@ -1381,20 +1396,26 @@ public class SettingsActivity extends Activity {
                 DownloadEngine.get(this).clearFinishedSince(sinceMs);
             }
 
+            final boolean clearAllSitePerms = delSiteData
+                    && selectedRange[0] == ClearDataScope.TimeRange.ALL_TIME;
             long clearFlags = 0L;
             if (delCache) clearFlags |= StorageController.ClearFlags.ALL_CACHES;
             if (delSiteData) {
-                SitePermissionsStore.clearAll(this);
                 clearFlags |= StorageController.ClearFlags.COOKIES
                         | StorageController.ClearFlags.SITE_DATA
-                        | StorageController.ClearFlags.SITE_SETTINGS
                         | StorageController.ClearFlags.AUTH_SESSIONS;
+                if (clearAllSitePerms) {
+                    clearFlags |= StorageController.ClearFlags.SITE_SETTINGS;
+                }
             }
             if (clearFlags != 0L) {
                 try {
                     final GeckoRuntime rt = ExtensionManager.ensureRuntime(this);
                     rt.getStorageController().clearData(clearFlags).accept(
                             v2 -> {
+                                if (clearAllSitePerms) {
+                                    SitePermissionsStore.clearAll(this);
+                                }
                                 if (isFinishing() || isDestroyed()) return;
                                 refreshValues();
                                 Toast.makeText(this, "Selected browsing data cleared",
@@ -1469,12 +1490,16 @@ public class SettingsActivity extends Activity {
         final String key;
         final String title;
         final String subtitle;
+        final String lowerTitle;
+        final String lowerSubtitle;
         final Object payload;
 
         ClearPickItem(String key, String title, String subtitle, Object payload) {
             this.key = key;
             this.title = title;
             this.subtitle = subtitle;
+            this.lowerTitle = title != null ? title.toLowerCase(Locale.ROOT) : "";
+            this.lowerSubtitle = subtitle != null ? subtitle.toLowerCase(Locale.ROOT) : "";
             this.payload = payload;
         }
     }
@@ -1651,20 +1676,42 @@ public class SettingsActivity extends Activity {
         content.addView(listView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, listH));
 
+        final Handler filterHandler = new Handler(Looper.getMainLooper());
+        final Runnable[] pendingFilter = {null};
+        final Runnable applyFilter = () -> {
+            final CharSequence raw = filterInput.getText();
+            final String q = raw == null ? "" : raw.toString().trim().toLowerCase(Locale.ROOT);
+            visibleItems.clear();
+            for (ClearPickItem item : allItems) {
+                if (q.isEmpty()
+                        || item.lowerTitle.contains(q)
+                        || item.lowerSubtitle.contains(q)) {
+                    visibleItems.add(item);
+                }
+            }
+            adapter.notifyDataSetChanged();
+        };
+
         filterInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                final String q = s == null ? "" : s.toString().trim().toLowerCase(Locale.ROOT);
-                visibleItems.clear();
-                for (ClearPickItem item : allItems) {
-                    if (q.isEmpty()
-                            || item.title.toLowerCase(Locale.ROOT).contains(q)
-                            || item.subtitle.toLowerCase(Locale.ROOT).contains(q)) {
-                        visibleItems.add(item);
-                    }
+                if (pendingFilter[0] != null) {
+                    filterHandler.removeCallbacks(pendingFilter[0]);
+                    pendingFilter[0] = null;
                 }
-                adapter.notifyDataSetChanged();
+                if (s == null || s.toString().trim().isEmpty()) {
+                    applyFilter.run();
+                    return;
+                }
+                final Runnable task = () -> {
+                    pendingFilter[0] = null;
+                    if (!isFinishing() && !isDestroyed()) {
+                        applyFilter.run();
+                    }
+                };
+                pendingFilter[0] = task;
+                filterHandler.postDelayed(task, PICKER_FILTER_DEBOUNCE_MS);
             }
         });
 
@@ -1710,6 +1757,13 @@ public class SettingsActivity extends Activity {
             pickerDialog.getWindow().setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
         trackDialog(pickerDialog);
+        pickerDialog.setOnDismissListener(x -> {
+            if (pendingFilter[0] != null) {
+                filterHandler.removeCallbacks(pendingFilter[0]);
+                pendingFilter[0] = null;
+            }
+            activeDialogs.remove(pickerDialog);
+        });
         DialogFit.fitAndFollow(this, pickerDialog, 0.9f, 0f, null);
         pickerDialog.show();
         resetRangeBtn.setOnClickListener(v -> {

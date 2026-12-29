@@ -40,22 +40,22 @@ final class HttpsOnlyController {
     }
 
     static boolean isHostAllowedForSession(String urlOrHost, boolean isPrivate) {
-        final String host = extractNormalizedHost(urlOrHost);
-        if (host.isEmpty()) return false;
-        return allowSet(isPrivate).contains(host);
+        final String key = extractExceptionKey(urlOrHost);
+        if (key.isEmpty()) return false;
+        return allowSet(isPrivate).contains(key);
     }
 
     static void allowHostForSession(String urlOrHost, boolean isPrivate) {
-        final String host = extractNormalizedHost(urlOrHost);
-        if (!host.isEmpty()) {
-            allowSet(isPrivate).add(host);
+        final String key = extractExceptionKey(urlOrHost);
+        if (!key.isEmpty()) {
+            allowSet(isPrivate).add(key);
         }
     }
 
     static void disallowHostForSession(String urlOrHost, boolean isPrivate) {
-        final String host = extractNormalizedHost(urlOrHost);
-        if (!host.isEmpty()) {
-            allowSet(isPrivate).remove(host);
+        final String key = extractExceptionKey(urlOrHost);
+        if (!key.isEmpty()) {
+            allowSet(isPrivate).remove(key);
         }
     }
 
@@ -99,6 +99,41 @@ final class HttpsOnlyController {
         final String a = extractNormalizedHost(urlA);
         final String b = extractNormalizedHost(urlB);
         return !a.isEmpty() && a.equals(b);
+    }
+
+    static String extractExceptionKey(String urlOrHost) {
+        if (urlOrHost == null) return "";
+        final String trimmed = urlOrHost.trim();
+        if (trimmed.isEmpty()) return "";
+        final int schemeIdx = trimmed.indexOf("://");
+        if (schemeIdx >= 0) {
+            final String scheme = trimmed.substring(0, schemeIdx).toLowerCase(Locale.ROOT);
+            final int defaultPort = "https".equals(scheme) ? 443 : ("http".equals(scheme) ? 80 : -1);
+            final LocalAddress.Authority a = LocalAddress.parseAuthority(trimmed.substring(schemeIdx + 3));
+            if (a == null) return "";
+            final String host = normalizeHost(a.host);
+            if (host.isEmpty()) return "";
+            if (a.port > 0 && a.port != defaultPort) {
+                return formatHostPort(host, a.port);
+            }
+            return host;
+        }
+        final LocalAddress.Authority a = LocalAddress.parseAuthority(trimmed);
+        if (a != null) {
+            final String host = normalizeHost(a.host);
+            if (host.isEmpty()) return "";
+            if (a.port > 0 && a.port != 80 && a.port != 443) {
+                return formatHostPort(host, a.port);
+            }
+            return host;
+        }
+        return normalizeHost(trimmed);
+    }
+
+    private static String formatHostPort(String normalizedHost, int port) {
+        return normalizedHost.indexOf(':') >= 0
+                ? "[" + normalizedHost + "]:" + port
+                : normalizedHost + ":" + port;
     }
 
     static String extractNormalizedHost(String urlOrHost) {

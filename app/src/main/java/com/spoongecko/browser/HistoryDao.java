@@ -67,6 +67,10 @@ public interface HistoryDao {
     @Query("DELETE FROM history_entries WHERE url IN (:urls)")
     int deleteByUrls(List<String> urls);
 
+    @Query("DELETE FROM history_entries WHERE id NOT IN ("
+            + "SELECT id FROM history_entries ORDER BY visited_at DESC, id DESC LIMIT :maxRows)")
+    int pruneOldestKeepingNewest(int maxRows);
+
     @Query("DELETE FROM history_entries")
     void deleteAll();
 }

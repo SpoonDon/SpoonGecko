@@ -16,6 +16,9 @@ public interface BookmarkDao {
     @Query("SELECT * FROM bookmarks ORDER BY created_at DESC, id DESC")
     List<BookmarkEntity> getAllOrdered();
 
+    @Query("SELECT * FROM bookmarks ORDER BY created_at DESC, id DESC LIMIT :limit")
+    List<BookmarkEntity> getTopOrdered(int limit);
+
     @Query("SELECT url FROM bookmarks")
     List<String> getAllUrls();
 
@@ -45,6 +48,9 @@ public interface BookmarkDao {
 
     @Query("UPDATE bookmarks SET url = :newUrl, title = :newTitle WHERE id = :id")
     int updateById(long id, String newUrl, String newTitle);
+
+    @Query("UPDATE bookmarks SET title = :newTitle WHERE id = :id")
+    int updateTitleById(long id, String newTitle);
 
     @Query("DELETE FROM bookmarks")
     void deleteAll();

@@ -88,4 +88,16 @@ public class SuggestionAndHistoryTest {
         assertTrue(bySite.get(3).header.startsWith("b.example.com"));
         assertTrue(bySite.get(5).header.startsWith("Other"));
     }
+
+    @Test
+    public void historyRepository_rejectsNonTrackableSchemes() {
+        assertTrue(!HistoryRepository.isTrackableUrl("blob:https://example.com/1234", "Blob"));
+        assertTrue(!HistoryRepository.isTrackableUrl("BLOB:https://example.com/1234", "Blob"));
+        assertTrue(!HistoryRepository.isTrackableUrl("moz-extension://abc/options.html", "Ext"));
+        assertTrue(!HistoryRepository.isTrackableUrl("about:blank", "Blank"));
+        assertTrue(!HistoryRepository.isTrackableUrl("file:///sdcard/a.html", "Local"));
+        assertTrue(!HistoryRepository.isTrackableUrl("data:text/html,hi", "Data"));
+        assertTrue(!HistoryRepository.isTrackableUrl("javascript:void(0)", "JS"));
+        assertTrue(HistoryRepository.isTrackableUrl("https://example.com/page", "Example"));
+    }
 }

@@ -463,6 +463,47 @@ final class DownloadEngine {
             }
         }
         if (changed) {
+            persistNow();
+            notifyListeners();
+        }
+    }
+
+    /**
+     * Cancels active or paused private downloads (silently, without cancel toasts) and removes
+     * all private entries and staging .part files when the last private tab closes.
+     */
+    void clearPrivateEntries() {
+        boolean changed = false;
+        for (Long id : new ArrayList<>(entries.keySet())) {
+            final DownloadEntry e = entries.get(id);
+            if (e == null || !e.isPrivate) continue;
+            final ActiveJob job = activeJobs.get(id);
+            if (job != null) {
+                job.removed.set(true);
+                if (waitingQueue.remove(job)) {
+                    finishCancelled(job);
+                } else {
+                    job.cancelled.set(true);
+                    final InputStream s = job.stream;
+                    if (s != null) {
+                        closeStreamAsync(s);
+                    } else {
+                        finishCancelled(job);
+                    }
+                }
+            }
+            store.deletePartFile(id);
+            entries.remove(id);
+            retryRequests.remove(id);
+            observers.remove(id);
+            if (nm != null) {
+                nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
+                nm.cancel(DONE_BASE + (int) (id & ID_MASK));
+            }
+            changed = true;
+        }
+        if (changed) {
+            persistNow();
             notifyListeners();
         }
     }

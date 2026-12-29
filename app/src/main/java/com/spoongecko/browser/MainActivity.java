@@ -4163,6 +4163,8 @@ public class MainActivity extends Activity
         }
     }
 
+    private static final int HOME_BOOKMARK_LIMIT = 10;
+
     private static final int[] QUICK_TILE_COLORS = {
             0xFF5E5CE6, 0xFF0A84FF, 0xFF30B0C7, 0xFF32A852,
             0xFFD99A00, 0xFFE8590C, 0xFFD6336C, 0xFF7048E8
@@ -4170,11 +4172,11 @@ public class MainActivity extends Activity
 
     private void refreshHomeBookmarks() {
         if (bookmarks == null || destroying || isFinishing() || isDestroyed()) return;
-        bookmarks.loadAll(items -> {
+        bookmarks.loadTop(HOME_BOOKMARK_LIMIT, items -> {
             if (destroying || isFinishing() || isDestroyed()) return;
             homeBookmarksCache = items == null
                     ? new ArrayList<>()
-                    : new ArrayList<>(items.subList(0, Math.min(8, items.size())));
+                    : new ArrayList<>(items.subList(0, Math.min(HOME_BOOKMARK_LIMIT, items.size())));
             renderHomeBookmarks();
         });
     }
@@ -4207,7 +4209,7 @@ public class MainActivity extends Activity
         for (final BookmarkEntity item : valid) {
             tiles.add(buildQuickAccessTile(item, density));
         }
-        if (valid.size() < 8) {
+        if (valid.size() < HOME_BOOKMARK_LIMIT) {
             tiles.add(buildAddShortcutTile(density));
         }
 
@@ -5260,7 +5262,7 @@ public class MainActivity extends Activity
         }
         syncIncognitoNotification(this);
         if (!hasPrivateTabAcrossWindows()) {
-            DownloadEngine.get(this).clearPrivateFinishedEntries();
+            DownloadEngine.get(this).clearPrivateEntries();
             HttpsOnlyController.clearPrivateSessionExceptions();
             SitePermissionsStore.clearPrivateSessionOverrides();
         }
@@ -5479,16 +5481,35 @@ public class MainActivity extends Activity
             cslp.topMargin = BrowserDialogs.dp(this, 10);
             clearSiteBtn.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                final String targetHost = SitePermissionsStore.normalizeHost(rawHost);
+                if (targetHost.isEmpty()) {
+                    closeDialog(siteInfoDialog);
+                    return;
+                }
+                closeDialog(siteInfoDialog);
                 if (sRuntime != null) {
                     final long flags = StorageController.ClearFlags.COOKIES
                             | StorageController.ClearFlags.DOM_STORAGES
-                            | StorageController.ClearFlags.SITE_DATA;
-                    sRuntime.getStorageController().clearDataFromHost(rawHost, flags);
+                            | StorageController.ClearFlags.SITE_DATA
+                            | StorageController.ClearFlags.AUTH_SESSIONS;
+                    sRuntime.getStorageController().clearDataFromHost(targetHost, flags).accept(
+                            ok -> {
+                                if (destroying || isFinishing() || isDestroyed()) return;
+                                Toast.makeText(this,
+                                        getString(R.string.site_info_data_cleared, targetHost),
+                                        Toast.LENGTH_SHORT).show();
+                            },
+                            err -> {
+                                if (destroying || isFinishing() || isDestroyed()) return;
+                                Toast.makeText(this,
+                                        "Could not clear site data for " + targetHost,
+                                        Toast.LENGTH_SHORT).show();
+                            });
+                } else {
+                    Toast.makeText(this,
+                            "Could not clear site data for " + targetHost,
+                            Toast.LENGTH_SHORT).show();
                 }
-                Toast.makeText(this,
-                        getString(R.string.site_info_data_cleared, rawHost),
-                        Toast.LENGTH_SHORT).show();
-                closeDialog(siteInfoDialog);
             });
             content.addView(clearSiteBtn, cslp);
         }
@@ -5927,7 +5948,7 @@ public class MainActivity extends Activity
             HttpsOnlyController.clearPrivateSessionExceptions();
             SitePermissionsStore.clearPrivateSessionOverrides();
             if (appCtx != null) {
-                DownloadEngine.get(appCtx).clearPrivateFinishedEntries();
+                DownloadEngine.get(appCtx).clearPrivateEntries();
                 syncIncognitoNotification(appCtx);
             }
         });

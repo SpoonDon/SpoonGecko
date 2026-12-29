@@ -5,12 +5,15 @@ import android.app.Dialog;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.text.TextUtils;
+import android.graphics.drawable.ColorDrawable;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -53,12 +56,21 @@ final class SiteSettingsDialogs {
         content.addView(BrowserDialogs.glassTitle(activity,
                 activity.getString(R.string.settings_site_permissions_title)));
 
-        final LinearLayout listContainer = new LinearLayout(activity);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        final LinearLayout.LayoutParams lcp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lcp.topMargin = BrowserDialogs.dp(activity, 12);
-        content.addView(listContainer, lcp);
+        final TextView emptyView = BrowserDialogs.glassMessage(
+                activity, activity.getString(R.string.site_settings_empty_list));
+        emptyView.setPadding(BrowserDialogs.dp(activity, 4),
+                BrowserDialogs.dp(activity, 12),
+                BrowserDialogs.dp(activity, 4),
+                BrowserDialogs.dp(activity, 12));
+        content.addView(emptyView);
+
+        final ListView listView = new ListView(activity);
+        listView.setDivider(new ColorDrawable(0x1FFFFFFF));
+        listView.setDividerHeight(Math.max(1, BrowserDialogs.dp(activity, 1)));
+        final LinearLayout.LayoutParams lvp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(activity, 260));
+        lvp.topMargin = BrowserDialogs.dp(activity, 12);
+        content.addView(listView, lvp);
 
         final TextView clearAllBtn = BrowserDialogs.glassButton(
                 activity, activity.getString(R.string.site_settings_clear_all), BrowserDialogs.BTN_DANGER);
@@ -66,53 +78,46 @@ final class SiteSettingsDialogs {
                 activity, activity.getString(R.string.action_close), BrowserDialogs.BTN_PRIMARY);
         content.addView(BrowserDialogs.glassButtonRow(activity, clearAllBtn, closeBtn));
 
-        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.90f);
+        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, false, 0.90f);
 
-        final Runnable[] render = new Runnable[1];
-        render[0] = () -> {
-            listContainer.removeAllViews();
-            final List<String> hosts = SitePermissionsStore.getConfiguredHosts(activity);
-            clearAllBtn.setEnabled(!hosts.isEmpty());
-            clearAllBtn.setAlpha(hosts.isEmpty() ? 0.45f : 1f);
-            if (hosts.isEmpty()) {
-                final TextView empty = BrowserDialogs.glassMessage(
-                        activity, activity.getString(R.string.site_settings_empty_list));
-                empty.setPadding(BrowserDialogs.dp(activity, 4),
-                        BrowserDialogs.dp(activity, 8),
-                        BrowserDialogs.dp(activity, 4),
-                        BrowserDialogs.dp(activity, 8));
-                listContainer.addView(empty);
-                return;
-            }
-            for (int i = 0; i < hosts.size(); i++) {
-                final String host = hosts.get(i);
-                final LinearLayout row = new LinearLayout(activity);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setBackgroundResource(R.drawable.bg_glass_menu_item);
-                row.setClickable(true);
-                row.setFocusable(true);
-                final int ph = BrowserDialogs.dp(activity, 10);
-                final int pv = BrowserDialogs.dp(activity, 10);
-                row.setPadding(ph, pv, ph, pv);
-                row.setMinimumHeight(BrowserDialogs.dp(activity, 52));
+        final List<String> hosts = new ArrayList<>();
+        final BaseAdapter adapter = new BaseAdapter() {
+            @Override public int getCount() { return hosts.size(); }
+            @Override public String getItem(int position) { return hosts.get(position); }
+            @Override public long getItemId(int position) { return position; }
 
-                final LinearLayout textCol = new LinearLayout(activity);
-                textCol.setOrientation(LinearLayout.VERTICAL);
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                final LinearLayout row;
+                final TextView hostTv;
+                final TextView subTv;
+                if (convertView instanceof LinearLayout && convertView.getTag() instanceof TextView[]) {
+                    row = (LinearLayout) convertView;
+                    final TextView[] refs = (TextView[]) convertView.getTag();
+                    hostTv = refs[0];
+                    subTv = refs[1];
+                } else {
+                    row = new LinearLayout(activity);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setBackgroundResource(R.drawable.bg_glass_menu_item);
+                    final int ph = BrowserDialogs.dp(activity, 10);
+                    final int pv = BrowserDialogs.dp(activity, 10);
+                    row.setPadding(ph, pv, ph, pv);
+                    row.setMinimumHeight(BrowserDialogs.dp(activity, 52));
 
-                final TextView hostTv = new TextView(activity);
-                hostTv.setText(host);
-                hostTv.setTextColor(0xF5FFFFFF);
-                hostTv.setTextSize(14.5f);
-                hostTv.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-                hostTv.setSingleLine(true);
-                hostTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                textCol.addView(hostTv);
+                    final LinearLayout textCol = new LinearLayout(activity);
+                    textCol.setOrientation(LinearLayout.VERTICAL);
 
-                final String summary = SitePermissionsStore.summaryForHost(activity, host, false);
-                if (!summary.isEmpty()) {
-                    final TextView subTv = new TextView(activity);
-                    subTv.setText(summary);
+                    hostTv = new TextView(activity);
+                    hostTv.setTextColor(0xF5FFFFFF);
+                    hostTv.setTextSize(14.5f);
+                    hostTv.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
+                    hostTv.setSingleLine(true);
+                    hostTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                    textCol.addView(hostTv);
+
+                    subTv = new TextView(activity);
                     subTv.setTextColor(0xA6FFFFFF);
                     subTv.setTextSize(12f);
                     subTv.setTypeface(BrowserDialogs.interTypeface(activity));
@@ -122,35 +127,66 @@ final class SiteSettingsDialogs {
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     slp.topMargin = BrowserDialogs.dp(activity, 2);
                     textCol.addView(subTv, slp);
+
+                    final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    tlp.setMarginEnd(BrowserDialogs.dp(activity, 10));
+                    row.addView(textCol, tlp);
+
+                    final ImageView chevron = new ImageView(activity);
+                    chevron.setImageResource(R.drawable.ic_chevron_right);
+                    chevron.setColorFilter(0x80FFFFFF, PorterDuff.Mode.SRC_IN);
+                    chevron.setContentDescription(null);
+                    row.addView(chevron, new LinearLayout.LayoutParams(
+                            BrowserDialogs.dp(activity, 18), BrowserDialogs.dp(activity, 18)));
+                    row.setTag(new TextView[]{hostTv, subTv});
                 }
 
-                final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                tlp.setMarginEnd(BrowserDialogs.dp(activity, 10));
-                row.addView(textCol, tlp);
+                final String host = hosts.get(position);
+                hostTv.setText(host);
+                final String summary = SitePermissionsStore.summaryForHost(activity, host, false);
+                if (summary.isEmpty()) {
+                    subTv.setVisibility(View.GONE);
+                } else {
+                    subTv.setVisibility(View.VISIBLE);
+                    subTv.setText(summary);
+                }
+                return row;
+            }
+        };
+        listView.setAdapter(adapter);
 
-                final ImageView chevron = new ImageView(activity);
-                chevron.setImageResource(R.drawable.ic_chevron_right);
-                chevron.setColorFilter(0x80FFFFFF, PorterDuff.Mode.SRC_IN);
-                chevron.setContentDescription(null);
-                row.addView(chevron, new LinearLayout.LayoutParams(
-                        BrowserDialogs.dp(activity, 18), BrowserDialogs.dp(activity, 18)));
-
-                row.setOnClickListener(v -> showSiteSettings(host, false, null, () -> {
-                    render[0].run();
-                    if (onChanged != null) onChanged.run();
-                }));
-
-                listContainer.addView(row, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                if (i + 1 < hosts.size()) {
-                    final View div = new View(activity);
-                    div.setBackgroundColor(0x1FFFFFFF);
-                    listContainer.addView(div, new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, BrowserDialogs.dp(activity, 1))));
+        final Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            hosts.clear();
+            hosts.addAll(SitePermissionsStore.getConfiguredHosts(activity));
+            adapter.notifyDataSetChanged();
+            final boolean isEmpty = hosts.isEmpty();
+            clearAllBtn.setEnabled(!isEmpty);
+            clearAllBtn.setAlpha(isEmpty ? 0.45f : 1f);
+            emptyView.setVisibility(isEmpty ? View.VISIBLE : View.GONE);
+            listView.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
+            if (!isEmpty) {
+                final int maxH = Math.min(BrowserDialogs.dp(activity, 340),
+                        Math.max(BrowserDialogs.dp(activity, 120),
+                                DialogFit.visibleBounds(activity).height() / 2));
+                final int estH = Math.min(maxH, hosts.size() * BrowserDialogs.dp(activity, 68));
+                final ViewGroup.LayoutParams lp = listView.getLayoutParams();
+                if (lp.height != estH) {
+                    lp.height = estH;
+                    listView.setLayoutParams(lp);
                 }
             }
         };
+
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            if (position < 0 || position >= hosts.size()) return;
+            final String host = hosts.get(position);
+            showSiteSettings(host, false, null, () -> {
+                render[0].run();
+                if (onChanged != null) onChanged.run();
+            });
+        });
 
         clearAllBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -168,7 +204,7 @@ final class SiteSettingsDialogs {
                     activity.getString(R.string.action_cancel),
                     null,
                     null);
-            track(confirm);
+            if (confirm != null) track(confirm);
         });
         closeBtn.setOnClickListener(v -> d.dismiss());
 

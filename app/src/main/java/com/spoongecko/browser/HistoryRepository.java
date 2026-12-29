@@ -36,6 +36,8 @@ public final class HistoryRepository {
     private static final String MIGRATION_PREFS = "spoongecko_history_room_prefs";
     private static final String KEY_MIGRATED_LEGACY = "migrated_legacy_v1";
     private static final int SUGGEST_CANDIDATES = 400;
+    static final int MAX_HISTORY_ROWS = 20_000;
+    private static final int PRUNE_EVERY_INSERTS = 100;
 
     private static volatile HistoryRepository instance;
 
@@ -56,6 +58,7 @@ public final class HistoryRepository {
     });
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private int insertsSincePrune = 0;
 
     private HistoryRepository(Context context) {
         this.appContext = context.getApplicationContext();
@@ -79,21 +82,33 @@ public final class HistoryRepository {
         io.execute(() -> {
             final SharedPreferences prefs =
                     appContext.getSharedPreferences(MIGRATION_PREFS, Context.MODE_PRIVATE);
-            if (prefs.getBoolean(KEY_MIGRATED_LEGACY, false)) return;
-
-            try {
-                final File legacyFile = appContext.getDatabasePath(LEGACY_DB_NAME);
-                if (legacyFile != null && legacyFile.exists() && dao.countAll() == 0) {
-                    final List<HistoryEntity> imported = readLegacyEntries(legacyFile);
-                    if (!imported.isEmpty()) {
-                        database.runInTransaction(() -> dao.insertAll(imported));
+            if (!prefs.getBoolean(KEY_MIGRATED_LEGACY, false)) {
+                try {
+                    final File legacyFile = appContext.getDatabasePath(LEGACY_DB_NAME);
+                    if (legacyFile != null && legacyFile.exists() && dao.countAll() == 0) {
+                        final List<HistoryEntity> imported = readLegacyEntries(legacyFile);
+                        if (!imported.isEmpty()) {
+                            database.runInTransaction(() -> dao.insertAll(imported));
+                        }
                     }
+                    prefs.edit().putBoolean(KEY_MIGRATED_LEGACY, true).apply();
+                } catch (Exception e) {
+                    Log.w(TAG, "legacy history migration failed", e);
                 }
-                prefs.edit().putBoolean(KEY_MIGRATED_LEGACY, true).apply();
-            } catch (Exception e) {
-                Log.w(TAG, "legacy history migration failed", e);
             }
+            pruneOldEntries();
         });
+    }
+
+    private void pruneOldEntries() {
+        try {
+            if (dao.countAll() > MAX_HISTORY_ROWS) {
+                dao.pruneOldestKeepingNewest(MAX_HISTORY_ROWS);
+            }
+            insertsSincePrune = 0;
+        } catch (Exception e) {
+            Log.w(TAG, "history pruning failed", e);
+        }
     }
 
     private static List<HistoryEntity> readLegacyEntries(File legacyFile) {
@@ -142,7 +157,9 @@ public final class HistoryRepository {
         if (lower.startsWith("about:")
                 || lower.startsWith("file:")
                 || lower.startsWith("data:")
-                || lower.startsWith("javascript:")) {
+                || lower.startsWith("javascript:")
+                || lower.startsWith("blob:")
+                || lower.startsWith("moz-extension:")) {
             return false;
         }
         if (ErrorPages.isErrorPageUri(trimmed)) return false;
@@ -161,6 +178,10 @@ public final class HistoryRepository {
         io.execute(() -> {
             try {
                 dao.insert(new HistoryEntity(cleanUrl, safeTitle, timestamp));
+                insertsSincePrune++;
+                if (insertsSincePrune >= PRUNE_EVERY_INSERTS) {
+                    pruneOldEntries();
+                }
             } catch (Exception e) {
                 Log.w(TAG, "recordVisit failed", e);
             }
@@ -370,6 +391,7 @@ public final class HistoryRepository {
             try {
                 if (sinceMs <= 0L) {
                     dao.deleteAll();
+                    insertsSincePrune = 0;
                 } else {
                     dao.deleteSince(sinceMs);
                 }

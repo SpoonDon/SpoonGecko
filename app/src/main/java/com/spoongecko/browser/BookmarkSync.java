@@ -53,6 +53,7 @@ final class BookmarkSync {
         t.setDaemon(true);
         return t;
     });
+    private List<BookmarkEntity> pendingExportSnapshot;
 
     BookmarkSync(Activity activity, BookmarkRepository repository, Runnable onBookmarksUpdated) {
         this.activity = activity;
@@ -64,9 +65,11 @@ final class BookmarkSync {
         repository.loadAll(items -> {
             if (activity.isFinishing() || activity.isDestroyed()) return;
             if (items == null || items.isEmpty()) {
+                pendingExportSnapshot = null;
                 toast("No bookmarks to export");
                 return;
             }
+            pendingExportSnapshot = new ArrayList<>(items);
             final Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -79,6 +82,7 @@ final class BookmarkSync {
             try {
                 activity.startActivityForResult(intent, REQ_EXPORT_BOOKMARKS);
             } catch (Exception e) {
+                pendingExportSnapshot = null;
                 Log.w(TAG, "bookmark export picker failed", e);
                 toast("No file picker available");
             }
@@ -123,10 +127,12 @@ final class BookmarkSync {
             return false;
         }
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            if (requestCode == REQ_EXPORT_BOOKMARKS) pendingExportSnapshot = null;
             return true;
         }
         final Uri uri = data.getData();
         if (!isSupportedUri(uri)) {
+            if (requestCode == REQ_EXPORT_BOOKMARKS) pendingExportSnapshot = null;
             toast("Unsupported file source");
             return true;
         }
@@ -148,6 +154,7 @@ final class BookmarkSync {
     }
 
     void destroy() {
+        pendingExportSnapshot = null;
         ioExecutor.shutdownNow();
     }
 
@@ -181,28 +188,36 @@ final class BookmarkSync {
     }
 
     private void exportWithStream(final OutputStream os) {
-        repository.loadAll(items -> {
-            final List<BookmarkEntity> snapshot = items != null ? items : new ArrayList<>();
-            ioExecutor.execute(() -> {
-                try (OutputStream out = os) {
-                    final String json = buildExportJson(snapshot);
-                    out.write(json.getBytes(StandardCharsets.UTF_8));
-                    out.flush();
-                    final int count = snapshot.size();
-                    activity.runOnUiThread(() -> {
-                        if (!activity.isFinishing() && !activity.isDestroyed()) {
-                            toast("Exported " + count + (count == 1 ? " bookmark" : " bookmarks"));
-                        }
-                    });
-                } catch (Exception e) {
-                    Log.w(TAG, "bookmark export write failed", e);
-                    activity.runOnUiThread(() -> {
-                        if (!activity.isFinishing() && !activity.isDestroyed()) {
-                            toast("Export failed");
-                        }
-                    });
-                }
-            });
+        final List<BookmarkEntity> cached = pendingExportSnapshot;
+        pendingExportSnapshot = null;
+        if (cached != null) {
+            writeSnapshotToStream(os, cached);
+            return;
+        }
+        repository.loadAll(items -> writeSnapshotToStream(
+                os, items != null ? items : new ArrayList<>()));
+    }
+
+    private void writeSnapshotToStream(final OutputStream os, final List<BookmarkEntity> snapshot) {
+        ioExecutor.execute(() -> {
+            try (OutputStream out = os) {
+                final String json = buildExportJson(snapshot);
+                out.write(json.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                final int count = snapshot.size();
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        toast("Exported " + count + (count == 1 ? " bookmark" : " bookmarks"));
+                    }
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "bookmark export write failed", e);
+                activity.runOnUiThread(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        toast("Export failed");
+                    }
+                });
+            }
         });
     }
 
@@ -301,7 +316,7 @@ final class BookmarkSync {
         root.put("format", 1);
         root.put("created", System.currentTimeMillis());
         root.put("bookmarks", arr);
-        return root.toString(2);
+        return (items != null && items.size() > 500) ? root.toString() : root.toString(2);
     }
 
     static List<BookmarkEntity> parseBookmarks(String raw) throws Exception {

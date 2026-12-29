@@ -182,6 +182,18 @@ public class BrowserSettingsAndRoutingTest {
         assertEquals("http://example.com/a?b=1", HttpsOnlyController.toHttp("https://example.com/a?b=1"));
         assertTrue(HttpsOnlyController.sameHost("https://EXAMPLE.com/1", "http://example.com:8080/2"));
         assertFalse(HttpsOnlyController.sameHost("https://a.example", "https://b.example"));
+
+        // Non-default port exceptions must not exempt the bare host or another port.
+        HttpsOnlyController.allowHostForSession("http://Example.com:8080/admin", false);
+        assertTrue(HttpsOnlyController.isHostAllowedForSession("http://example.com:8080/other", false));
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("http://example.com/", false));
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("http://example.com:9090/", false));
+        assertEquals("example.com", HttpsOnlyController.extractExceptionKey("http://example.com:80/a"));
+        assertEquals("example.com", HttpsOnlyController.extractExceptionKey("https://example.com:443/a"));
+        assertEquals("example.com:8080", HttpsOnlyController.extractExceptionKey("example.com:8080"));
+        assertEquals("[::1]:8080", HttpsOnlyController.extractExceptionKey("http://[::1]:8080/"));
+        HttpsOnlyController.disallowHostForSession("http://example.com:8080/x", false);
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("example.com:8080", false));
     }
 
     @Test

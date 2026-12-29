@@ -489,7 +489,7 @@ public final class BrowserDelegates {
                     if (tab.pendingHttpsBypassUrl != null && uri != null
                             && uri.equals(tab.pendingHttpsBypassUrl)) {
                         final String bypassHost = tab.pendingHttpsBypassHost != null
-                                ? tab.pendingHttpsBypassHost : LocalAddress.hostOf(uri);
+                                ? tab.pendingHttpsBypassHost : HttpsOnlyController.extractExceptionKey(uri);
                         HttpsOnlyController.allowHostForSession(bypassHost, tab.isPrivate);
                         tab.pendingHttpsBypassUrl = null;
                         tab.pendingHttpsBypassHost = null;
@@ -513,7 +513,7 @@ public final class BrowserDelegates {
                         tab.httpsUpgradeFromPage = false;
                         tab.httpsUpgradeTriggerUrl = null;
                         tab.pendingHttpsBypassUrl = uri;
-                        tab.pendingHttpsBypassHost = LocalAddress.hostOf(uri);
+                        tab.pendingHttpsBypassHost = HttpsOnlyController.extractExceptionKey(uri);
                         tab.hasLoadError = true;
                         tab.failedUrl = retryHttpsUrl;
                         tab.pendingLoadUrl = null;
@@ -674,7 +674,7 @@ public final class BrowserDelegates {
                     tab.httpsUpgradeTriggerUrl = null;
                     if (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()) {
                         tab.pendingHttpsBypassUrl = httpFallbackUrl;
-                        tab.pendingHttpsBypassHost = LocalAddress.hostOf(httpFallbackUrl);
+                        tab.pendingHttpsBypassHost = HttpsOnlyController.extractExceptionKey(httpFallbackUrl);
                     }
                     if (failedTarget != null) {
                         tab.failedUrl = failedTarget;

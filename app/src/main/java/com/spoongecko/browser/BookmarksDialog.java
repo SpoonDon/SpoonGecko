@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.format.DateFormat;
@@ -34,6 +36,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -47,9 +51,18 @@ final class BookmarksDialog {
     private static final int CHROME_DP = 346;
     private static final float WIDTH_FRACTION = 0.9f;
     private static final float HEIGHT_FRACTION = 0.92f;
+    private static final long SEARCH_DEBOUNCE_MS = 150L;
+    private static final int ASYNC_FILTER_THRESHOLD = 300;
+    private static final ExecutorService FILTER_EXEC = Executors.newSingleThreadExecutor(r -> {
+        final Thread t = new Thread(r, "spoongecko-bookmark-filter");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final Activity activity;
     private final BookmarkRepository repository;
+    private final Handler searchHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingSearch;
     private Runnable onImportRequested;
     private Runnable onExportRequested;
     private Runnable onChanged;
@@ -193,9 +206,8 @@ final class BookmarksDialog {
             }
         };
 
-        final Runnable applyFilter = () -> {
-            final List<BookmarkEntity> filtered =
-                    ListSearchFilter.filterBookmarks(allItems, searchQuery[0]);
+        final int[] filterGen = {0};
+        final Consumer<List<BookmarkEntity>> commitFiltered = filtered -> {
             adapter.setItems(filtered);
             if (selectionMode[0]) {
                 final Set<String> visibleUrls = new HashSet<>();
@@ -205,6 +217,29 @@ final class BookmarksDialog {
                 selectedUrls.retainAll(visibleUrls);
             }
             updateUiState.run();
+        };
+
+        final Runnable applyFilter = () -> {
+            final int gen = ++filterGen[0];
+            final String q = searchQuery[0];
+            if (allItems.size() <= ASYNC_FILTER_THRESHOLD) {
+                commitFiltered.accept(ListSearchFilter.filterBookmarks(allItems, q));
+                return;
+            }
+            final List<BookmarkEntity> snapshot = new ArrayList<>(allItems);
+            FILTER_EXEC.execute(() -> {
+                final List<BookmarkEntity> filtered = ListSearchFilter.filterBookmarks(snapshot, q);
+                searchHandler.post(() -> {
+                    if (dialog != d || gen != filterGen[0]
+                            || activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
+                    commitFiltered.accept(filtered);
+                    if (adapter.getCount() > 0 && !q.isEmpty()) {
+                        list.setSelection(0);
+                    }
+                });
+            });
         };
 
         if (searchInput != null) {
@@ -217,10 +252,25 @@ final class BookmarksDialog {
                     if (searchClear != null) {
                         searchClear.setVisibility(searchQuery[0].isEmpty() ? View.GONE : View.VISIBLE);
                     }
-                    applyFilter.run();
-                    if (adapter.getCount() > 0) {
-                        list.setSelection(0);
+                    if (pendingSearch != null) {
+                        searchHandler.removeCallbacks(pendingSearch);
+                        pendingSearch = null;
                     }
+                    if (searchQuery[0].isEmpty()) {
+                        applyFilter.run();
+                        if (adapter.getCount() > 0) list.setSelection(0);
+                        return;
+                    }
+                    final Runnable task = () -> {
+                        pendingSearch = null;
+                        if (dialog != d || activity.isFinishing() || activity.isDestroyed()) return;
+                        applyFilter.run();
+                        if (allItems.size() <= ASYNC_FILTER_THRESHOLD && adapter.getCount() > 0) {
+                            list.setSelection(0);
+                        }
+                    };
+                    pendingSearch = task;
+                    searchHandler.postDelayed(task, SEARCH_DEBOUNCE_MS);
                 }
             });
             searchInput.setOnEditorActionListener((v, actionId, event) -> {
@@ -435,6 +485,7 @@ final class BookmarksDialog {
         });
 
         d.setOnDismissListener(x -> {
+            cancelPendingSearch();
             dismissClearDialog();
             if (dialog == d) {
                 dialog = null;
@@ -570,7 +621,15 @@ final class BookmarksDialog {
         }
     }
 
+    private void cancelPendingSearch() {
+        if (pendingSearch != null) {
+            searchHandler.removeCallbacks(pendingSearch);
+            pendingSearch = null;
+        }
+    }
+
     void dismiss() {
+        cancelPendingSearch();
         dismissClearDialog();
         final Dialog d = dialog;
         dialog = null;
