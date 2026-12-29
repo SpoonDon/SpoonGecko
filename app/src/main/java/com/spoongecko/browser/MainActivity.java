@@ -96,6 +96,8 @@ public class MainActivity extends Activity
     private static final String KEY_GROUPS_COLOR = "tab_groups_color_v3";
     private static final String KEY_GROUPS_COLLAPSED = "tab_groups_collapsed_v3";
     private static final String KEY_SECONDARY_WINDOW_KEY = "secondary_window_key_v1";
+    private static final String KEY_BUNDLE_OVER_BUDGET = "tabs_over_budget_v1";
+    private static final String KEY_RETRY_SETTINGS_URL = "retry_lan_url_v1";
     /**
      * [TTLE] A saved-instance Bundle is shipped through a Binder transaction
      * when the activity stops ("activityStopped"), and that transaction is
@@ -402,9 +404,26 @@ public class MainActivity extends Activity
         if (!ownsSavedTabs()) {
             final String savedKey = savedInstanceState != null
                     ? savedInstanceState.getString(KEY_SECONDARY_WINDOW_KEY) : null;
+            if (savedKey != null && !savedKey.isEmpty()
+                    && TabPersistence.wasSecondaryWindowMerged(this, savedKey)) {
+                // MainActivity already absorbed this orphaned window's tabs after process death;
+                // bring MainActivity forward instead of reopening duplicate tabs from Recents.
+                destroying = true;
+                try {
+                    final Intent mainIntent = new Intent(this, MainActivity.class);
+                    mainIntent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(mainIntent);
+                } catch (Exception ignored) {}
+                finishAndRemoveTask();
+                return;
+            }
             secondaryWindowKey = (savedKey != null && !savedKey.isEmpty())
                     ? savedKey
                     : java.util.UUID.randomUUID().toString();
+        }
+        if (savedInstanceState != null) {
+            retryAfterSettingsUrl = savedInstanceState.getString(KEY_RETRY_SETTINGS_URL, null);
         }
         WINDOWS.add(this);
 
@@ -1055,6 +1074,11 @@ public class MainActivity extends Activity
     }
 
     private void handleBackAction() {
+        // [INCOGNITO] Never navigate, reveal, or close locked private tabs behind the lock screen.
+        if (isActiveTabPrivacyLocked()) {
+            moveTaskToBack(true);
+            return;
+        }
         // [FULLSCREEN] While a page is fullscreen nothing else is on screen, so Back first takes
         // the page out of fullscreen and stays on it (like other browsers). Without this, Back
         // navigated the history instead and fullscreen only ended because the page was left.
@@ -1259,6 +1283,34 @@ public class MainActivity extends Activity
                             desktopFlags != null && i < desktopFlags.length && desktopFlags[i],
                             tabGroupIds != null && i < tabGroupIds.size() ? tabGroupIds.get(i) : "",
                             keepWarmFlags != null && i < keepWarmFlags.length && keepWarmFlags[i]);
+                }
+                tabManager.pruneEmptyGroups();
+                tabManager.switchTo(active);
+                screen.showHomePanel(isActiveTabEmpty());
+                updateTabGroupBar();
+                return;
+            }
+        }
+
+        // [WINDOW] Secondary windows restore their own disk snapshot when their Bundle overflowed
+        // MAX_SAVED_STATE_BUNDLE_BYTES; otherwise MainActivity owns the saved tabs.
+        if (!ownsSavedTabs()
+                && savedInstanceState != null
+                && savedInstanceState.getBoolean(KEY_BUNDLE_OVER_BUDGET, false)
+                && secondaryWindowKey != null) {
+            final TabPersistence.Restored secDisk =
+                    TabPersistence.loadSecondary(this, secondaryWindowKey);
+            if (!secDisk.states.isEmpty()) {
+                for (TabPersistence.SavedGroup sg : secDisk.groups) {
+                    tabManager.restoreGroup(sg.id, sg.title, sg.colorIndex, sg.collapsed);
+                }
+                final int active = clampIndex(secDisk.activeIndex, secDisk.states.size());
+                for (int i = 0; i < secDisk.states.size(); i++) {
+                    addRestoredTab(secDisk.states.get(i), secDisk.urls.get(i), secDisk.titles.get(i),
+                            !LAZY_TAB_RESTORE || i == active,
+                            i < secDisk.desktop.size() && secDisk.desktop.get(i),
+                            i < secDisk.groupIds.size() ? secDisk.groupIds.get(i) : "",
+                            i < secDisk.keepWarm.size() && secDisk.keepWarm.get(i));
                 }
                 tabManager.pruneEmptyGroups();
                 tabManager.switchTo(active);
@@ -1963,7 +2015,9 @@ public class MainActivity extends Activity
         updateIncognitoLockUi();
         updateTabGroupBar();
         updateTabButtonAppearance();
-        ExtensionManager.get().setActiveSession(tab.session);   // tabs.onActivated
+        if (!isActiveTabPrivacyLocked()) {
+            ExtensionManager.get().setActiveSession(tab.session);   // tabs.onActivated
+        }
         refreshWindowTabPriorities();
     }
 
@@ -2839,6 +2893,14 @@ public class MainActivity extends Activity
             TabPersistence.save(this, tabManager);
         } else if (secondaryWindowKey != null) {
             TabPersistence.saveSecondary(this, secondaryWindowKey, tabManager);
+        }
+    }
+
+    private void persistAllTabsSync() {
+        if (ownsSavedTabs()) {
+            TabPersistence.saveNowSync(this, tabManager);
+        } else if (secondaryWindowKey != null) {
+            TabPersistence.saveSecondaryNowSync(this, secondaryWindowKey, tabManager);
         }
     }
 
@@ -3817,18 +3879,15 @@ public class MainActivity extends Activity
         // [FIX] The old code unconditionally created a new tab here, but
         // onTabsChanged() already auto-creates a replacement when the LAST tab
         // closes — so a content-process crash used to leave one extra empty
-        // tab (or even two) behind.
-        final String lastUrl = tab == null ? null : displayUrlForTab(tab);
-        int idx = tabManager.getTabs().indexOf(tab);
+        // tab (or even two) behind. Do NOT immediately reload the crashing URL
+        // into the replacement tab, or it will restart the crash loop.
+        final int idx = tabManager.getTabs().indexOf(tab);
         if (idx >= 0) tabManager.closeTab(idx);
-        if (tabManager.count() == 0) {
-            // onTabsChanged() has just created the replacement tab; reload the
-            // page that was on screen when the content process died.
-            Tab t = tabManager.getActiveTab();
-            if (t != null && lastUrl != null && !lastUrl.isEmpty()) {
-                t.pendingLoadUrl = lastUrl;
-                t.session.loadUri(lastUrl);
-            }
+        if (!destroying && !isFinishing() && !isDestroyed()) {
+            android.widget.Toast.makeText(
+                    this,
+                    R.string.tab_closed_after_crashes,
+                    android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -4730,7 +4789,8 @@ public class MainActivity extends Activity
         ExtensionManager.get().setCurrentActivity(this);
         final boolean claimedExtension = claimSharedServices();
         final Tab t = tabManager.getActiveTab();
-        if (!claimedExtension && t != null && !t.awaitingOpen && t.session.isOpen()) {
+        if (!claimedExtension && t != null && !t.awaitingOpen && t.session.isOpen()
+                && !(t.isPrivate && IncognitoLockController.isLocked(this))) {
             ExtensionManager.get().setActiveSession(t.session);
         }
     }
@@ -4856,7 +4916,8 @@ public class MainActivity extends Activity
         if (t != null) {
             final boolean privLocked = t.isPrivate && IncognitoLockController.isLocked(this);
             setSessionActiveIfChanged(t, !privLocked || shouldKeepSessionActiveInBackground(t));
-            if (!claimedExtension && !t.awaitingOpen && t.session.isOpen()) {
+            if (!claimedExtension && !t.awaitingOpen && t.session.isOpen()
+                    && !(t.isPrivate && IncognitoLockController.isLocked(this))) {
                 ExtensionManager.get().setActiveSession(t.session);
             }
         }
@@ -4887,12 +4948,16 @@ public class MainActivity extends Activity
             final String url = retryAfterSettingsUrl;
             retryAfterSettingsUrl = null;
             Tab active = tabManager == null ? null : tabManager.getActiveTab();
-            if (active != null && LocalNetworkAccess.isGranted(this)) {
-                active.pendingLoadUrl = url;
-                active.failedUrl = null;
-                active.hasLoadError = false;
-                screen.showHomePanel(false);
-                active.session.loadUri(url);
+            if (active != null && !active.awaitingOpen && !isActiveTabPrivacyLocked()
+                    && LocalNetworkAccess.isGranted(this)) {
+                openSessionIfNeeded(active);
+                if (active.session.isOpen()) {
+                    active.pendingLoadUrl = url;
+                    active.failedUrl = null;
+                    active.hasLoadError = false;
+                    screen.showHomePanel(false);
+                    active.session.loadUri(url);
+                }
             }
         }
     }
@@ -4996,6 +5061,9 @@ public class MainActivity extends Activity
         if (!ownsSavedTabs() && secondaryWindowKey != null) {
             out.putString(KEY_SECONDARY_WINDOW_KEY, secondaryWindowKey);
         }
+        if (retryAfterSettingsUrl != null) {
+            out.putString(KEY_RETRY_SETTINGS_URL, retryAfterSettingsUrl);
+        }
         // [F13] Real data in the Bundle: string lists only (see TabPersistence
         // for why SessionState must not be parceled through a Bundle). This is
         // what brings the session back after the process is killed in the
@@ -5082,10 +5150,10 @@ public class MainActivity extends Activity
             }
         }
         if (overBudget) {
-            // Same tabs, same format, same restore path — just written to disk
-            // now instead of riding a Binder transaction that would crash.
-            // (viewHierarchyState stays in the Bundle; only our big lists go.)
-            persistAllTabsNow();
+            // Same tabs, same format, same restore path — just written to disk synchronously
+            // before returning so recreation (including secondary windows) reads the latest state.
+            out.putBoolean(KEY_BUNDLE_OVER_BUDGET, true);
+            persistAllTabsSync();
             return;
         }
         final int[] groupColors = new int[normalGroups.size()];

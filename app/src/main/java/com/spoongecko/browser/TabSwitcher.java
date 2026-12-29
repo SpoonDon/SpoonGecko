@@ -232,28 +232,44 @@ public final class TabSwitcher {
             return false;
         }
         if (!tab.session.isOpen() || geckoView.getSession() != tab.session) return false;
+        final org.mozilla.geckoview.GeckoSession capturedSession = tab.session;
+        final String capturedUrl = tab.url == null ? "" : tab.url;
         geckoView.capturePixels()
                 .accept(bitmap -> activity.runOnUiThread(() -> {
-                    final boolean alreadyOpen = !opening && dialog != null && dialog.isShowing();
+                    final boolean alive = !activity.isFinishing() && !activity.isDestroyed();
+                    final boolean alreadyOpen = alive && !opening && dialog != null && dialog.isShowing();
+                    final boolean stillValid = alive
+                            && !tab.isPrivate
+                            && tab.session == capturedSession
+                            && capturedUrl.equals(tab.url == null ? "" : tab.url)
+                            && !host.isHomePanelShown()
+                            && tabManager.getTabs().contains(tab);
                     if (bitmap != null) {
                         try {
-                            final Bitmap small = makeThumbnail(bitmap);
-                            if (small != null) {
-                                tab.thumbnail = small;
-                                if (alreadyOpen) {
-                                    pendingFadeThumbnails.add(small);
+                            if (stillValid) {
+                                final Bitmap small = makeThumbnail(bitmap);
+                                if (small != null) {
+                                    tab.thumbnail = small;
+                                    if (alreadyOpen) {
+                                        pendingFadeThumbnails.add(small);
+                                    }
                                 }
                             }
                         } finally {
                             if (!bitmap.isRecycled()) bitmap.recycle();
                         }
                     }
+                    if (!alive) return;
                     onDone.run();
-                    if (alreadyOpen) refresh();
+                    if (alreadyOpen && stillValid) refresh();
                 }))
                 .exceptionally(e -> {
                     Log.w(TAG, "tab preview failed", e);
-                    activity.runOnUiThread(onDone);
+                    activity.runOnUiThread(() -> {
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            onDone.run();
+                        }
+                    });
                     return null;
                 });
         return true;

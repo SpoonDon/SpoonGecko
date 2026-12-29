@@ -39,6 +39,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
 
     private static final int REQ_POST_NOTIFICATIONS = 4201;
     private static final int REQ_UNKNOWN_APP_SOURCES = 4202;
+    private static final String KEY_PENDING_INSTALL_ID = "pending_install_id";
 
     private DownloadEngine engine;
     private Adapter adapter;
@@ -66,6 +67,12 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         }
 
         engine = DownloadEngine.get(this);
+        if (savedInstanceState != null && savedInstanceState.containsKey(KEY_PENDING_INSTALL_ID)) {
+            final long pendingId = savedInstanceState.getLong(KEY_PENDING_INSTALL_ID, -1L);
+            if (pendingId >= 0L) {
+                pendingInstallEntry = engine.getEntry(pendingId);
+            }
+        }
 
         findViewById(R.id.btn_dl_back).setOnClickListener(v -> finish());
         findViewById(R.id.btn_dl_folder).setOnClickListener(v -> DownloadEngine.openDownloadsFolder(this));
@@ -123,6 +130,14 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         super.onStart();
         engine.addListener(this);
         refreshUi();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (pendingInstallEntry != null) {
+            outState.putLong(KEY_PENDING_INSTALL_ID, pendingInstallEntry.id);
+        }
     }
 
     @Override

@@ -471,4 +471,5 @@
     <string name="bookmark_link_copied_toast">Link copied</string>
     <string name="bookmark_delete_confirm_title">Delete bookmark?</string>
     <string name="bookmark_delete_confirm_message">Remove %1$s from your bookmarks?</string>
+    <string name="tab_closed_after_crashes">Tab stopped responding repeatedly and was closed</string>
 </resources>

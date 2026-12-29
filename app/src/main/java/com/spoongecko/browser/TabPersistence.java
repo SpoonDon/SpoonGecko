@@ -16,11 +16,13 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * [H2] Tab persistence — format 2.
@@ -67,6 +69,9 @@ public final class TabPersistence {
     private static final String LEGACY_PREFS_NAME = "spoongecko_prefs";
     private static final String PREF_TABS = "tabs_json";
     private static final String PREF_SECONDARY_WINDOWS = "secondary_windows_json";
+    private static final String PREF_MERGED_SECONDARY_KEYS = "merged_secondary_keys";
+    private static final int MAX_MERGED_SECONDARY_KEYS = 32;
+    private static final long SYNC_SAVE_TIMEOUT_MS = 1500L;
     private static final long SAVE_DEBOUNCE_MS = 500L;
 
     /** Single shared writer thread for the whole process. */
@@ -241,6 +246,11 @@ public final class TabPersistence {
         shared(ctx).persistNow(tabManager);
     }
 
+    /** Immediate save that waits briefly for disk commit (used when Bundle overflows). */
+    public static void saveNowSync(Context ctx, TabManager tabManager) {
+        shared(ctx).persistNowSync(tabManager);
+    }
+
     /** Coalesced save — use for event storms (onSessionStateChange, onPageStop). */
     public static void saveSoon(Context ctx, TabManager tabManager) {
         shared(ctx).scheduleSave(tabManager);
@@ -259,6 +269,12 @@ public final class TabPersistence {
     public static void saveSecondary(Context ctx, String windowKey, TabManager tabManager) {
         if (windowKey == null || windowKey.isEmpty()) return;
         shared(ctx).persistSecondaryNow(windowKey, tabManager);
+    }
+
+    /** Immediate secondary save that waits briefly for disk commit (used when Bundle overflows). */
+    public static void saveSecondaryNowSync(Context ctx, String windowKey, TabManager tabManager) {
+        if (windowKey == null || windowKey.isEmpty()) return;
+        shared(ctx).persistSecondaryNowSync(windowKey, tabManager);
     }
 
     /** Coalesced save for a secondary window (BrowserWindowActivity). */
@@ -281,6 +297,20 @@ public final class TabPersistence {
     public static void removeSecondary(Context ctx, String windowKey) {
         if (windowKey == null || windowKey.isEmpty()) return;
         shared(ctx).removeSecondaryNow(windowKey);
+    }
+
+    /** Returns true if this secondary window snapshot was already merged into the main window. */
+    public static boolean wasSecondaryWindowMerged(Context ctx, String windowKey) {
+        if (ctx == null || windowKey == null || windowKey.isEmpty()) return false;
+        try {
+            final SharedPreferences prefs =
+                    ctx.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
+            final Set<String> merged = prefs.getStringSet(PREF_MERGED_SECONDARY_KEYS, null);
+            return merged != null && merged.contains(windowKey);
+        } catch (Exception e) {
+            Log.w(TAG, "wasSecondaryWindowMerged failed", e);
+            return false;
+        }
     }
 
     /**
@@ -336,10 +366,19 @@ public final class TabPersistence {
 
     /** Immediate save — snapshot on the caller thread, heavy work on IO. */
     public void persistNow(TabManager tabManager) {
-        persistNowAndClearSecondary(tabManager, null);
+        persistNowAndClearSecondary(tabManager, null, false);
+    }
+
+    private void persistNowSync(TabManager tabManager) {
+        persistNowAndClearSecondary(tabManager, null, true);
     }
 
     private void persistNowAndClearSecondary(TabManager tabManager, List<String> keysToClear) {
+        persistNowAndClearSecondary(tabManager, keysToClear, false);
+    }
+
+    private void persistNowAndClearSecondary(TabManager tabManager, List<String> keysToClear,
+                                             boolean waitForCommit) {
         if (tabManager == null) return;
         cancelPending();   // this save supersedes a queued one
         final Snapshot snap = captureSnapshot(tabManager);
@@ -358,24 +397,40 @@ public final class TabPersistence {
             }
         }
         if (!shouldWrite && clearCopy == null) return;
-        IO.execute(() -> {
+        final java.util.concurrent.Future<?> future = IO.submit(() -> {
             boolean ok = true;
             if (shouldWrite) {
                 ok = write(snap, gen);
             }
             if (ok && clearCopy != null) {
-                removeSecondaryKeysSync(clearCopy);
+                removeSecondaryKeysSync(clearCopy, true);
             }
         });
+        if (waitForCommit) {
+            try {
+                future.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (Exception e) {
+                Log.w(TAG, "persistNowSync timed out or failed", e);
+            }
+        }
     }
 
     private void persistSecondaryNow(String windowKey, TabManager tabManager) {
+        persistSecondaryNow(windowKey, tabManager, false);
+    }
+
+    private void persistSecondaryNowSync(String windowKey, TabManager tabManager) {
+        persistSecondaryNow(windowKey, tabManager, true);
+    }
+
+    private void persistSecondaryNow(String windowKey, TabManager tabManager,
+                                     boolean waitForCommit) {
         if (tabManager == null || windowKey == null || windowKey.isEmpty()) return;
         cancelPendingSecondary(windowKey);
         final Snapshot snap = captureSnapshot(tabManager);
         if (snap.states.isEmpty()) {
             // Incognito-only or empty secondary window leaves nothing on disk.
-            removeSecondaryNow(windowKey);
+            removeSecondaryNow(windowKey, waitForCommit);
             return;
         }
         final long gen;
@@ -385,10 +440,22 @@ public final class TabPersistence {
             gen = secondarySubmitGeneration.getOrDefault(windowKey, 0L) + 1L;
             secondarySubmitGeneration.put(windowKey, gen);
         }
-        IO.execute(() -> writeSecondary(windowKey, snap, gen));
+        final java.util.concurrent.Future<?> future =
+                IO.submit(() -> writeSecondary(windowKey, snap, gen));
+        if (waitForCommit) {
+            try {
+                future.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (Exception e) {
+                Log.w(TAG, "persistSecondaryNowSync timed out or failed", e);
+            }
+        }
     }
 
     private void removeSecondaryNow(String windowKey) {
+        removeSecondaryNow(windowKey, false);
+    }
+
+    private void removeSecondaryNow(String windowKey, boolean waitForCommit) {
         cancelPendingSecondary(windowKey);
         synchronized (SERIALIZE_LOCK) {
             lastSecondarySubmitted.remove(windowKey);
@@ -397,7 +464,15 @@ public final class TabPersistence {
             secondarySubmitGeneration.put(windowKey, gen);
         }
         final List<String> single = Collections.singletonList(windowKey);
-        IO.execute(() -> removeSecondaryKeysSync(single));
+        final java.util.concurrent.Future<?> future =
+                IO.submit(() -> removeSecondaryKeysSync(single, false));
+        if (waitForCommit) {
+            try {
+                future.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (Exception e) {
+                Log.w(TAG, "removeSecondaryNow sync timed out or failed", e);
+            }
+        }
     }
 
     private static Snapshot captureSnapshot(TabManager tabManager) {
@@ -577,14 +652,14 @@ public final class TabPersistence {
         }
     }
 
-    private void removeSecondaryKeysSync(List<String> keys) {
+    private void removeSecondaryKeysSync(List<String> keys, boolean recordMerged) {
         if (keys == null || keys.isEmpty()) return;
         try {
             final SharedPreferences prefs =
                     appContext.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
             final String existing = prefs.getString(PREF_SECONDARY_WINDOWS, null);
-            if (existing == null || existing.isEmpty()) return;
-            final JSONObject all = new JSONObject(existing);
+            final JSONObject all = (existing != null && !existing.isEmpty())
+                    ? new JSONObject(existing) : new JSONObject();
             boolean changed = false;
             for (String key : keys) {
                 if (key != null && all.has(key)) {
@@ -592,12 +667,31 @@ public final class TabPersistence {
                     changed = true;
                 }
             }
-            if (!changed) return;
+            if (!changed && !recordMerged) return;
             final SharedPreferences.Editor ed = prefs.edit();
-            if (all.length() == 0) {
-                ed.remove(PREF_SECONDARY_WINDOWS);
-            } else {
-                ed.putString(PREF_SECONDARY_WINDOWS, all.toString());
+            if (changed) {
+                if (all.length() == 0) {
+                    ed.remove(PREF_SECONDARY_WINDOWS);
+                } else {
+                    ed.putString(PREF_SECONDARY_WINDOWS, all.toString());
+                }
+            }
+            if (recordMerged) {
+                final LinkedHashSet<String> merged = new LinkedHashSet<>();
+                final Set<String> prior = prefs.getStringSet(PREF_MERGED_SECONDARY_KEYS, null);
+                if (prior != null) merged.addAll(prior);
+                for (String key : keys) {
+                    if (key != null && !key.isEmpty()) {
+                        merged.remove(key);
+                        merged.add(key);
+                    }
+                }
+                while (merged.size() > MAX_MERGED_SECONDARY_KEYS) {
+                    final Iterator<String> it = merged.iterator();
+                    it.next();
+                    it.remove();
+                }
+                ed.putStringSet(PREF_MERGED_SECONDARY_KEYS, merged);
             }
             ed.commit();
         } catch (Exception e) {
@@ -675,6 +769,24 @@ public final class TabPersistence {
             return parseRestored(new JSONObject(raw));
         } catch (Exception e) {
             Log.w(TAG, "loadTabs failed", e);
+            return emptyRestored();
+        }
+    }
+
+    /** Loads a single secondary window snapshot by key (for over-budget Bundle recreation). */
+    public static Restored loadSecondary(Context ctx, String windowKey) {
+        if (ctx == null || windowKey == null || windowKey.isEmpty()) return emptyRestored();
+        try {
+            final SharedPreferences prefs =
+                    ctx.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
+            final String raw = prefs.getString(PREF_SECONDARY_WINDOWS, null);
+            if (raw == null || raw.isEmpty()) return emptyRestored();
+            final JSONObject all = new JSONObject(raw);
+            final JSONObject obj = all.optJSONObject(windowKey);
+            if (obj == null) return emptyRestored();
+            return parseRestored(obj);
+        } catch (Exception e) {
+            Log.w(TAG, "loadSecondary failed for " + windowKey, e);
             return emptyRestored();
         }
     }
