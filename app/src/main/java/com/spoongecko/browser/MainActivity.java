@@ -2015,6 +2015,9 @@ public class MainActivity extends Activity
             return;
         }
         privateUiShown = priv;
+        if (priv && homeBookmarkDialogs != null) {
+            homeBookmarkDialogs.dismissAll();
+        }
         if (priv) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         applyToolbarChrome();
@@ -4252,12 +4255,20 @@ public class MainActivity extends Activity
 
         tile.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (!BookmarkRepository.isBookmarkable(item.url, item.title)) {
+                android.widget.Toast.makeText(this,
+                        getString(R.string.bookmark_invalid_url_toast),
+                        android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             clearBarFocusIfFocused();
             navigateToUrl(item.url);
         });
         tile.setOnLongClickListener(v -> {
+            if (destroying || isFinishing() || isDestroyed() || homeBookmarkDialogs == null) {
+                return false;
+            }
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            if (homeBookmarkDialogs == null) return false;
             clearBarFocusIfFocused();
             homeBookmarkDialogs.showActionsDialog(item, bgColor, new HomeBookmarkDialogs.Actions() {
                 @Override public void onOpenInNewTab(String url) {

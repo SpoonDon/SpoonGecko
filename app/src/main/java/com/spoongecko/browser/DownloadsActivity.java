@@ -646,11 +646,22 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
                         || e.totalBytes <= 0;
                 h.progress.setIndeterminate(indet);
                 if (!indet) {
-                    MotionPolish.animateProgressTo(h.progress, e.progressPercent(), 220L);
+                    final int target = e.progressPercent();
+                    final Object prevId = h.progress.getTag(R.id.tag_thumb_key);
+                    final boolean sameItem = prevId instanceof Long && ((Long) prevId) == e.id;
+                    h.progress.setTag(R.id.tag_thumb_key, e.id);
+                    if (sameItem && target >= h.progress.getProgress()) {
+                        MotionPolish.animateProgressTo(h.progress, target, 220L);
+                    } else {
+                        MotionPolish.cancelProgressAnimation(h.progress);
+                        h.progress.setProgress(MotionPolish.clampProgress(target, h.progress.getMax()));
+                    }
                 } else {
+                    h.progress.setTag(R.id.tag_thumb_key, e.id);
                     MotionPolish.cancelProgressAnimation(h.progress);
                 }
             } else {
+                h.progress.setTag(R.id.tag_thumb_key, null);
                 MotionPolish.cancelProgressAnimation(h.progress);
                 h.progress.setVisibility(View.GONE);
             }

@@ -20,8 +20,23 @@ public class BookmarkInputTest {
         assertEquals("https://example.com", BookmarkRepository.normalizeInputUrl("example.com"));
         assertEquals("https://example.com/path", BookmarkRepository.normalizeInputUrl("  example.com/path  "));
         assertEquals("https://localhost:8080/app", BookmarkRepository.normalizeInputUrl("localhost:8080/app"));
+        assertEquals("https://localhost:3000?q=1", BookmarkRepository.normalizeInputUrl("localhost:3000?q=1"));
         assertEquals("http://192.168.1.1/", BookmarkRepository.normalizeInputUrl("http://192.168.1.1/"));
         assertEquals("https://github.com/org/repo", BookmarkRepository.normalizeInputUrl("https://github.com/org/repo"));
+        assertEquals("HTTP://EXAMPLE.COM", BookmarkRepository.normalizeInputUrl("HTTP://EXAMPLE.COM"));
+        assertTrue(BookmarkRepository.isBookmarkable(
+                BookmarkRepository.normalizeInputUrl("HTTP://EXAMPLE.COM"), "Example"));
+
+        // Non-numeric text after colon must NOT be misclassified as a port.
+        assertEquals("example:123abc", BookmarkRepository.normalizeInputUrl("example:123abc"));
+        assertFalse(BookmarkRepository.isBookmarkable(
+                BookmarkRepository.normalizeInputUrl("example:123abc"), "bad"));
+        assertEquals("http:example.com", BookmarkRepository.normalizeInputUrl("http:example.com"));
+        assertFalse(BookmarkRepository.isBookmarkable(
+                BookmarkRepository.normalizeInputUrl("http:example.com"), "bad"));
+        assertEquals("://missing-scheme", BookmarkRepository.normalizeInputUrl("://missing-scheme"));
+        assertFalse(BookmarkRepository.isBookmarkable(
+                BookmarkRepository.normalizeInputUrl("://missing-scheme"), "bad"));
 
         // Explicit non-web schemes stay untouched so isBookmarkable rejects them cleanly.
         assertEquals("javascript:alert(1)", BookmarkRepository.normalizeInputUrl("javascript:alert(1)"));

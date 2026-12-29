@@ -98,10 +98,20 @@ public final class BookmarkRepository {
         if (trimmed.contains("://")) return trimmed;
         final int colon = trimmed.indexOf(':');
         if (colon > 0) {
-            final int after = colon + 1;
-            final boolean isPort = after < trimmed.length()
-                    && Character.isDigit(trimmed.charAt(after));
-            if (!isPort) return trimmed;
+            int end = trimmed.length();
+            for (int i = colon + 1; i < trimmed.length(); i++) {
+                final char ch = trimmed.charAt(i);
+                if (ch == '/' || ch == '?' || ch == '#') {
+                    end = i;
+                    break;
+                }
+            }
+            if (end <= colon + 1) return trimmed;
+            for (int i = colon + 1; i < end; i++) {
+                if (!Character.isDigit(trimmed.charAt(i))) {
+                    return trimmed;
+                }
+            }
         }
         return "https://" + trimmed;
     }
@@ -160,6 +170,40 @@ public final class BookmarkRepository {
             final boolean saved = ok;
             if (callback != null) {
                 mainHandler.post(() -> callback.accept(saved));
+            }
+        });
+    }
+
+    /**
+     * Atomically adds a new bookmark on the serialized DB thread only if its normalized URL
+     * is not already saved, preventing cache-warmup races or accidental overwrites.
+     */
+    public void addBookmarkIfAbsent(final String rawUrl, final String rawTitle,
+                                    final Consumer<UpdateResult> callback) {
+        final String normalizedUrl = normalizeInputUrl(rawUrl);
+        if (!isBookmarkable(normalizedUrl, rawTitle)) {
+            if (callback != null) mainHandler.post(() -> callback.accept(UpdateResult.INVALID));
+            return;
+        }
+        final String title = normalizeTitle(rawTitle, normalizedUrl);
+        io.execute(() -> {
+            UpdateResult result = UpdateResult.FAILED;
+            try {
+                if (dao.exists(normalizedUrl)) {
+                    cachedUrls.add(normalizedUrl);
+                    result = UpdateResult.DUPLICATE_URL;
+                } else {
+                    dao.insertOrReplace(new BookmarkEntity(normalizedUrl, title, System.currentTimeMillis()));
+                    cachedUrls.add(normalizedUrl);
+                    result = UpdateResult.UPDATED;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "addBookmarkIfAbsent failed", e);
+                result = UpdateResult.FAILED;
+            }
+            final UpdateResult finalResult = result;
+            if (callback != null) {
+                mainHandler.post(() -> callback.accept(finalResult));
             }
         });
     }

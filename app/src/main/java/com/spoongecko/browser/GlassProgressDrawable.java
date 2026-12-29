@@ -3,6 +3,7 @@ package com.spoongecko.browser;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
@@ -27,7 +28,11 @@ final class GlassProgressDrawable extends Drawable {
 
     private final RectF trackRect = new RectF();
     private final RectF fillRect = new RectF();
+    private final Matrix sparkMatrix = new Matrix();
 
+    private RadialGradient sparkShader;
+    private float cachedSparkRadius = -1f;
+    private int cachedLeft = Integer.MIN_VALUE;
     private int cachedFillW = -1;
     private int cachedH = -1;
     private int startColor = 0xFF0A84FF;
@@ -58,6 +63,8 @@ final class GlassProgressDrawable extends Drawable {
             glowColor = 0xB89ED4FF;
         }
         cachedFillW = -1;
+        cachedSparkRadius = -1f;
+        sparkShader = null;
         invalidateSelf();
     }
 
@@ -88,7 +95,8 @@ final class GlassProgressDrawable extends Drawable {
 
         final int intFillW = Math.round(right - b.left);
         final int intH = Math.round(h);
-        if (intFillW != cachedFillW || intH != cachedH) {
+        if (b.left != cachedLeft || intFillW != cachedFillW || intH != cachedH) {
+            cachedLeft = b.left;
             cachedFillW = intFillW;
             cachedH = intH;
             fillPaint.setShader(new LinearGradient(
@@ -109,11 +117,19 @@ final class GlassProgressDrawable extends Drawable {
             final float fadeNearEnd = level > 9200 ? (9950 - level) / 750f : 1f;
             final int alpha = Math.max(0, Math.min(255, Math.round(255f * fadeNearEnd)));
 
-            sparkPaint.setShader(new RadialGradient(
-                    right, cy, sparkRadius,
-                    new int[]{withAlpha(glowColor, alpha), withAlpha(endColor, Math.round(alpha * 0.35f)), 0x00000000},
-                    new float[]{0f, 0.45f, 1f},
-                    Shader.TileMode.CLAMP));
+            if (sparkShader == null || Math.abs(sparkRadius - cachedSparkRadius) > 0.5f) {
+                cachedSparkRadius = sparkRadius;
+                sparkShader = new RadialGradient(
+                        0f, 0f, sparkRadius,
+                        new int[]{withAlpha(glowColor, 255), withAlpha(endColor, 90), 0x00000000},
+                        new float[]{0f, 0.45f, 1f},
+                        Shader.TileMode.CLAMP);
+                sparkPaint.setShader(sparkShader);
+            }
+            sparkMatrix.setTranslate(right, cy);
+            sparkShader.setLocalMatrix(sparkMatrix);
+            sparkPaint.setAlpha(alpha);
+
             canvas.save();
             canvas.clipRect(b.left, b.top - sparkRadius, b.right, b.bottom + sparkRadius);
             canvas.drawCircle(right, cy, sparkRadius, sparkPaint);

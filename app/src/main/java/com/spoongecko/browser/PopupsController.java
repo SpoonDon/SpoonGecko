@@ -381,9 +381,17 @@ public final class PopupsController {
             if (bookmarkPop && MotionPolish.animatorsEnabled()) {
                 if (fired[0]) return;
                 fired[0] = true;
+                final PopupWindow target = menuPopup;
                 MotionPolish.popBookmarkIcon(btn, !accentBlue);
                 action.run();
-                btn.postDelayed(this::dismissAll, 210L);
+                btn.postDelayed(() -> {
+                    if (target != null && menuPopup == target) {
+                        try {
+                            if (target.isShowing()) target.dismiss();
+                        } catch (Exception ignored) { }
+                        if (menuPopup == target) menuPopup = null;
+                    }
+                }, 210L);
             } else {
                 dismissAll();
                 action.run();

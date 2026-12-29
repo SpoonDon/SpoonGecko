@@ -13,8 +13,10 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -97,42 +99,67 @@ final class HomeBookmarkDialogs {
         content.addView(buildHeader(item, title, subtitle, accentColor));
 
         final Dialog[] ref = new Dialog[1];
+        final boolean[] acted = {false};
+        final Runnable safeOpenGuard = () -> {
+            Toast.makeText(activity,
+                    activity.getString(R.string.bookmark_invalid_url_toast),
+                    Toast.LENGTH_SHORT).show();
+        };
+        final boolean validWebUrl = BookmarkRepository.isBookmarkable(item.url, item.title);
 
         addActionRow(content, R.drawable.ic_new_tab,
                 activity.getString(R.string.bookmark_action_new_tab), false, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
-                    actions.onOpenInNewTab(item.url);
+                    if (validWebUrl) actions.onOpenInNewTab(item.url);
+                    else safeOpenGuard.run();
                 });
         addActionRow(content, R.drawable.ic_incognito,
                 activity.getString(R.string.bookmark_action_incognito_tab), false, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
-                    actions.onOpenInIncognitoTab(item.url);
+                    if (validWebUrl) actions.onOpenInIncognitoTab(item.url);
+                    else safeOpenGuard.run();
                 });
         addActionRow(content, R.drawable.ic_new_window,
                 activity.getString(R.string.bookmark_action_new_window), false, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
-                    actions.onOpenInNewWindow(item.url);
+                    if (validWebUrl) actions.onOpenInNewWindow(item.url);
+                    else safeOpenGuard.run();
                 });
         addActionRow(content, R.drawable.ic_incognito_window,
                 activity.getString(R.string.bookmark_action_incognito_window), false, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
-                    actions.onOpenInIncognitoWindow(item.url);
+                    if (validWebUrl) actions.onOpenInIncognitoWindow(item.url);
+                    else safeOpenGuard.run();
                 });
 
         addDivider(content);
 
         addActionRow(content, R.drawable.ic_copy,
                 activity.getString(R.string.bookmark_action_copy_link), false, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
                     copyLink(item.url);
                 });
         addActionRow(content, R.drawable.ic_edit,
                 activity.getString(R.string.bookmark_action_edit), false, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
                     showEditDialog(item, actions::onChanged);
                 });
         addActionRow(content, R.drawable.ic_delete,
                 activity.getString(R.string.bookmark_action_delete), true, false, () -> {
+                    if (acted[0]) return;
+                    acted[0] = true;
                     dismissDialog(ref[0]);
                     confirmDelete(item, title, actions::onChanged);
                 });
@@ -142,7 +169,11 @@ final class HomeBookmarkDialogs {
         final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.topMargin = dp(10);
-        cancel.setOnClickListener(v -> dismissDialog(ref[0]));
+        cancel.setOnClickListener(v -> {
+            if (acted[0]) return;
+            acted[0] = true;
+            dismissDialog(ref[0]);
+        });
         MotionPolish.attachPressScale(cancel, 0.96f);
         content.addView(cancel, clp);
 
@@ -165,6 +196,7 @@ final class HomeBookmarkDialogs {
                 activity.getString(R.string.bookmark_title_hint),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         titleInput.setSingleLine(true);
+        titleInput.setImeOptions(EditorInfo.IME_ACTION_NEXT);
         if (isEdit && !TextUtils.isEmpty(existing.title)) {
             titleInput.setText(existing.title);
             titleInput.setSelection(titleInput.getText().length());
@@ -179,6 +211,7 @@ final class HomeBookmarkDialogs {
                 activity.getString(R.string.bookmark_url_hint),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         urlInput.setSingleLine(true);
+        urlInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         if (isEdit && !TextUtils.isEmpty(existing.url)) {
             urlInput.setText(existing.url);
         }
@@ -198,9 +231,9 @@ final class HomeBookmarkDialogs {
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
         track(d);
 
-        cancelBtn.setOnClickListener(v -> dismissDialog(d));
-        saveBtn.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        final boolean[] saving = {false};
+        final Runnable submit = () -> {
+            if (saving[0] || !d.isShowing()) return;
             final String rawTitle = titleInput.getText().toString().trim();
             final String rawUrl = urlInput.getText().toString().trim();
             final String normalizedUrl = BookmarkRepository.normalizeInputUrl(rawUrl);
@@ -213,71 +246,100 @@ final class HomeBookmarkDialogs {
                 return;
             }
 
+            saving[0] = true;
+            saveBtn.setEnabled(false);
             if (isEdit) {
                 repository.updateBookmark(existing, rawTitle, normalizedUrl, result -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (activity.isFinishing() || activity.isDestroyed() || !d.isShowing()) return;
                     if (result == BookmarkRepository.UpdateResult.UPDATED) {
                         dismissDialog(d);
                         Toast.makeText(activity,
                                 activity.getString(R.string.bookmark_updated_toast),
                                 Toast.LENGTH_SHORT).show();
                         if (onChanged != null) onChanged.run();
-                    } else if (result == BookmarkRepository.UpdateResult.DUPLICATE_URL) {
-                        Toast.makeText(activity,
-                                activity.getString(R.string.bookmark_duplicate_toast),
-                                Toast.LENGTH_SHORT).show();
                     } else {
-                        Toast.makeText(activity,
-                                activity.getString(R.string.bookmark_invalid_url_toast),
+                        saving[0] = false;
+                        saveBtn.setEnabled(true);
+                        Toast.makeText(activity, activity.getString(
+                                result == BookmarkRepository.UpdateResult.DUPLICATE_URL
+                                        ? R.string.bookmark_duplicate_toast
+                                        : R.string.bookmark_invalid_url_toast),
                                 Toast.LENGTH_SHORT).show();
                     }
                 });
             } else {
-                if (repository.isCachedBookmarked(normalizedUrl)) {
-                    Toast.makeText(activity,
-                            activity.getString(R.string.bookmark_duplicate_toast),
-                            Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                repository.saveBookmark(normalizedUrl, rawTitle, saved -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
-                    if (saved) {
+                repository.addBookmarkIfAbsent(normalizedUrl, rawTitle, result -> {
+                    if (activity.isFinishing() || activity.isDestroyed() || !d.isShowing()) return;
+                    if (result == BookmarkRepository.UpdateResult.UPDATED) {
                         dismissDialog(d);
                         Toast.makeText(activity,
                                 activity.getString(R.string.bookmark_saved_toast),
                                 Toast.LENGTH_SHORT).show();
                         if (onChanged != null) onChanged.run();
                     } else {
-                        Toast.makeText(activity,
-                                activity.getString(R.string.bookmark_invalid_url_toast),
+                        saving[0] = false;
+                        saveBtn.setEnabled(true);
+                        Toast.makeText(activity, activity.getString(
+                                result == BookmarkRepository.UpdateResult.DUPLICATE_URL
+                                        ? R.string.bookmark_duplicate_toast
+                                        : R.string.bookmark_invalid_url_toast),
                                 Toast.LENGTH_SHORT).show();
                     }
                 });
             }
+        };
+
+        titleInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_NEXT) {
+                urlInput.requestFocus();
+                return true;
+            }
+            return false;
+        });
+        urlInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_ACTION_GO
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                submit.run();
+                return true;
+            }
+            return false;
+        });
+
+        cancelBtn.setOnClickListener(v -> dismissDialog(d));
+        saveBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            submit.run();
         });
 
         d.show();
     }
 
     private void confirmDelete(final BookmarkEntity item, final String title, final Runnable onChanged) {
+        final boolean[] deleting = {false};
         final Dialog confirm = BrowserDialogs.showGlassMessageDialog(
                 activity,
                 activity.getString(R.string.bookmark_delete_confirm_title),
                 activity.getString(R.string.bookmark_delete_confirm_message, title),
                 activity.getString(R.string.action_delete),
                 BrowserDialogs.BTN_DANGER,
-                () -> repository.deleteBookmark(item, () -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
-                    Toast.makeText(activity,
-                            activity.getString(R.string.bookmark_deleted_toast),
-                            Toast.LENGTH_SHORT).show();
-                    if (onChanged != null) onChanged.run();
-                }),
+                () -> {
+                    if (deleting[0]) return;
+                    deleting[0] = true;
+                    repository.deleteBookmark(item, () -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        Toast.makeText(activity,
+                                activity.getString(R.string.bookmark_deleted_toast),
+                                Toast.LENGTH_SHORT).show();
+                        if (onChanged != null) onChanged.run();
+                    });
+                },
                 activity.getString(R.string.action_cancel),
                 null,
                 null);
+        // BrowserDialogs.showGlassMessageDialog already calls d.show(); only track it for onDestroy cleanup.
         track(confirm);
-        confirm.show();
     }
 
     private void copyLink(String url) {
