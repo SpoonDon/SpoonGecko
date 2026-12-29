@@ -1,10 +1,15 @@
 package com.spoongecko.browser;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
 public class MultiWindowPriorityTest {
+
+    private static final long MB = 1024L * 1024L;
+    private static final long GB = 1024L * MB;
 
     @Test
     public void singleWindowKeepsModeBudgets() {
@@ -39,5 +44,21 @@ public class MultiWindowPriorityTest {
         assertEquals(1, MainActivity.computeMaxHighPriorityTabs(
                 BrowserSettings.RamPersistenceMode.BALANCED,
                 true, false, false, true, 2));
+    }
+
+    @Test
+    public void systemMemoryTightAvoidsFalseAlarmOnNormalBackgroundHeadroom() {
+        // 8 GB device with 750 MB free and 300 MB OS threshold should not look tight yet.
+        assertFalse(MainActivity.isSystemMemoryTightBytes(8L * GB, 750L * MB, 300L * MB, false));
+        // Still calm right above the 512 MB cap on an 8 GB device.
+        assertFalse(MainActivity.isSystemMemoryTightBytes(8L * GB, 550L * MB, 300L * MB, false));
+        // Tight at or below the 512 MB cap.
+        assertTrue(MainActivity.isSystemMemoryTightBytes(8L * GB, 512L * MB, 300L * MB, false));
+        // Tight when below the OS threshold or lowMemory flag is raised.
+        assertTrue(MainActivity.isSystemMemoryTightBytes(8L * GB, 600L * MB, 650L * MB, false));
+        assertTrue(MainActivity.isSystemMemoryTightBytes(8L * GB, 3L * GB, 300L * MB, true));
+        // 4 GB device uses 1/16 = 256 MB floor rather than 512 MB.
+        assertFalse(MainActivity.isSystemMemoryTightBytes(4L * GB, 320L * MB, 200L * MB, false));
+        assertTrue(MainActivity.isSystemMemoryTightBytes(4L * GB, 256L * MB, 200L * MB, false));
     }
 }
