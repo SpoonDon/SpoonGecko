@@ -1185,41 +1185,120 @@ public class SettingsActivity extends Activity {
         final boolean[] hasCustomHistory = {false};
         final List<BookmarkEntity> pickedBookmarks = new ArrayList<>();
         final boolean[] hasCustomBookmarks = {false};
+        final boolean[] dialogOpen = {true};
+
+        final ClearDataScope.RemovalEstimate est = new ClearDataScope.RemovalEstimate();
+        est.range = selectedRange[0];
+        est.diskMeasuring = true;
+        est.countsLoading = true;
+        est.siteRuleCount = SitePermissionsStore.countConfiguredHostsFast(this);
+
+        // Live state for DB counts (range-scoped vs custom-picked).
+        final int[] rangeHistoryPages = {0};
+        final int[] rangeHistoryVisits = {0};
+        final int[] pickedHistoryVisits = {0};
+        final int[] rangeBookmarkCount = {0};
+        final int[] rangeDownloadCount = {0};
+        final boolean[] rangeHistoryLoading = {true};
+        final boolean[] rangeBookmarkLoading = {true};
+        final boolean[] pickedHistoryLoading = {false};
+        final int[] rangeCountGen = {0};
+        final int[] pickedHistoryGen = {0};
 
         final TextView clearBtn = button("Clear (1 hour)", true);
-        final TextView engineNote = text(
-                "Cache and cookies clear across all time.",
-                0x80FFFFFF, 11, false);
-        engineNote.setTypeface(BrowserDialogs.interTypeface(this));
-        engineNote.setPadding(dp(4), dp(6), dp(4), dp(2));
-
+        final TextView[] subViews = new TextView[5];
         final TextView[] pickHistoryBtn = new TextView[1];
         final TextView[] pickBookmarksBtn = new TextView[1];
-
         final CheckBox[] cbs = new CheckBox[5];
-        final Runnable refreshUi = () -> {
-            final boolean customOnly = (cbs[0].isChecked() && hasCustomHistory[0])
-                    || (cbs[4].isChecked() && hasCustomBookmarks[0]);
-            final boolean rangeApplies = (!cbs[0].isChecked() || !hasCustomHistory[0])
-                    || (!cbs[4].isChecked() || !hasCustomBookmarks[0])
-                    || cbs[3].isChecked();
 
-            if (cbs[0].isChecked() && hasCustomHistory[0]
-                    && !cbs[1].isChecked() && !cbs[2].isChecked()
-                    && !cbs[3].isChecked() && !cbs[4].isChecked()) {
-                clearBtn.setText("Clear (" + pickedHistoryUrls.size() + " history)");
-            } else if (cbs[4].isChecked() && hasCustomBookmarks[0]
-                    && !cbs[0].isChecked() && !cbs[1].isChecked()
-                    && !cbs[2].isChecked() && !cbs[3].isChecked()) {
-                clearBtn.setText("Clear (" + pickedBookmarks.size() + " bookmarks)");
-            } else if (selectedRange[0] == ClearDataScope.TimeRange.ALL_TIME) {
-                clearBtn.setText("Clear all time");
-            } else if (rangeApplies) {
-                clearBtn.setText("Clear (" + selectedRange[0].chipLabel + ")");
-            } else if (customOnly) {
-                clearBtn.setText("Clear selected items");
-            } else {
-                clearBtn.setText("Clear (" + selectedRange[0].chipLabel + ")");
+        // Glass summary card above action buttons
+        final LinearLayout summaryCard = new LinearLayout(this);
+        summaryCard.setOrientation(LinearLayout.VERTICAL);
+        summaryCard.setBackgroundResource(R.drawable.bg_chip);
+        summaryCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        final LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(10);
+        cardLp.bottomMargin = dp(4);
+
+        final LinearLayout summaryHeader = new LinearLayout(this);
+        summaryHeader.setOrientation(LinearLayout.HORIZONTAL);
+        summaryHeader.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView summaryTitle = text("TO BE REMOVED", 0x99FFFFFF, 10.5f, true);
+        summaryTitle.setLetterSpacing(0.06f);
+        summaryHeader.addView(summaryTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView summaryTotal = text("", 0xFFFF9F9A, 12, true);
+        summaryTotal.setTypeface(BrowserDialogs.interTypeface(this), Typeface.BOLD);
+        summaryHeader.addView(summaryTotal);
+        summaryCard.addView(summaryHeader);
+
+        final TextView summaryBody = text("Calculating...", 0xE6FFFFFF, 12.5f, false);
+        summaryBody.setTypeface(BrowserDialogs.interTypeface(this));
+        summaryBody.setLineSpacing(0f, 1.2f);
+        summaryBody.setPadding(0, dp(3), 0, 0);
+        summaryCard.addView(summaryBody);
+
+        final TextView engineNote = text(
+                "Cache and cookies clear across all time. Site rules only clear on All time.",
+                0x80FFFFFF, 11, false);
+        engineNote.setTypeface(BrowserDialogs.interTypeface(this));
+        engineNote.setPadding(0, dp(5), 0, 0);
+        summaryCard.addView(engineNote);
+
+        final Runnable refreshUi = () -> {
+            final boolean isAllTime = selectedRange[0] == ClearDataScope.TimeRange.ALL_TIME;
+            est.range = selectedRange[0];
+            est.delHistory = cbs[0].isChecked();
+            est.delCache = cbs[1].isChecked();
+            est.delSiteData = cbs[2].isChecked();
+            est.delDownloads = cbs[3].isChecked();
+            est.delBookmarks = cbs[4].isChecked();
+            est.customHistory = hasCustomHistory[0];
+            est.customBookmarks = hasCustomBookmarks[0];
+
+            est.historyPages = hasCustomHistory[0] ? pickedHistoryUrls.size() : rangeHistoryPages[0];
+            est.historyVisits = hasCustomHistory[0] ? pickedHistoryVisits[0] : rangeHistoryVisits[0];
+            est.bookmarkCount = hasCustomBookmarks[0] ? pickedBookmarks.size() : rangeBookmarkCount[0];
+            est.downloadCount = rangeDownloadCount[0];
+            est.countsLoading = (est.delHistory && (hasCustomHistory[0] ? pickedHistoryLoading[0] : rangeHistoryLoading[0]))
+                    || (est.delBookmarks && !hasCustomBookmarks[0] && rangeBookmarkLoading[0]);
+
+            // Update per-row live subtitles
+            if (subViews[0] != null) {
+                final boolean hLoading = hasCustomHistory[0] ? pickedHistoryLoading[0] : rangeHistoryLoading[0];
+                subViews[0].setText(ClearDataScope.formatHistorySubtitle(
+                        est.historyPages, est.historyVisits, hasCustomHistory[0], hLoading));
+                subViews[0].setTextColor(est.delHistory
+                        ? (hasCustomHistory[0] ? 0xFF93C5FD : 0xB3FFFFFF) : 0x66FFFFFF);
+            }
+            if (subViews[1] != null) {
+                subViews[1].setText(ClearDataScope.formatBytesSubtitle(
+                        est.cacheBytes, est.diskMeasuring, est.diskApproximate, !isAllTime));
+                subViews[1].setTextColor(est.delCache ? 0xB3FFFFFF : 0x66FFFFFF);
+            }
+            if (subViews[2] != null) {
+                subViews[2].setText(ClearDataScope.formatSiteDataSubtitle(
+                        est.siteDataBytes, est.siteRuleCount, isAllTime,
+                        est.diskMeasuring, est.diskApproximate, !isAllTime));
+                subViews[2].setTextColor(est.delSiteData ? 0xB3FFFFFF : 0x66FFFFFF);
+            }
+            if (subViews[3] != null) {
+                subViews[3].setText(ClearDataScope.formatCount(
+                        est.downloadCount, "record", "records"));
+                subViews[3].setTextColor(est.delDownloads ? 0xB3FFFFFF : 0x66FFFFFF);
+            }
+            if (subViews[4] != null) {
+                if (hasCustomBookmarks[0]) {
+                    subViews[4].setText(ClearDataScope.formatCount(
+                            est.bookmarkCount, "selected bookmark", "selected bookmarks"));
+                    subViews[4].setTextColor(est.delBookmarks ? 0xFF93C5FD : 0x66FFFFFF);
+                } else {
+                    subViews[4].setText(rangeBookmarkLoading[0]
+                            ? "Calculating..."
+                            : ClearDataScope.formatCount(est.bookmarkCount, "bookmark", "bookmarks"));
+                    subViews[4].setTextColor(est.delBookmarks ? 0xB3FFFFFF : 0x66FFFFFF);
+                }
             }
 
             if (pickHistoryBtn[0] != null) {
@@ -1245,23 +1324,75 @@ public class SettingsActivity extends Activity {
                 }
             }
 
-            final boolean showNote = selectedRange[0] != ClearDataScope.TimeRange.ALL_TIME
-                    && (cbs[1].isChecked() || cbs[2].isChecked());
+            final boolean anySelected = est.hasAnyTypeSelected();
+            final String badge = ClearDataScope.formatTotalBadge(est);
+            summaryTotal.setText(badge);
+            summaryTotal.setVisibility(badge.isEmpty() ? View.GONE : View.VISIBLE);
+            summaryTotal.setTextColor(anySelected ? 0xFFFF9F9A : 0x80FFFFFF);
+            summaryBody.setText(ClearDataScope.formatSummaryBody(est));
+            summaryBody.setTextColor(anySelected ? 0xE6FFFFFF : 0x99FFFFFF);
+
+            final boolean showNote = !isAllTime && (est.delCache || est.delSiteData);
             engineNote.setVisibility(showNote ? View.VISIBLE : View.GONE);
+
+            clearBtn.setText(ClearDataScope.formatClearButtonLabel(est));
+            clearBtn.setAlpha(anySelected ? 1f : 0.5f);
+        };
+
+        final Runnable refreshRangeCounts = () -> {
+            final int gen = ++rangeCountGen[0];
+            final long sinceMs = selectedRange[0].sinceEpochMs(System.currentTimeMillis());
+            rangeDownloadCount[0] = DownloadEngine.get(this).countFinishedSince(sinceMs);
+            rangeHistoryLoading[0] = true;
+            rangeBookmarkLoading[0] = true;
+            refreshUi.run();
+
+            historyStore.countSinceAsync(sinceMs, count -> {
+                if (!dialogOpen[0] || gen != rangeCountGen[0] || isFinishing() || isDestroyed()) return;
+                rangeHistoryPages[0] = count.pages;
+                rangeHistoryVisits[0] = count.visits;
+                rangeHistoryLoading[0] = false;
+                refreshUi.run();
+            });
+            bookmarkRepo.countSinceAsync(sinceMs, count -> {
+                if (!dialogOpen[0] || gen != rangeCountGen[0] || isFinishing() || isDestroyed()) return;
+                rangeBookmarkCount[0] = count != null ? count : 0;
+                rangeBookmarkLoading[0] = false;
+                refreshUi.run();
+            });
+        };
+
+        final Runnable refreshPickedHistoryVisits = () -> {
+            final int gen = ++pickedHistoryGen[0];
+            if (!hasCustomHistory[0] || pickedHistoryUrls.isEmpty()) {
+                pickedHistoryVisits[0] = 0;
+                pickedHistoryLoading[0] = false;
+                refreshUi.run();
+                return;
+            }
+            pickedHistoryLoading[0] = true;
+            refreshUi.run();
+            historyStore.countVisitsForUrlsAsync(new ArrayList<>(pickedHistoryUrls), visits -> {
+                if (!dialogOpen[0] || gen != pickedHistoryGen[0] || isFinishing() || isDestroyed()) return;
+                pickedHistoryVisits[0] = visits != null ? visits : pickedHistoryUrls.size();
+                pickedHistoryLoading[0] = false;
+                refreshUi.run();
+            });
         };
 
         final LinearLayout rangeGrid = ClearDataScope.buildTimeRangeGrid(
                 this, selectedRange[0], range -> {
                     selectedRange[0] = range;
-                    refreshUi.run();
+                    refreshRangeCounts.run();
                 });
         final LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gridLp.bottomMargin = dp(10);
+        gridLp.bottomMargin = dp(8);
         content.addView(rangeGrid, gridLp);
 
-        final CheckBox cbHistory = addPickableCheckBox(content, "Browsing history", true,
+        final CheckBox cbHistory = addPickableCheckBoxWithSubtitle(content, "Browsing history", true,
                 btn -> pickHistoryBtn[0] = btn,
+                tv -> subViews[0] = tv,
                 () -> historyStore.loadRecentAsync(500, entries -> {
                     if (isFinishing() || isDestroyed()) return;
                     final List<ClearPickItem> items = new ArrayList<>();
@@ -1289,14 +1420,18 @@ public class SettingsActivity extends Activity {
                                     hasCustomHistory[0] = !pickedHistoryUrls.isEmpty();
                                     if (hasCustomHistory[0]) cbs[0].setChecked(true);
                                 }
-                                refreshUi.run();
+                                refreshPickedHistoryVisits.run();
                             });
                 }));
-        final CheckBox cbCache = addCheckBox(content, "Cached web pages and images", true);
-        final CheckBox cbSiteData = addCheckBox(content, "Cookies and site data", false);
-        final CheckBox cbDownloads = addCheckBox(content, "Finished download records", false);
-        final CheckBox cbBookmarks = addPickableCheckBox(content, "Saved bookmarks", false,
+        final CheckBox cbCache = addCheckBoxWithSubtitle(content, "Cached web pages and images", true,
+                tv -> subViews[1] = tv);
+        final CheckBox cbSiteData = addCheckBoxWithSubtitle(content, "Cookies and site data", false,
+                tv -> subViews[2] = tv);
+        final CheckBox cbDownloads = addCheckBoxWithSubtitle(content, "Finished download records", false,
+                tv -> subViews[3] = tv);
+        final CheckBox cbBookmarks = addPickableCheckBoxWithSubtitle(content, "Saved bookmarks", false,
                 btn -> pickBookmarksBtn[0] = btn,
+                tv -> subViews[4] = tv,
                 () -> bookmarkRepo.loadAll(entries -> {
                     if (isFinishing() || isDestroyed()) return;
                     final List<BookmarkEntity> snapshot = entries != null
@@ -1350,14 +1485,31 @@ public class SettingsActivity extends Activity {
             cb.setOnCheckedChangeListener((b, checked) -> refreshUi.run());
         }
 
-        content.addView(engineNote);
-        refreshUi.run();
+        content.addView(summaryCard, cardLp);
+        refreshRangeCounts.run();
+
+        // Measure GeckoView cache & site-data disk footprint once per dialog open.
+        PICKER_BUILD_EXEC.execute(() -> {
+            final ClearDataScope.DiskUsage usage = ClearDataScope.measureGeckoDiskUsage(this);
+            runOnUiThread(() -> {
+                if (!dialogOpen[0] || isFinishing() || isDestroyed()) return;
+                est.cacheBytes = usage.cacheBytes;
+                est.siteDataBytes = usage.siteDataBytes;
+                est.diskApproximate = usage.approximate;
+                est.diskMeasuring = false;
+                refreshUi.run();
+            });
+        });
 
         final TextView cancelBtn = button("Cancel", false);
         content.addView(clearBtn);
         content.addView(cancelBtn);
 
         final Dialog dialog = glassDialog(content);
+        dialog.setOnDismissListener(x -> {
+            dialogOpen[0] = false;
+            activeDialogs.remove(dialog);
+        });
         clearBtn.setOnClickListener(v -> {
             final boolean delHistory = cbHistory.isChecked();
             final boolean delCache = cbCache.isChecked();
@@ -1436,30 +1588,59 @@ public class SettingsActivity extends Activity {
         cancelBtn.setOnClickListener(v -> dialog.dismiss());
     }
 
-    private CheckBox addCheckBox(LinearLayout parent, String label, boolean checked) {
+    private CheckBox addCheckBoxWithSubtitle(LinearLayout parent, String label, boolean checked,
+                                             Consumer<TextView> onSubtitleReady) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+
         final CheckBox cb = new CheckBox(this);
         cb.setText(label);
         cb.setTextColor(0xFFFFFFFF);
         cb.setTextSize(14);
         cb.setChecked(checked);
-        cb.setPadding(dp(4), dp(8), dp(4), dp(8));
-        parent.addView(cb);
+        cb.setPadding(dp(4), dp(6), dp(4), 0);
+        row.addView(cb);
+
+        final TextView subtitle = new TextView(this);
+        subtitle.setTextColor(0xB3FFFFFF);
+        subtitle.setTextSize(11.5f);
+        subtitle.setTypeface(BrowserDialogs.interTypeface(this));
+        subtitle.setPadding(dp(36), 0, dp(4), dp(4));
+        row.addView(subtitle);
+        if (onSubtitleReady != null) onSubtitleReady.accept(subtitle);
+
+        parent.addView(row);
         return cb;
     }
 
-    private CheckBox addPickableCheckBox(LinearLayout parent, String label, boolean checked,
-                                         Consumer<TextView> onButtonReady, Runnable onPick) {
+    private CheckBox addPickableCheckBoxWithSubtitle(LinearLayout parent, String label, boolean checked,
+                                                     Consumer<TextView> onButtonReady,
+                                                     Consumer<TextView> onSubtitleReady,
+                                                     Runnable onPick) {
         final LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
+        final LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+
         final CheckBox cb = new CheckBox(this);
         cb.setText(label);
         cb.setTextColor(0xFFFFFFFF);
         cb.setTextSize(14);
         cb.setChecked(checked);
-        cb.setPadding(dp(4), dp(8), dp(4), dp(8));
-        row.addView(cb, new LinearLayout.LayoutParams(
+        cb.setPadding(dp(4), dp(6), dp(4), 0);
+        left.addView(cb);
+
+        final TextView subtitle = new TextView(this);
+        subtitle.setTextColor(0xB3FFFFFF);
+        subtitle.setTextSize(11.5f);
+        subtitle.setTypeface(BrowserDialogs.interTypeface(this));
+        subtitle.setPadding(dp(36), 0, dp(4), dp(4));
+        left.addView(subtitle);
+        if (onSubtitleReady != null) onSubtitleReady.accept(subtitle);
+
+        row.addView(left, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView chooseBtn = new TextView(this);

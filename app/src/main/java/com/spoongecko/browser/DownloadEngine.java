@@ -529,6 +529,18 @@ final class DownloadEngine {
         }
     }
 
+    int countFinishedSince(long sinceMs) {
+        int count = 0;
+        for (DownloadEntry e : entries.values()) {
+            if (e != null && !e.status.isInProgressOrPaused()) {
+                final long ts = e.updatedAt > 0L ? e.updatedAt : e.createdAt;
+                if (sinceMs > 0L && ts < sinceMs) continue;
+                count++;
+            }
+        }
+        return count;
+    }
+
     void clearStaleNotifications() {
         if (!activeJobs.isEmpty() || nm == null) return;
         try {

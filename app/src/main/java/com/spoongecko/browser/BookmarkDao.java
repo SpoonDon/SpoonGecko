@@ -25,6 +25,12 @@ public interface BookmarkDao {
     @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url = :url)")
     boolean exists(String url);
 
+    @Query("SELECT COUNT(*) FROM bookmarks")
+    int countAll();
+
+    @Query("SELECT COUNT(*) FROM bookmarks WHERE created_at >= :sinceMs")
+    int countSince(long sinceMs);
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     long insertOrReplace(BookmarkEntity bookmark);
 

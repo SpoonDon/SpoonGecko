@@ -30,8 +30,22 @@ public interface HistoryDao {
     @Insert
     void insertAll(List<HistoryEntity> entries);
 
+    class HistoryCount {
+        public int pages;
+        public int visits;
+    }
+
     @Query("SELECT COUNT(*) FROM history_entries")
     int countAll();
+
+    @Query("SELECT COUNT(DISTINCT url) AS pages, COUNT(*) AS visits FROM history_entries")
+    HistoryCount countSummaryAll();
+
+    @Query("SELECT COUNT(DISTINCT url) AS pages, COUNT(*) AS visits FROM history_entries WHERE visited_at >= :sinceMs")
+    HistoryCount countSummarySince(long sinceMs);
+
+    @Query("SELECT COUNT(*) FROM history_entries WHERE url IN (:urls)")
+    int countVisitsByUrls(List<String> urls);
 
     @Query("SELECT h.url AS url, "
             + "COALESCE((SELECT h2.title FROM history_entries h2 "

@@ -329,6 +329,51 @@ public final class HistoryRepository {
         });
     }
 
+    public void countSinceAsync(final long sinceMs, final Consumer<HistoryDao.HistoryCount> callback) {
+        if (callback == null) return;
+        reader.execute(() -> {
+            HistoryDao.HistoryCount result;
+            try {
+                result = sinceMs <= 0L ? dao.countSummaryAll() : dao.countSummarySince(sinceMs);
+            } catch (Exception e) {
+                Log.w(TAG, "history count failed", e);
+                result = null;
+            }
+            final HistoryDao.HistoryCount out = result != null ? result : new HistoryDao.HistoryCount();
+            mainHandler.post(() -> callback.accept(out));
+        });
+    }
+
+    public void countVisitsForUrlsAsync(final Collection<String> urls, final Consumer<Integer> callback) {
+        if (callback == null) return;
+        if (urls == null || urls.isEmpty()) {
+            mainHandler.post(() -> callback.accept(0));
+            return;
+        }
+        final List<String> snapshot = new ArrayList<>();
+        for (String u : urls) {
+            if (u != null && !u.isEmpty()) snapshot.add(u);
+        }
+        if (snapshot.isEmpty()) {
+            mainHandler.post(() -> callback.accept(0));
+            return;
+        }
+        reader.execute(() -> {
+            int total = 0;
+            try {
+                final int chunkSize = 400;
+                for (int i = 0; i < snapshot.size(); i += chunkSize) {
+                    total += dao.countVisitsByUrls(
+                            snapshot.subList(i, Math.min(i + chunkSize, snapshot.size())));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "history count by urls failed", e);
+            }
+            final int out = total;
+            mainHandler.post(() -> callback.accept(out));
+        });
+    }
+
     public void remove(final String url) {
         if (url == null) return;
         io.execute(() -> {

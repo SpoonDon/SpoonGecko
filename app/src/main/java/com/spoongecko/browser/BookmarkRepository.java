@@ -172,6 +172,20 @@ public final class BookmarkRepository {
         });
     }
 
+    public void countSinceAsync(final long sinceMs, final Consumer<Integer> callback) {
+        if (callback == null) return;
+        io.execute(() -> {
+            int count = 0;
+            try {
+                count = sinceMs <= 0L ? dao.countAll() : dao.countSince(sinceMs);
+            } catch (Exception e) {
+                Log.w(TAG, "bookmarks count failed", e);
+            }
+            final int out = count;
+            mainHandler.post(() -> callback.accept(out));
+        });
+    }
+
     public void saveBookmark(final String rawUrl, final String rawTitle,
                              final Consumer<Boolean> callback) {
         if (!isBookmarkable(rawUrl, rawTitle)) {

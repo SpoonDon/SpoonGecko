@@ -89,6 +89,14 @@ public class HistoryStore {
         repository.loadRecentAsync(limit, callback);
     }
 
+    public void countSinceAsync(final long sinceMs, final Consumer<HistoryDao.HistoryCount> callback) {
+        repository.countSinceAsync(sinceMs, callback);
+    }
+
+    public void countVisitsForUrlsAsync(final Collection<String> urls, final Consumer<Integer> callback) {
+        repository.countVisitsForUrlsAsync(urls, callback);
+    }
+
     public void clear() {
         repository.clear();
     }
