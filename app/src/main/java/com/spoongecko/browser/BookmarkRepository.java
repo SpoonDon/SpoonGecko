@@ -86,6 +86,33 @@ public final class BookmarkRepository {
         return host != null && !host.trim().isEmpty();
     }
 
+    /**
+     * Normalizes user-typed shortcut URLs by trimming whitespace and prepending {@code https://}
+     * when no scheme is supplied. Leaves explicit non-http(s) schemes untouched so validation
+     * rejects unsafe inputs like {@code javascript:} or {@code file:}.
+     */
+    public static String normalizeInputUrl(String raw) {
+        if (raw == null) return "";
+        final String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.contains("://")) return trimmed;
+        final int colon = trimmed.indexOf(':');
+        if (colon > 0) {
+            final int after = colon + 1;
+            final boolean isPort = after < trimmed.length()
+                    && Character.isDigit(trimmed.charAt(after));
+            if (!isPort) return trimmed;
+        }
+        return "https://" + trimmed;
+    }
+
+    public enum UpdateResult {
+        UPDATED,
+        DUPLICATE_URL,
+        INVALID,
+        FAILED
+    }
+
     public boolean isCachedBookmarked(String url) {
         if (url == null) return false;
         return cachedUrls.contains(url.trim());
@@ -238,6 +265,53 @@ public final class BookmarkRepository {
             }
             if (onDone != null) {
                 mainHandler.post(onDone);
+            }
+        });
+    }
+
+    /**
+     * Updates an existing bookmark's title and/or URL in place, preserving its original
+     * {@code id} and {@code created_at} position and rejecting collisions with other bookmarks.
+     */
+    public void updateBookmark(final BookmarkEntity bookmark,
+                               final String rawTitle,
+                               final String rawUrl,
+                               final Consumer<UpdateResult> callback) {
+        final String normalizedUrl = normalizeInputUrl(rawUrl);
+        if (bookmark == null || !isBookmarkable(normalizedUrl, rawTitle)) {
+            if (callback != null) mainHandler.post(() -> callback.accept(UpdateResult.INVALID));
+            return;
+        }
+        final String title = normalizeTitle(rawTitle, normalizedUrl);
+        io.execute(() -> {
+            UpdateResult result = UpdateResult.FAILED;
+            try {
+                final Long existingId = dao.findIdByUrl(normalizedUrl);
+                if (existingId != null && (bookmark.id <= 0 || existingId != bookmark.id)) {
+                    result = UpdateResult.DUPLICATE_URL;
+                } else {
+                    final int updated = bookmark.id > 0
+                            ? dao.updateById(bookmark.id, normalizedUrl, title)
+                            : 0;
+                    if (updated > 0) {
+                        if (bookmark.url != null && !bookmark.url.equals(normalizedUrl)) {
+                            cachedUrls.remove(bookmark.url);
+                        }
+                        cachedUrls.add(normalizedUrl);
+                        result = UpdateResult.UPDATED;
+                    } else if (bookmark.id <= 0) {
+                        dao.insertOrReplace(new BookmarkEntity(normalizedUrl, title, System.currentTimeMillis()));
+                        cachedUrls.add(normalizedUrl);
+                        result = UpdateResult.UPDATED;
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "updateBookmark failed", e);
+                result = UpdateResult.FAILED;
+            }
+            final UpdateResult finalResult = result;
+            if (callback != null) {
+                mainHandler.post(() -> callback.accept(finalResult));
             }
         });
     }

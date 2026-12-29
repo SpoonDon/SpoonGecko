@@ -39,7 +39,6 @@ import android.view.inputmethod.EditorInfo;
 import android.webkit.URLUtil;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.GridLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -193,8 +192,9 @@ public class MainActivity extends Activity
     private View homePanelView;
     private TextView homeModeBadge;
     private View homeBookmarksSection;
-    private GridLayout homeBookmarksGrid;
+    private LinearLayout homeBookmarksGrid;
     private List<BookmarkEntity> homeBookmarksCache = new ArrayList<>();
+    private HomeBookmarkDialogs homeBookmarkDialogs;
     private FrameLayout tabButton;
     private TextView tabCountText;
     private ImageButton forwardButton;
@@ -673,6 +673,7 @@ public class MainActivity extends Activity
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
         bookmarksDialog = new BookmarksDialog(this, bookmarks);   // [BOOKMARKS]
         bookmarksDialog.setOnChanged(this::refreshHomeBookmarks);
+        homeBookmarkDialogs = new HomeBookmarkDialogs(this, bookmarks);
         bookmarkSync = new BookmarkSync(this, bookmarks, () -> {
             if (bookmarksDialog != null) bookmarksDialog.refreshIfShowing();
             refreshHomeBookmarks();
@@ -4117,93 +4118,214 @@ public class MainActivity extends Activity
             homeBookmarksSection.setVisibility(View.GONE);
             return;
         }
+        final List<BookmarkEntity> valid = new ArrayList<>();
+        for (final BookmarkEntity item : homeBookmarksCache) {
+            if (item != null && !TextUtils.isEmpty(item.url)) {
+                valid.add(item);
+            }
+        }
+        if (valid.isEmpty()) {
+            homeBookmarksSection.setVisibility(View.GONE);
+            return;
+        }
+
         homeBookmarksSection.setVisibility(View.VISIBLE);
         homeBookmarksGrid.removeAllViews();
 
         final float density = getResources().getDisplayMetrics().density;
-        final int margin = Math.round(4f * density);
-        final int tilePadH = Math.round(6f * density);
-        final int tilePadV = Math.round(10f * density);
-        final int badgeSize = Math.round(36f * density);
-        final int badgeRadius = Math.round(10f * density);
+        final int gapH = Math.round(4f * density);
+        final int rowGap = Math.round(8f * density);
 
-        for (final BookmarkEntity item : homeBookmarksCache) {
-            if (item == null || TextUtils.isEmpty(item.url)) continue;
-
-            final LinearLayout tile = new LinearLayout(this);
-            tile.setOrientation(LinearLayout.VERTICAL);
-            tile.setGravity(Gravity.CENTER_HORIZONTAL);
-            tile.setBackgroundResource(R.drawable.bg_glass_quick_tile);
-            tile.setPadding(tilePadH, tilePadV, tilePadH, tilePadV);
-            tile.setClickable(true);
-            tile.setFocusable(true);
-
-            final FrameLayout iconBox = new FrameLayout(this);
-            String host = "";
-            try {
-                final String parsed = Uri.parse(item.url).getHost();
-                if (parsed != null) host = parsed.startsWith("www.") ? parsed.substring(4) : parsed;
-            } catch (RuntimeException ignored) { }
-
-            final String displayLabel = !TextUtils.isEmpty(item.title)
-                    ? item.title.trim()
-                    : (!host.isEmpty() ? host : SuggestionRanker.shortUrl(item.url));
-            final String key = host.isEmpty() ? displayLabel : host;
-            final char firstChar = key.isEmpty() ? '?' : key.charAt(0);
-            final int bgColor = QUICK_TILE_COLORS[(Math.abs(key.hashCode())) % QUICK_TILE_COLORS.length];
-
-            final GradientDrawable badgeBg = new GradientDrawable();
-            badgeBg.setCornerRadius(badgeRadius);
-            badgeBg.setColor((bgColor & 0x00FFFFFF) | 0x38000000);
-            badgeBg.setStroke(Math.max(1, Math.round(density)), (bgColor & 0x00FFFFFF) | 0x66000000);
-
-            final TextView letterView = new TextView(this);
-            letterView.setGravity(Gravity.CENTER);
-            letterView.setText(Character.isLetterOrDigit(firstChar)
-                    ? String.valueOf(firstChar).toUpperCase(Locale.ROOT) : "\u2022");
-            letterView.setTextColor(0xF5FFFFFF);
-            letterView.setTextSize(15);
-            letterView.setTypeface(letterView.getTypeface(), android.graphics.Typeface.BOLD);
-            letterView.setBackground(badgeBg);
-            iconBox.addView(letterView, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-            final ImageView faviconView = new ImageView(this);
-            faviconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            FaviconStore.applyRoundedOutline(faviconView, 10f);
-            iconBox.addView(faviconView, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            FaviconStore.get(this).bindInto(faviconView, item.url, 0, true);
-
-            tile.addView(iconBox, new LinearLayout.LayoutParams(badgeSize, badgeSize));
-
-            final TextView titleView = new TextView(this);
-            titleView.setText(displayLabel);
-            titleView.setTypeface(BrowserDialogs.interTypeface(this));
-            titleView.setTextColor(0xD9FFFFFF);
-            titleView.setTextSize(11);
-            titleView.setGravity(Gravity.CENTER);
-            titleView.setSingleLine(true);
-            titleView.setEllipsize(TextUtils.TruncateAt.END);
-            final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tlp.topMargin = Math.round(7f * density);
-            tile.addView(titleView, tlp);
-
-            tile.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                clearBarFocusIfFocused();
-                navigateToUrl(item.url);
-            });
-
-            final GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
-                    GridLayout.spec(GridLayout.UNDEFINED),
-                    GridLayout.spec(GridLayout.UNDEFINED, 1f));
-            glp.width = 0;
-            glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-            glp.setMargins(margin, margin, margin, margin);
-            homeBookmarksGrid.addView(tile, glp);
+        final List<View> tiles = new ArrayList<>(valid.size() + 1);
+        for (final BookmarkEntity item : valid) {
+            tiles.add(buildQuickAccessTile(item, density));
         }
+        if (valid.size() < 8) {
+            tiles.add(buildAddShortcutTile(density));
+        }
+
+        final int columns = 4;
+        final int total = tiles.size();
+        for (int start = 0; start < total; start += columns) {
+            final int end = Math.min(total, start + columns);
+            final int rowCount = end - start;
+
+            final LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setWeightSum(columns);
+            row.setBaselineAligned(false);
+
+            final boolean centerPartialSingleRow = (start == 0 && total < columns);
+            if (centerPartialSingleRow) {
+                final float sideWeight = (columns - rowCount) / 2f;
+                addRowSpacer(row, sideWeight);
+            }
+
+            for (int i = start; i < end; i++) {
+                final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                lp.setMargins(gapH, 0, gapH, 0);
+                row.addView(tiles.get(i), lp);
+            }
+
+            if (centerPartialSingleRow) {
+                final float sideWeight = (columns - rowCount) / 2f;
+                addRowSpacer(row, sideWeight);
+            } else if (rowCount < columns) {
+                addRowSpacer(row, columns - rowCount);
+            }
+
+            final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (start > 0) rlp.topMargin = rowGap;
+            homeBookmarksGrid.addView(row, rlp);
+        }
+    }
+
+    private void addRowSpacer(LinearLayout row, float weight) {
+        if (weight <= 0f) return;
+        final View spacer = new View(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 0, weight));
+    }
+
+    private View buildQuickAccessTile(final BookmarkEntity item, float density) {
+        final int tilePadH = Math.round(6f * density);
+        final int tilePadV = Math.round(9f * density);
+        final int badgeSize = Math.round(42f * density);
+        final int badgeRadius = Math.round(12f * density);
+
+        final String host = HomeBookmarkDialogs.hostLabel(item.url);
+        final String displayLabel = HomeBookmarkDialogs.displayTitle(item);
+        final String key = host.isEmpty() ? displayLabel : host;
+        final char firstChar = key.isEmpty() ? '?' : key.charAt(0);
+        final int bgColor = QUICK_TILE_COLORS[Math.abs(key.hashCode()) % QUICK_TILE_COLORS.length];
+
+        final LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        tile.setBackgroundResource(R.drawable.bg_glass_quick_tile);
+        tile.setPadding(tilePadH, tilePadV, tilePadH, tilePadV);
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setLongClickable(true);
+        tile.setContentDescription(displayLabel);
+        MotionPolish.attachPressScale(tile, 0.93f);
+
+        final FrameLayout iconBox = new FrameLayout(this);
+        final GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setCornerRadius(badgeRadius);
+        badgeBg.setColor((bgColor & 0x00FFFFFF) | 0x38000000);
+        badgeBg.setStroke(Math.max(1, Math.round(density)), (bgColor & 0x00FFFFFF) | 0x66000000);
+
+        final TextView letterView = new TextView(this);
+        letterView.setGravity(Gravity.CENTER);
+        letterView.setText(Character.isLetterOrDigit(firstChar)
+                ? String.valueOf(firstChar).toUpperCase(Locale.ROOT) : "\u2022");
+        letterView.setTextColor(0xF5FFFFFF);
+        letterView.setTextSize(16);
+        letterView.setTypeface(letterView.getTypeface(), android.graphics.Typeface.BOLD);
+        letterView.setBackground(badgeBg);
+        iconBox.addView(letterView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final ImageView faviconView = new ImageView(this);
+        faviconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        FaviconStore.applyRoundedOutline(faviconView, 12f);
+        iconBox.addView(faviconView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FaviconStore.get(this).bindInto(faviconView, item.url, 0, true);
+
+        tile.addView(iconBox, new LinearLayout.LayoutParams(badgeSize, badgeSize));
+
+        final TextView titleView = new TextView(this);
+        titleView.setText(displayLabel);
+        titleView.setTypeface(BrowserDialogs.interTypeface(this));
+        titleView.setTextColor(0xD9FFFFFF);
+        titleView.setTextSize(11);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Math.round(6f * density);
+        tile.addView(titleView, tlp);
+
+        tile.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            clearBarFocusIfFocused();
+            navigateToUrl(item.url);
+        });
+        tile.setOnLongClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (homeBookmarkDialogs == null) return false;
+            clearBarFocusIfFocused();
+            homeBookmarkDialogs.showActionsDialog(item, bgColor, new HomeBookmarkDialogs.Actions() {
+                @Override public void onOpenInNewTab(String url) {
+                    openUrlInNewTab(url, false);
+                }
+                @Override public void onOpenInIncognitoTab(String url) {
+                    openUrlInNewTab(url, true);
+                }
+                @Override public void onOpenInNewWindow(String url) {
+                    openNewWindow(false, url);
+                }
+                @Override public void onOpenInIncognitoWindow(String url) {
+                    openNewWindow(true, url);
+                }
+                @Override public void onChanged() {
+                    refreshHomeBookmarks();
+                }
+            });
+            return true;
+        });
+
+        return tile;
+    }
+
+    private View buildAddShortcutTile(float density) {
+        final int tilePadH = Math.round(6f * density);
+        final int tilePadV = Math.round(9f * density);
+        final int badgeSize = Math.round(42f * density);
+        final int iconPad = Math.round(11f * density);
+
+        final LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        tile.setBackgroundResource(R.drawable.bg_glass_quick_tile_add);
+        tile.setPadding(tilePadH, tilePadV, tilePadH, tilePadV);
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setContentDescription(getString(R.string.cd_home_quick_add));
+        MotionPolish.attachPressScale(tile, 0.93f);
+
+        final ImageView plusIcon = new ImageView(this);
+        plusIcon.setImageResource(R.drawable.ic_add);
+        plusIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        plusIcon.setPadding(iconPad, iconPad, iconPad, iconPad);
+        plusIcon.setColorFilter(0xB3FFFFFF, android.graphics.PorterDuff.Mode.SRC_IN);
+        tile.addView(plusIcon, new LinearLayout.LayoutParams(badgeSize, badgeSize));
+
+        final TextView label = new TextView(this);
+        label.setText(getString(R.string.home_quick_add));
+        label.setTypeface(BrowserDialogs.interTypeface(this));
+        label.setTextColor(0x99FFFFFF);
+        label.setTextSize(11);
+        label.setGravity(Gravity.CENTER);
+        label.setSingleLine(true);
+        final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Math.round(6f * density);
+        tile.addView(label, tlp);
+
+        tile.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (homeBookmarkDialogs != null) {
+                clearBarFocusIfFocused();
+                homeBookmarkDialogs.showEditDialog(null, this::refreshHomeBookmarks);
+            }
+        });
+
+        return tile;
     }
 
     @Override
@@ -4997,6 +5119,7 @@ public class MainActivity extends Activity
         if (tabSwitcher != null) tabSwitcher.dismiss();   // [TABS]    
         if (historyDialog != null) historyDialog.dismiss();   // [HISTORY]
         if (bookmarksDialog != null) bookmarksDialog.dismiss();   // [BOOKMARKS]
+        if (homeBookmarkDialogs != null) homeBookmarkDialogs.dismissAll();
         if (bookmarkSync != null) bookmarkSync.destroy();
         if (prompts != null) prompts.dismissAll();   // [UPLOAD] cancels a file pick that is still waiting
         cancelSyntheticLongPress();

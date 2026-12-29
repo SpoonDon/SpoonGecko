@@ -40,6 +40,12 @@ public interface BookmarkDao {
     @Query("DELETE FROM bookmarks WHERE created_at >= :sinceMs")
     int deleteSince(long sinceMs);
 
+    @Query("SELECT id FROM bookmarks WHERE url = :url LIMIT 1")
+    Long findIdByUrl(String url);
+
+    @Query("UPDATE bookmarks SET url = :newUrl, title = :newTitle WHERE id = :id")
+    int updateById(long id, String newUrl, String newTitle);
+
     @Query("DELETE FROM bookmarks")
     void deleteAll();
 }

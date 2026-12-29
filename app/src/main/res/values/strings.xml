@@ -447,4 +447,28 @@
     <string name="tab_keep_warm_disable">Allow hibernation</string>
     <string name="tab_keep_warm_on_toast">Tab protected from soft hibernation</string>
     <string name="tab_keep_warm_off_toast">Tab can hibernate under memory pressure</string>
+
+    <!-- Homepage Quick Access bookmarks -->
+    <string name="home_quick_add">Add</string>
+    <string name="cd_home_quick_add">Add shortcut</string>
+    <string name="bookmark_action_new_tab">Open in new tab</string>
+    <string name="bookmark_action_incognito_tab">Open in incognito tab</string>
+    <string name="bookmark_action_new_window">Open in new window</string>
+    <string name="bookmark_action_incognito_window">Open in incognito window</string>
+    <string name="bookmark_action_copy_link">Copy link</string>
+    <string name="bookmark_action_edit">Edit bookmark</string>
+    <string name="bookmark_action_delete">Delete bookmark</string>
+    <string name="bookmark_edit_title">Edit bookmark</string>
+    <string name="bookmark_add_title">Add shortcut</string>
+    <string name="bookmark_title_hint">Title (optional)</string>
+    <string name="bookmark_url_hint">https://example.com</string>
+    <string name="bookmark_save">Save</string>
+    <string name="bookmark_saved_toast">Shortcut added</string>
+    <string name="bookmark_updated_toast">Bookmark updated</string>
+    <string name="bookmark_deleted_toast">Bookmark deleted</string>
+    <string name="bookmark_duplicate_toast">That URL is already bookmarked</string>
+    <string name="bookmark_invalid_url_toast">Enter a valid http:// or https:// URL</string>
+    <string name="bookmark_link_copied_toast">Link copied</string>
+    <string name="bookmark_delete_confirm_title">Delete bookmark?</string>
+    <string name="bookmark_delete_confirm_message">Remove %1$s from your bookmarks?</string>
 </resources>
