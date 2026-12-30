@@ -456,8 +456,10 @@ public final class ScreenController {
                 progressBar.setAlpha(1f);
                 progressBar.setVisibility(View.GONE);
             }
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             hideSystemBars(window);
         } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             if (urlPanel.getVisibility() != View.VISIBLE) urlPanel.setVisibility(View.VISIBLE);
             if (tabGroupBar != null) {
                 final int target = tabGroupBarDesiredVisible ? View.VISIBLE : View.GONE;

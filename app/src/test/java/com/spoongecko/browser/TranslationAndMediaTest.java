@@ -81,4 +81,50 @@ public class TranslationAndMediaTest {
         assertEquals("example.com", MediaTracker.displayTitle("New tab", "", "example.com"));
         assertEquals("Playing media", MediaTracker.displayTitle("", "New tab", " "));
     }
+
+    @Test
+    public void mediaTracker_isolatesPrivateSessionsFromPublicQueriesAndTracksPosition() {
+        final MediaTracker<String> tracker = new MediaTracker<>();
+
+        // Metadata arriving before activated creates the entry via ensure().
+        final MediaTracker.Entry<String> ensured = tracker.ensure("pub", false);
+        assertFalse(ensured.isPrivate);
+        tracker.metadata("pub", "Public Track", "Artist", "Album");
+        tracker.position("pub", 180_000L, 45_000L, 1.5f, 1000L);
+        assertEquals(180_000L, tracker.get("pub").durationMs);
+        assertEquals(45_000L, tracker.get("pub").positionMs);
+        assertEquals(1.5f, tracker.get("pub").playbackRate, 0.001f);
+        assertEquals(1000L, tracker.get("pub").positionUpdatedAtMs);
+
+        // Private playback never surfaces in public queries or notifications.
+        tracker.play("priv", true);
+        tracker.metadata("priv", "Secret Track", "Private Artist", "Private Album");
+        assertTrue(tracker.anyPlaying());
+        assertTrue(tracker.anyPrivatePlaying());
+        assertFalse(tracker.anyPublicPlaying());
+        assertEquals(1, tracker.playingPrivateEntries().size());
+        assertTrue(tracker.playingPublicEntries().isEmpty());
+        assertEquals("pub", tracker.currentPublic().key);
+        assertEquals("pub", tracker.latestPublic().key);
+        assertNull(tracker.lastPlayedPublic());
+
+        // Public playback is surfaced while private playback stays isolated.
+        tracker.play("pub", false);
+        assertTrue(tracker.anyPublicPlaying());
+        assertTrue(tracker.anyPrivatePlaying());
+        assertEquals("pub", tracker.currentPublic().key);
+        assertEquals("pub", tracker.lastPlayedPublic().key);
+        assertEquals(1, tracker.playingPublicEntries().size());
+        assertEquals("pub", tracker.playingPublicEntries().get(0).key);
+
+        // Only-private tracker reports no public state at all.
+        final MediaTracker<String> privOnly = new MediaTracker<>();
+        privOnly.activated("p1", true);
+        privOnly.play("p1", true);
+        assertNull(privOnly.currentPublic());
+        assertNull(privOnly.lastPlayedPublic());
+        assertNull(privOnly.latestPublic());
+        assertFalse(privOnly.anyPublicPlaying());
+        assertTrue(privOnly.anyPrivatePlaying());
+    }
 }

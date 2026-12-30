@@ -24,11 +24,17 @@ final class MediaTracker<K> {
         final K key;
         boolean playing;
         boolean stopped;
+        boolean isPrivate;
         String title;
         String artist;
         String album;
         /** MediaSession.Feature bit set, or null until the page reported one. */
         Long features;
+        long durationMs = -1L;
+        long positionMs = -1L;
+        float playbackRate = 1f;
+        long positionUpdatedAtMs;
+        int artworkGen;
         long seq;
         /** Updated only by play() so an idle media element calling activated() cannot preempt a tab that actually played. */
         long lastPlayedSeq;
@@ -52,13 +58,36 @@ final class MediaTracker<K> {
     }
 
     Entry<K> activated(K key) {
+        return activated(key, false);
+    }
+
+    Entry<K> activated(K key, boolean isPrivate) {
         final Entry<K> e = obtain(key);
+        e.isPrivate = isPrivate;
         e.stopped = false;
         return e;
     }
 
+    Entry<K> ensure(K key, boolean isPrivate) {
+        Entry<K> e = entries.get(key);
+        if (e == null) {
+            e = new Entry<>(key);
+            e.isPrivate = isPrivate;
+            e.seq = ++clock;
+            entries.put(key, e);
+        } else {
+            e.isPrivate = isPrivate;
+        }
+        return e;
+    }
+
     Entry<K> play(K key) {
+        return play(key, false);
+    }
+
+    Entry<K> play(K key, boolean isPrivate) {
         final Entry<K> e = obtain(key);
+        e.isPrivate = isPrivate;
         e.playing = true;
         e.stopped = false;
         e.lastPlayedSeq = e.seq;
@@ -97,6 +126,15 @@ final class MediaTracker<K> {
         e.album = album;
     }
 
+    void position(K key, long durationMs, long positionMs, float playbackRate, long updatedAtMs) {
+        final Entry<K> e = entries.get(key);
+        if (e == null) return;
+        e.durationMs = durationMs;
+        e.positionMs = positionMs;
+        e.playbackRate = playbackRate;
+        e.positionUpdatedAtMs = updatedAtMs;
+    }
+
     void features(K key, long features) {
         final Entry<K> e = entries.get(key);
         if (e != null) e.features = features;
@@ -128,13 +166,33 @@ final class MediaTracker<K> {
         return false;
     }
 
+    boolean anyPublicPlaying() {
+        for (Entry<K> e : entries.values()) if (!e.isPrivate && e.playing) return true;
+        return false;
+    }
+
+    boolean anyPrivatePlaying() {
+        for (Entry<K> e : entries.values()) if (e.isPrivate && e.playing) return true;
+        return false;
+    }
+
     /** The entry the notification should describe, or null if there is none. */
     Entry<K> current() {
+        return current(true);
+    }
+
+    /** Non-private entry suitable for notifications and platform MediaSession. */
+    Entry<K> currentPublic() {
+        return current(false);
+    }
+
+    private Entry<K> current(boolean includePrivate) {
         Entry<K> bestPlaying = null;
         Entry<K> bestPlayed = null;
         Entry<K> bestAny = null;
         for (Entry<K> e : entries.values()) {
             if (e.stopped) continue;
+            if (!includePrivate && e.isPrivate) continue;
             if (bestAny == null || e.seq > bestAny.seq) bestAny = e;
             if (e.lastPlayedSeq > 0 && (bestPlayed == null || e.lastPlayedSeq > bestPlayed.lastPlayedSeq)) {
                 bestPlayed = e;
@@ -150,8 +208,17 @@ final class MediaTracker<K> {
      * Prevents an unplayed tab that only fired activated() from evicting the real media tab.
      */
     Entry<K> lastPlayed() {
+        return lastPlayed(true);
+    }
+
+    Entry<K> lastPlayedPublic() {
+        return lastPlayed(false);
+    }
+
+    private Entry<K> lastPlayed(boolean includePrivate) {
         Entry<K> best = null;
         for (Entry<K> e : entries.values()) {
+            if (!includePrivate && e.isPrivate) continue;
             if (e.lastPlayedSeq > 0 && (best == null || e.lastPlayedSeq > best.lastPlayedSeq)) {
                 best = e;
             }
@@ -165,8 +232,19 @@ final class MediaTracker<K> {
      * the page that must keep its process priority.
      */
     Entry<K> latest() {
+        return latest(true);
+    }
+
+    Entry<K> latestPublic() {
+        return latest(false);
+    }
+
+    private Entry<K> latest(boolean includePrivate) {
         Entry<K> best = null;
-        for (Entry<K> e : entries.values()) if (best == null || e.seq > best.seq) best = e;
+        for (Entry<K> e : entries.values()) {
+            if (!includePrivate && e.isPrivate) continue;
+            if (best == null || e.seq > best.seq) best = e;
+        }
         return best;
     }
 
@@ -174,6 +252,20 @@ final class MediaTracker<K> {
     List<Entry<K>> playingEntries() {
         final List<Entry<K>> out = new ArrayList<>();
         for (Entry<K> e : entries.values()) if (e.playing) out.add(e);
+        return out;
+    }
+
+    /** Non-private playing entries, oldest first. */
+    List<Entry<K>> playingPublicEntries() {
+        final List<Entry<K>> out = new ArrayList<>();
+        for (Entry<K> e : entries.values()) if (!e.isPrivate && e.playing) out.add(e);
+        return out;
+    }
+
+    /** Private playing entries, oldest first. */
+    List<Entry<K>> playingPrivateEntries() {
+        final List<Entry<K>> out = new ArrayList<>();
+        for (Entry<K> e : entries.values()) if (e.isPrivate && e.playing) out.add(e);
         return out;
     }
 

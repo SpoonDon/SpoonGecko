@@ -119,6 +119,7 @@ final class IncognitoLockController {
         if (isAuthInProgress() || anyForegroundWindow || startedActivities > 0) return;
         if (BrowserSettings.isLockIncognitoEnabled(ctx)) {
             unlockedThisSession = false;
+            MediaPlaybackController.get().stallPrivateMedia();
         }
     }
 

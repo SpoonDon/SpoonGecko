@@ -5,10 +5,13 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.PlaybackState;
 import android.net.wifi.WifiManager;
@@ -17,6 +20,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -60,6 +64,7 @@ public final class MediaPlaybackService extends Service {
     static final String ACTION_DISMISS = PKG + "MEDIA_DISMISS";
 
     private static final long LINGER_MS = 2 * 60 * 1000L;
+    private static final long WAKE_LINGER_MS = 20_000L;
     private static final long WIFI_LINGER_MS = 15_000L;
     private static final long PAUSED_TIMEOUT_MS = 10 * 60 * 1000L;
     private static final long LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L;
@@ -108,8 +113,24 @@ public final class MediaPlaybackService extends Service {
     private boolean explicitPause;
     private boolean lingerScheduled;
     private boolean pausedTimeoutScheduled;
+    private boolean noisyReceiverRegistered;
     private MediaPlaybackController.Info lastInfo;
-    private String lastRenderKey;
+    private String lastVisualKey;
+    private String lastPositionKey;
+
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                return;
+            }
+            final MediaPlaybackController c = MediaPlaybackController.get();
+            if (c.anyPlaying()) {
+                explicitPause = true;
+                c.pauseCurrent();
+            }
+        }
+    };
 
     private final Runnable lingerRunnable = () -> {
         lingerScheduled = false;
@@ -120,6 +141,12 @@ public final class MediaPlaybackService extends Service {
             return;
         }
         enterPausedState(lastInfo.withPlaying(false));
+    };
+
+    private final Runnable wakeLingerRunnable = () -> {
+        if (!MediaPlaybackController.get().anyPlaying()) {
+            releaseWakeLock();
+        }
     };
 
     private final Runnable wifiLingerRunnable = () -> {
@@ -140,6 +167,7 @@ public final class MediaPlaybackService extends Service {
         nm = getSystemService(NotificationManager.class);
         createChannel();
         createPlatformSession();
+        registerNoisyReceiver();
     }
 
     @Override
@@ -153,7 +181,7 @@ public final class MediaPlaybackService extends Service {
                     c.playCurrent();
                     break;
                 case ACTION_PAUSE:
-                    explicitPause = true;
+                    if (c.anyPlaying()) explicitPause = true;
                     c.pauseCurrent();
                     break;
                 case ACTION_NEXT:
@@ -163,7 +191,7 @@ public final class MediaPlaybackService extends Service {
                     c.previousTrack();
                     break;
                 case ACTION_STOP:
-                    c.stopCurrent();
+                    c.stopAllPublicPlaying();
                     shutdown();             // explicit: no lingering
                     return START_NOT_STICKY;
                 case ACTION_DISMISS:        // the (paused) notification was swiped away
@@ -180,7 +208,9 @@ public final class MediaPlaybackService extends Service {
         if (info == null) info = lastInfo;
         if (info == null) {
             // Playback ended before we got here. Satisfy the contract, then leave.
-            promote(build(new MediaPlaybackController.Info("Media", "", false, false, false)));
+            promote(build(new MediaPlaybackController.Info(
+                    "Media", "", "", false, false, false, false,
+                    -1L, -1L, 1f, 0L, null, 0, -1)));
             shutdown();
             return START_NOT_STICKY;
         }
@@ -197,6 +227,7 @@ public final class MediaPlaybackService extends Service {
     @Override
     public void onDestroy() {
         if (instance == this) instance = null;
+        unregisterNoisyReceiver();
         cancelTimers();
         releaseLocks();
         releasePlatformSession();
@@ -208,7 +239,7 @@ public final class MediaPlaybackService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         if (!MediaPlaybackController.get().anyPlaying()) {
-            releaseLocks();
+            shutdown();
         }
         super.onTaskRemoved(rootIntent);
     }
@@ -227,12 +258,18 @@ public final class MediaPlaybackService extends Service {
             }
             info = lastInfo.withPlaying(false);   // page ended its session: show it as paused until we leave
         }
-        final String key = info.key() + "\u0001" + info.playing;
-        if (!force && key.equals(lastRenderKey)) return;      // nothing visible changed
-        lastRenderKey = key;
+        final String visualKey = info.visualKey();
+        final String positionKey = info.positionKey();
+        final boolean visualChanged = force || !visualKey.equals(lastVisualKey);
+        final boolean positionChanged = !positionKey.equals(lastPositionKey);
+        if (!visualChanged && !positionChanged) return;      // nothing visible changed
+        lastVisualKey = visualKey;
+        lastPositionKey = positionKey;
         lastInfo = info;
 
         updatePlatformSession(info);
+
+        if (!visualChanged) return;
 
         if (info.playing) {
             cancelTimers();
@@ -281,6 +318,7 @@ public final class MediaPlaybackService extends Service {
 
     void shutdown() {
         if (instance == this) instance = null;     // from now on the controller sees "not running"
+        unregisterNoisyReceiver();
         cancelTimers();
         releaseLocks();
         releasePlatformSession();
@@ -289,6 +327,31 @@ public final class MediaPlaybackService extends Service {
         isForeground = false;
         stopSelf();
         notifyStopped();
+    }
+
+    private void registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return;
+        try {
+            final IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, filter);
+            }
+            noisyReceiverRegistered = true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "registering becoming-noisy receiver failed", e);
+        }
+    }
+
+    private void unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return;
+        noisyReceiverRegistered = false;
+        try {
+            unregisterReceiver(noisyReceiver);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "unregistering becoming-noisy receiver failed", e);
+        }
     }
 
     private boolean stoppedNotified;
@@ -307,6 +370,8 @@ public final class MediaPlaybackService extends Service {
         if (lingerScheduled) return;
         lingerScheduled = true;
         handler.postDelayed(lingerRunnable, LINGER_MS);
+        handler.removeCallbacks(wakeLingerRunnable);
+        handler.postDelayed(wakeLingerRunnable, WAKE_LINGER_MS);
         handler.removeCallbacks(wifiLingerRunnable);
         handler.postDelayed(wifiLingerRunnable, WIFI_LINGER_MS);
     }
@@ -314,6 +379,7 @@ public final class MediaPlaybackService extends Service {
     private void cancelLinger() {
         lingerScheduled = false;
         handler.removeCallbacks(lingerRunnable);
+        handler.removeCallbacks(wakeLingerRunnable);
         handler.removeCallbacks(wifiLingerRunnable);
     }
 
@@ -372,12 +438,16 @@ public final class MediaPlaybackService extends Service {
         }
     }
 
-    private void releaseLocks() {
+    private void releaseWakeLock() {
         try {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         } catch (RuntimeException e) {
             Log.w(TAG, "releasing wake lock failed", e);
         }
+    }
+
+    private void releaseLocks() {
+        releaseWakeLock();
         releaseWifiLock();
     }
 
@@ -391,15 +461,16 @@ public final class MediaPlaybackService extends Service {
             platformSession.setCallback(new android.media.session.MediaSession.Callback() {
                 @Override public void onPlay() { MediaPlaybackController.get().playCurrent(); }
                 @Override public void onPause() {
-                    explicitPause = true;
+                    if (MediaPlaybackController.get().anyPlaying()) explicitPause = true;
                     MediaPlaybackController.get().pauseCurrent();
                 }
                 @Override public void onStop() {
-                    MediaPlaybackController.get().stopCurrent();
+                    MediaPlaybackController.get().stopAllPublicPlaying();
                     shutdown();
                 }
                 @Override public void onSkipToNext() { MediaPlaybackController.get().nextTrack(); }
                 @Override public void onSkipToPrevious() { MediaPlaybackController.get().previousTrack(); }
+                @Override public void onSeekTo(long pos) { MediaPlaybackController.get().seekCurrent(pos); }
             });
         } catch (RuntimeException e) {
             Log.w(TAG, "creating the media session failed", e);
@@ -414,15 +485,32 @@ public final class MediaPlaybackService extends Service {
                     | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP;
             if (info.canNext) actions |= PlaybackState.ACTION_SKIP_TO_NEXT;
             if (info.canPrevious) actions |= PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+            if (info.canSeek && info.durationMs > 0L) actions |= PlaybackState.ACTION_SEEK_TO;
+            final long posMs = info.positionMs >= 0L
+                    ? info.positionMs : PlaybackState.PLAYBACK_POSITION_UNKNOWN;
+            final float speed = info.playing
+                    ? (info.playbackRate > 0f ? info.playbackRate : 1f) : 0f;
+            final long updateTimeMs = info.positionUpdatedAtMs > 0L
+                    ? info.positionUpdatedAtMs : SystemClock.elapsedRealtime();
             platformSession.setPlaybackState(new PlaybackState.Builder()
                     .setActions(actions)
                     .setState(info.playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                            PlaybackState.PLAYBACK_POSITION_UNKNOWN, info.playing ? 1f : 0f)
+                            posMs, speed, updateTimeMs)
                     .build());
-            platformSession.setMetadata(new MediaMetadata.Builder()
+            final MediaMetadata.Builder meta = new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, info.title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, info.subtitle)
-                    .build());
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, info.subtitle);
+            if (info.album != null && !info.album.isEmpty()) {
+                meta.putString(MediaMetadata.METADATA_KEY_ALBUM, info.album);
+            }
+            if (info.durationMs > 0L) {
+                meta.putLong(MediaMetadata.METADATA_KEY_DURATION, info.durationMs);
+            }
+            if (info.artwork != null && !info.artwork.isRecycled()) {
+                meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, info.artwork);
+                meta.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, info.artwork);
+            }
+            platformSession.setMetadata(meta.build());
             platformSession.setActive(true);
         } catch (RuntimeException e) {
             Log.w(TAG, "updating the media session failed", e);
@@ -464,10 +552,12 @@ public final class MediaPlaybackService extends Service {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setDeleteIntent(servicePending(ACTION_DISMISS));
         if (info.subtitle != null && !info.subtitle.isEmpty()) b.setContentText(info.subtitle);
+        if (info.album != null && !info.album.isEmpty()) b.setSubText(info.album);
+        if (info.artwork != null && !info.artwork.isRecycled()) b.setLargeIcon(info.artwork);
         if (Build.VERSION.SDK_INT >= 31) {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
-        final PendingIntent open = openAppPending();
+        final PendingIntent open = openAppPending(info.ownerWindowId);
         if (open != null) b.setContentIntent(open);
 
         final List<Integer> compact = new ArrayList<>();
@@ -508,10 +598,15 @@ public final class MediaPlaybackService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
-    /** Tapping the notification returns to the existing task (launcher semantics: no second activity). */
-    private PendingIntent openAppPending() {
+    /** Tapping the notification returns to the owning browser window task without spawning a duplicate activity. */
+    private PendingIntent openAppPending(int ownerWindowId) {
         final Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (launch == null) return null;
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (ownerWindowId >= 0) {
+            launch.putExtra(MainActivity.EXTRA_FOCUS_WINDOW_ID, ownerWindowId);
+        }
         return PendingIntent.getActivity(this, 0, launch,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }

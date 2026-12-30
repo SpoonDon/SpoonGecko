@@ -138,6 +138,7 @@ public class MainActivity extends Activity
     static final String EXTRA_INITIAL_URL = "com.spoongecko.browser.INITIAL_URL";
     static final String EXTRA_OPEN_MODE = "com.spoongecko.browser.OPEN_MODE";
     static final String EXTRA_SOURCE_WINDOW_ID = "com.spoongecko.browser.SOURCE_WINDOW_ID";
+    static final String EXTRA_FOCUS_WINDOW_ID = "com.spoongecko.browser.FOCUS_WINDOW_ID";
     static final String EXTRA_INTERNAL_TOKEN = "com.spoongecko.browser.INTERNAL_TOKEN";
     static final String OPEN_MODE_HISTORY_DEFAULT = "history_default";
     static final String OPEN_MODE_NEW_TAB = "new_tab";
@@ -174,6 +175,7 @@ public class MainActivity extends Activity
     private static MainActivity translatorOwner;
     private static MainActivity extensionOwner;
     private final int windowId = NEXT_WINDOW_ID.getAndIncrement();
+    int getWindowId() { return windowId; }
     /** [WINDOW] Persistent storage key for secondary windows; null for the main window. */
     private String secondaryWindowKey;
 
@@ -786,6 +788,9 @@ public class MainActivity extends Activity
             handleShowAppUpdateIntent();
             return;
         }
+        if (focusWindowIfRequested(intent)) {
+            return;
+        }
         if (openInitialExtraUrl(intent, false)) {
             setIntent(intent);
             return;
@@ -793,6 +798,30 @@ public class MainActivity extends Activity
         if (linkFromIntent(intent) == null) return;
         setIntent(intent);
         openLinkFromIntent(intent);
+    }
+
+    private boolean focusWindowIfRequested(Intent intent) {
+        if (intent == null || !intent.hasExtra(EXTRA_FOCUS_WINDOW_ID)) return false;
+        final int targetId = intent.getIntExtra(EXTRA_FOCUS_WINDOW_ID, -1);
+        intent.removeExtra(EXTRA_FOCUS_WINDOW_ID);
+        if (targetId < 0 || targetId == windowId) return true;
+        final MainActivity target = findWindowById(targetId);
+        if (target == null) return true;
+        final int targetTaskId = target.getTaskId();
+        final android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        if (am != null) {
+            final List<android.app.ActivityManager.AppTask> tasks = am.getAppTasks();
+            if (tasks != null) {
+                for (android.app.ActivityManager.AppTask task : tasks) {
+                    final android.app.ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                    if (info != null && info.taskId == targetTaskId) {
+                        task.moveToFront();
+                        return true;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     private void handleShowAppUpdateIntent() {
