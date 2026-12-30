@@ -300,7 +300,15 @@ public final class BrowserDelegates {
                     }
                     // [DOWNLOAD] The page's own response is read directly, so cookies, POST results
                     // and blob: files all work. The old URL-only request is just the fallback.
-                    if (!host.onDownloadResponse(tab, response)) host.downloadFile(uri, mime, disposition);
+                    if (!host.onDownloadResponse(tab, response)) {
+                        if (!tab.isPrivate) {
+                            host.downloadFile(uri, mime, disposition);
+                        } else {
+                            DownloadCore.closeQuietly(response.body);
+                            android.widget.Toast.makeText(
+                                    activity, "Download could not start", android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    }
                 });
             }
 

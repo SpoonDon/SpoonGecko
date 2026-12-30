@@ -125,6 +125,10 @@ final class DownloadCore {
                 if (n == 0) continue;
                 out.write(buffer, 0, n);
                 done += n;
+                if (total > 0 && done > total) {
+                    if (!abortOnError) preservePartial = true;
+                    throw new IOException("The download exceeded expected size (" + done + " of " + total + " bytes)");
+                }
                 if (progress != null && throttle != null && throttle.shouldReport()) {
                     progress.onProgress(done, total);
                 }
@@ -138,6 +142,10 @@ final class DownloadCore {
             if (total > 0 && done < total) {
                 if (!abortOnError) preservePartial = true;
                 throw new IOException("The download ended early (" + done + " of " + total + " bytes)");
+            }
+            if (total > 0 && done > total) {
+                if (!abortOnError) preservePartial = true;
+                throw new IOException("The download exceeded expected size (" + done + " of " + total + " bytes)");
             }
             out.flush();
             out.close();

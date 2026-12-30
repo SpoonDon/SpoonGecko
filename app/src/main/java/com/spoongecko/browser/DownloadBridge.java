@@ -139,8 +139,12 @@ final class DownloadBridge {
         final Handler uiHandler = host.getUiHandler();
         final AtomicBoolean settled = new AtomicBoolean(false);
         final Runnable[] timeoutHolder = new Runnable[1];
+        final GeckoResult<?>[] fetchResultRef = new GeckoResult<?>[1];
         final Runnable timeoutTask = () -> {
             pendingDownloadProbeTimeouts.remove(timeoutHolder[0]);
+            if (fetchResultRef[0] != null) {
+                try { fetchResultRef[0].cancel(); } catch (Throwable ignored) {}
+            }
             if (settled.compareAndSet(false, true)) {
                 if (!host.isAlive() || !tabManager.getTabs().contains(tab)) {
                     result.complete(AllowOrDeny.DENY);
@@ -161,7 +165,9 @@ final class DownloadBridge {
             final int flags = tab.isPrivate
                     ? GeckoWebExecutor.FETCH_FLAGS_PRIVATE
                     : GeckoWebExecutor.FETCH_FLAGS_NONE;
-            exec.fetch(req.build(), flags).accept(resp -> {
+            final GeckoResult<WebResponse> fetchResult = exec.fetch(req.build(), flags);
+            fetchResultRef[0] = fetchResult;
+            fetchResult.accept(resp -> {
                 uiHandler.removeCallbacks(timeoutTask);
                 pendingDownloadProbeTimeouts.remove(timeoutTask);
                 if (!settled.compareAndSet(false, true)) {
@@ -205,7 +211,7 @@ final class DownloadBridge {
                 result.complete(AllowOrDeny.DENY);
                 if (!onDownloadResponse(tab, resp)) {
                     DownloadCore.closeQuietly(resp.body);
-                    downloadFile(resp.uri != null ? resp.uri : url, mime, disp);
+                    downloadFile(resp.uri != null ? resp.uri : url, mime, disp, tab.isPrivate);
                 }
                 host.restoreHomePanelIfActiveTabEmpty(tab);
             }, error -> {
@@ -244,12 +250,21 @@ final class DownloadBridge {
                     DownloadRequest.forUrl(url, referrer, isPrivate));
         } catch (RuntimeException e) {
             Log.w(TAG, "download engine could not start, using the fallback", e);
-            downloadFile(url, null, null);
+            downloadFile(url, null, null, isPrivate);
         }
         host.restoreHomePanelIfActiveTabEmpty(active);
     }
 
     void downloadFile(String url, String mime, String contentDisposition) {
+        downloadFile(url, mime, contentDisposition, false);
+    }
+
+    void downloadFile(String url, String mime, String contentDisposition, boolean isPrivate) {
+        if (isPrivate) {
+            android.widget.Toast.makeText(
+                    activity, "Download could not start", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
         final String webUrl = MainActivity.safeWebUrl(url);
         if (webUrl == null) return;
         try {

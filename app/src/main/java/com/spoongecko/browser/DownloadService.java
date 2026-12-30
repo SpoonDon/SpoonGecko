@@ -3,6 +3,7 @@ package com.spoongecko.browser;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -30,6 +31,28 @@ public final class DownloadService extends Service {
     private static int pendingId;
     private static Notification pendingNotification;
 
+    /** Receives Pause / Cancel / Retry notification actions without background-service start restrictions. */
+    public static final class ActionReceiver extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            final String action = intent.getAction();
+            if (action == null) return;
+            final long id = intent.getLongExtra(DownloadEngine.EXTRA_ID, -1L);
+            final DownloadEngine engine = DownloadEngine.get(context);
+            if (DownloadEngine.ACTION_PAUSE.equals(action)) {
+                engine.pause(id);
+            } else if (DownloadEngine.ACTION_CANCEL.equals(action)) {
+                engine.cancel(id);
+            } else if (DownloadEngine.ACTION_RETRY.equals(action)) {
+                engine.resumeOrRetry(ExtensionManager.ensureRuntime(context), id);
+            }
+            if (!engine.hasActiveJobs()) {
+                release();
+            }
+        }
+    }
+
     /** Makes {@code n} (posted under {@code id}) the foreground notification, starting the service if needed. */
     static void pin(Context ctx, int id, Notification n) {
         if (instance != null) {
@@ -48,6 +71,8 @@ public final class DownloadService extends Service {
 
     /** Nothing is downloading any more. */
     static void release() {
+        final DownloadEngine engine = DownloadEngine.getIfCreated();
+        if (engine != null && engine.hasActiveJobs()) return;
         pendingNotification = null;
         if (instance != null) instance.shutdown();
     }
@@ -63,7 +88,7 @@ public final class DownloadService extends Service {
         instance = this;
         final String action = intent == null ? null : intent.getAction();
         if (action != null) {
-            // Pause / Cancel / Retry buttons on a download notification.
+            // Legacy Pause / Cancel / Retry path for any existing PendingIntent.
             final DownloadEngine engine = DownloadEngine.get(this);
             final long id = intent.getLongExtra(DownloadEngine.EXTRA_ID, -1L);
             if (DownloadEngine.ACTION_PAUSE.equals(action)) engine.pause(id);
@@ -80,6 +105,15 @@ public final class DownloadService extends Service {
         final int id = pendingId;
         pendingNotification = null;
         if (n == null) {
+            final DownloadEngine engine = DownloadEngine.getIfCreated();
+            if (engine != null && engine.hasActiveJobs()) {
+                final int activeId = engine.firstPinnedNotificationId();
+                final Notification activeN = engine.firstPinnedNotification();
+                if (activeN != null) {
+                    promote(activeId, activeN);
+                    return START_NOT_STICKY;
+                }
+            }
             promote(id, DownloadEngine.get(this).placeholderNotification());
             shutdown();                 // everything finished before we got started
         } else {

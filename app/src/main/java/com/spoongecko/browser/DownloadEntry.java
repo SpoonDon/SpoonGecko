@@ -51,6 +51,7 @@ final class DownloadEntry {
     String contentUri;
     String localPath;
     String eTag;
+    String method;
     boolean resumable;
     boolean isPrivate;
     final long createdAt;
@@ -82,6 +83,7 @@ final class DownloadEntry {
         c.contentUri = contentUri;
         c.localPath = localPath;
         c.eTag = eTag;
+        c.method = method;
         c.isPrivate = isPrivate;
         c.updatedAt = updatedAt;
         return c;
@@ -143,6 +145,7 @@ final class DownloadEntry {
         if (contentUri != null) o.put("contentUri", contentUri);
         if (localPath != null) o.put("localPath", localPath);
         if (eTag != null) o.put("eTag", eTag);
+        if (method != null) o.put("method", method);
         o.put("resumable", resumable);
         o.put("createdAt", createdAt);
         o.put("updatedAt", updatedAt);
@@ -170,6 +173,7 @@ final class DownloadEntry {
         e.contentUri = o.has("contentUri") ? o.optString("contentUri", null) : null;
         e.localPath = o.has("localPath") ? o.optString("localPath", null) : null;
         e.eTag = o.has("eTag") ? o.optString("eTag", null) : null;
+        e.method = o.has("method") ? o.optString("method", null) : null;
         e.updatedAt = o.optLong("updatedAt", created);
         return e;
     }

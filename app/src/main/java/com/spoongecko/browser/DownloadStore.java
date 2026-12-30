@@ -77,6 +77,7 @@ final class DownloadStore {
         long storedNextId = 1;
         final List<DownloadEntry> out = new ArrayList<>();
         final Set<Long> liveIds = new HashSet<>();
+        boolean parsedOk = !storeFile.exists();
         if (storeFile.exists()) {
             try (FileInputStream in = new FileInputStream(storeFile)) {
                 final ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -113,11 +114,14 @@ final class DownloadStore {
                         out.add(entry);
                     }
                 }
+                parsedOk = true;
             } catch (Exception e) {
-                Log.w(TAG, "loading downloads history failed", e);
+                Log.w(TAG, "loading downloads history failed; keeping partial files", e);
             }
         }
-        pruneOrphanedPartFiles(liveIds);
+        if (parsedOk) {
+            pruneOrphanedPartFiles(liveIds);
+        }
         return new Loaded(Math.max(storedNextId, maxSeenId + 1), out);
     }
 
@@ -200,11 +204,13 @@ final class DownloadStore {
             try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
                 fos.write(data);
                 fos.flush();
+                try { fos.getFD().sync(); } catch (IOException ignored) {}
             }
             if (!tmpFile.renameTo(storeFile)) {
                 try (FileOutputStream fos = new FileOutputStream(storeFile)) {
                     fos.write(data);
                     fos.flush();
+                    try { fos.getFD().sync(); } catch (IOException ignored) {}
                 }
                 //noinspection ResultOfMethodCallIgnored
                 tmpFile.delete();

@@ -322,4 +322,34 @@ public class BrowserSettingsAndRoutingTest {
         pubPdf.delete();
         pubFolder.delete();
     }
+
+    @Test
+    public void downloadStore_corruptJsonPreservesPartFiles() throws Exception {
+        final DownloadStore store = new DownloadStore(ctx);
+        final java.io.File part = store.partFileFor(42L);
+        assertTrue(part.createNewFile() || part.exists());
+        final java.io.File storeFile = new java.io.File(ctx.getFilesDir(), "downloads_history.json");
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(storeFile)) {
+            fos.write("{not valid json".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        final DownloadStore.Loaded loaded = store.load();
+        assertTrue(loaded.entries.isEmpty());
+        assertTrue(part.exists());
+
+        part.delete();
+        storeFile.delete();
+    }
+
+    @Test
+    public void downloadEntry_persistsHttpMethod() throws Exception {
+        final DownloadEntry e = new DownloadEntry(
+                7L, "https://example.com/export", null, "application/pdf",
+                null, "export.pdf", 1024L, false, 123456L);
+        e.method = "POST";
+        final DownloadEntry parsed = DownloadEntry.fromJson(e.toJson());
+        assertNotNull(parsed);
+        assertEquals("POST", parsed.method);
+        assertEquals("POST", parsed.copy().method);
+    }
 }

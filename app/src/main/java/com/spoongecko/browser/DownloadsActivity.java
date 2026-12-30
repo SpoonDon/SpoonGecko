@@ -57,6 +57,8 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
     private Filter currentFilter = Filter.ALL;
     private final List<Dialog> activeDialogs = new ArrayList<>();
     private DownloadEntry pendingInstallEntry;
+    private Runnable activeDetailsRefresher;
+    private long activeDetailsEntryId = -1L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -107,8 +109,15 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         listView.setOnItemClickListener((parent, view, position, id) -> {
             final DownloadEntry item = adapter.getItem(position);
             if (item == null) return;
-            if (item.status == DownloadEntry.Status.COMPLETED && engine.isBackedFilePresent(item)) {
-                openEntryVerified(item);
+            if (item.status == DownloadEntry.Status.COMPLETED) {
+                engine.checkBackedFilePresentAsync(item, present -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (Boolean.TRUE.equals(present)) {
+                        openEntryVerified(item);
+                    } else {
+                        showDetailsDialog(item);
+                    }
+                });
             } else {
                 showDetailsDialog(item);
             }
@@ -174,11 +183,14 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
 
     private void openEntry(final DownloadEntry item) {
         if (item == null) return;
-        if (!engine.isBackedFilePresent(item)) {
-            Toast.makeText(this, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        openEntryVerified(item);
+        engine.checkBackedFilePresentAsync(item, present -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!Boolean.TRUE.equals(present)) {
+                Toast.makeText(this, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            openEntryVerified(item);
+        });
     }
 
     private void openEntryVerified(final DownloadEntry item) {
@@ -258,7 +270,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         int visibleCount = 0;
 
         for (DownloadEntry e : all) {
-            if (e.isPrivate && !e.status.isInProgressOrPaused()) continue;
+            if (e.isPrivate) continue;
             visibleCount++;
             if (e.status.isActive()) activeCount++;
             if (e.canPause()) activePausableCount++;
@@ -305,6 +317,9 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         }
 
         adapter.setData(filtered);
+        if (activeDetailsRefresher != null) {
+            activeDetailsRefresher.run();
+        }
     }
 
     private static void styleFilterChip(TextView v, boolean selected) {
@@ -405,124 +420,232 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         cancelBtn.setOnClickListener(v -> dialog.dismiss());
     }
 
-    private void showDetailsDialog(final DownloadEntry e) {
-        if (e == null || isFinishing() || isDestroyed()) return;
+    private void showDetailsDialog(final DownloadEntry initial) {
+        if (initial == null || isFinishing() || isDestroyed()) return;
+        final long entryId = initial.id;
         final LinearLayout content = dialogContent(20);
-        content.addView(text(e.fileName, 0xFFFFFFFF, 17, true));
+        final TextView titleView = text(initial.fileName, 0xFFFFFFFF, 17, true);
+        content.addView(titleView);
 
-        final TextView statusLine = text(statusText(e), statusColor(e), 12, true);
+        final TextView statusLine = text(statusText(initial), statusColor(initial), 12, true);
         statusLine.setPadding(0, dp(4), 0, dp(8));
         content.addView(statusLine);
 
-        addDetailRow(content, "Progress", progressDetails(e));
-        addDetailRow(content, "Source", e.hostLabel());
-        if (!e.url.isEmpty()) addDetailRow(content, "Address", e.url);
-        addDetailRow(content, "Type", e.mimeType);
-        addDetailRow(content, "Updated",
-                DateFormat.getMediumDateFormat(this).format(new Date(e.updatedAt))
-                        + " " + DateFormat.getTimeFormat(this).format(new Date(e.updatedAt)));
-        if (e.localPath != null && !e.localPath.isEmpty()) {
-            addDetailRow(content, "Saved path", e.localPath);
-        }
-        if (e.errorMessage != null && !e.errorMessage.isEmpty()) {
-            addDetailRow(content, "Error", e.errorMessage);
-        }
+        final TextView progressVal = addDetailRow(content, "Progress", progressDetails(initial));
+        addDetailRow(content, "Source", initial.hostLabel());
+        if (!initial.url.isEmpty()) addDetailRow(content, "Address", initial.url);
+        addDetailRow(content, "Type", initial.mimeType);
+        final TextView updatedVal = addDetailRow(content, "Updated", formatUpdated(initial));
+        final TextView pathLabel = text("Saved path", 0x66FFFFFF, 11, true);
+        pathLabel.setPadding(0, dp(6), 0, 0);
+        final TextView pathVal = text("", 0xCCFFFFFF, 12, false);
+        pathVal.setMaxLines(3);
+        pathVal.setEllipsize(TextUtils.TruncateAt.END);
+        content.addView(pathLabel);
+        content.addView(pathVal);
+        final TextView errLabel = text("Error", 0x66FFFFFF, 11, true);
+        errLabel.setPadding(0, dp(6), 0, 0);
+        final TextView errVal = text("", 0xCCFFFFFF, 12, false);
+        errVal.setMaxLines(3);
+        errVal.setEllipsize(TextUtils.TruncateAt.END);
+        content.addView(errLabel);
+        content.addView(errVal);
+
+        final LinearLayout actionsContainer = new LinearLayout(this);
+        actionsContainer.setOrientation(LinearLayout.VERTICAL);
+        content.addView(actionsContainer);
 
         final Dialog[] dialogRef = new Dialog[1];
+        final boolean[] filePresent = {false};
+        final DownloadEntry.Status[] lastStatus = {null};
+        final boolean[] lastCanPause = {false};
+        final boolean[] lastCanResume = {false};
+        final boolean[] lastCanRetry = {false};
+        final boolean[] lastCanCancel = {false};
+        final boolean[] lastFilePresent = {false};
 
-        if (e.status == DownloadEntry.Status.COMPLETED) {
-            final TextView openBtn = button("Open file", false);
-            openBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
-                openEntry(e);
-            });
-            content.addView(openBtn);
+        final Runnable rebuildActions = () -> {
+            final DownloadEntry cur = engine.getEntry(entryId);
+            if (cur == null || cur.isPrivate) {
+                if (dialogRef[0] != null && dialogRef[0].isShowing()) dialogRef[0].dismiss();
+                return;
+            }
+            actionsContainer.removeAllViews();
+            final boolean isCompleted = cur.status == DownloadEntry.Status.COMPLETED;
+            if (isCompleted) {
+                final TextView openBtn = button("Open file", false);
+                openBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    openEntry(cur);
+                });
+                actionsContainer.addView(openBtn);
 
-            final TextView shareBtn = button("Share file", false);
-            shareBtn.setOnClickListener(v -> {
+                final TextView shareBtn = button("Share file", false);
+                shareBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    engine.shareDownloadedFile(this, cur);
+                });
+                actionsContainer.addView(shareBtn);
+            }
+            if (cur.canPause()) {
+                final TextView pauseBtn = button("Pause", false);
+                pauseBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    engine.pause(cur.id);
+                });
+                actionsContainer.addView(pauseBtn);
+            } else if (cur.canResume()) {
+                final TextView resumeBtn = button("Resume", false);
+                resumeBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    ensureNotificationPermission();
+                    engine.resumeOrRetry(ExtensionManager.ensureRuntime(this), cur.id);
+                });
+                actionsContainer.addView(resumeBtn);
+            } else if (cur.canRetry()) {
+                final TextView retryBtn = button("Retry download", false);
+                retryBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    ensureNotificationPermission();
+                    engine.resumeOrRetry(ExtensionManager.ensureRuntime(this), cur.id);
+                });
+                actionsContainer.addView(retryBtn);
+            }
+            if (cur.canCancel()) {
+                final TextView cancelBtn = button("Cancel transfer", true);
+                cancelBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    engine.cancel(cur.id);
+                });
+                actionsContainer.addView(cancelBtn);
+            }
+            if (!cur.url.isEmpty()) {
+                final TextView copyBtn = button("Copy download URL", false);
+                copyBtn.setOnClickListener(v -> {
+                    PopupsController.copyToClipboard(this, cur.url);
+                    dialogRef[0].dismiss();
+                });
+                actionsContainer.addView(copyBtn);
+            }
+
+            final TextView removeHistoryBtn = button("Remove from list", false);
+            removeHistoryBtn.setOnClickListener(v -> {
                 dialogRef[0].dismiss();
-                engine.shareDownloadedFile(this, e);
+                showRemoveConfirmation(cur);
             });
-            content.addView(shareBtn);
+            actionsContainer.addView(removeHistoryBtn);
+
+            if (isCompleted && filePresent[0]) {
+                final TextView deleteFileBtn = button("Delete file from device", true);
+                deleteFileBtn.setOnClickListener(v -> {
+                    dialogRef[0].dismiss();
+                    trackDialog(BrowserDialogs.showGlassMessageDialog(
+                            this,
+                            getString(R.string.dl_delete_title),
+                            getString(R.string.dl_delete_message, cur.fileName),
+                            getString(R.string.action_delete),
+                            BrowserDialogs.BTN_DANGER,
+                            () -> engine.removeEntry(cur.id, true),
+                            getString(R.string.action_cancel),
+                            null,
+                            null));
+                });
+                actionsContainer.addView(deleteFileBtn);
+            }
+
+            final TextView closeBtn = button("Close", false);
+            closeBtn.setOnClickListener(v -> dialogRef[0].dismiss());
+            actionsContainer.addView(closeBtn);
+
+            lastStatus[0] = cur.status;
+            lastCanPause[0] = cur.canPause();
+            lastCanResume[0] = cur.canResume();
+            lastCanRetry[0] = cur.canRetry();
+            lastCanCancel[0] = cur.canCancel();
+            lastFilePresent[0] = filePresent[0];
+        };
+
+        final Runnable updateSnapshot = () -> {
+            final DownloadEntry cur = engine.getEntry(entryId);
+            if (cur == null || cur.isPrivate) {
+                if (dialogRef[0] != null && dialogRef[0].isShowing()) dialogRef[0].dismiss();
+                return;
+            }
+            titleView.setText(cur.fileName);
+            statusLine.setText(statusText(cur));
+            statusLine.setTextColor(statusColor(cur));
+            progressVal.setText(progressDetails(cur));
+            updatedVal.setText(formatUpdated(cur));
+            final boolean hasPath = cur.localPath != null && !cur.localPath.isEmpty();
+            pathLabel.setVisibility(hasPath ? View.VISIBLE : View.GONE);
+            pathVal.setVisibility(hasPath ? View.VISIBLE : View.GONE);
+            if (hasPath) pathVal.setText(cur.localPath);
+            final boolean hasErr = cur.errorMessage != null && !cur.errorMessage.isEmpty();
+            errLabel.setVisibility(hasErr ? View.VISIBLE : View.GONE);
+            errVal.setVisibility(hasErr ? View.VISIBLE : View.GONE);
+            if (hasErr) errVal.setText(cur.errorMessage);
+            final boolean stateChanged = lastStatus[0] != cur.status
+                    || lastCanPause[0] != cur.canPause()
+                    || lastCanResume[0] != cur.canResume()
+                    || lastCanRetry[0] != cur.canRetry()
+                    || lastCanCancel[0] != cur.canCancel()
+                    || lastFilePresent[0] != filePresent[0];
+            if (stateChanged) {
+                rebuildActions.run();
+                if (cur.status == DownloadEntry.Status.COMPLETED && !filePresent[0]) {
+                    engine.checkBackedFilePresentAsync(cur, present -> {
+                        if (isFinishing() || isDestroyed() || activeDetailsEntryId != entryId) return;
+                        if (Boolean.TRUE.equals(present) && !filePresent[0]) {
+                            filePresent[0] = true;
+                            rebuildActions.run();
+                        }
+                    });
+                }
+            }
+        };
+
+        activeDetailsEntryId = entryId;
+        activeDetailsRefresher = updateSnapshot;
+        updateSnapshot.run();
+        if (initial.status == DownloadEntry.Status.COMPLETED) {
+            engine.checkBackedFilePresentAsync(initial, present -> {
+                if (isFinishing() || isDestroyed() || activeDetailsEntryId != entryId) return;
+                filePresent[0] = Boolean.TRUE.equals(present);
+                if (filePresent[0] != lastFilePresent[0]) rebuildActions.run();
+            });
         }
-        if (e.canPause()) {
-            final TextView pauseBtn = button("Pause", false);
-            pauseBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
-                engine.pause(e.id);
-            });
-            content.addView(pauseBtn);
-        } else if (e.canResume()) {
-            final TextView resumeBtn = button("Resume", false);
-            resumeBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
-                ensureNotificationPermission();
-                engine.resumeOrRetry(ExtensionManager.ensureRuntime(this), e.id);
-            });
-            content.addView(resumeBtn);
-        } else if (e.canRetry()) {
-            final TextView retryBtn = button("Retry download", false);
-            retryBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
-                ensureNotificationPermission();
-                engine.resumeOrRetry(ExtensionManager.ensureRuntime(this), e.id);
-            });
-            content.addView(retryBtn);
-        }
-        if (e.canCancel()) {
-            final TextView cancelBtn = button("Cancel transfer", true);
-            cancelBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
-                engine.cancel(e.id);
-            });
-            content.addView(cancelBtn);
-        }
-        if (!e.url.isEmpty()) {
-            final TextView copyBtn = button("Copy download URL", false);
-            copyBtn.setOnClickListener(v -> {
-                PopupsController.copyToClipboard(this, e.url);
-                dialogRef[0].dismiss();
-            });
-            content.addView(copyBtn);
-        }
 
-        final TextView removeHistoryBtn = button("Remove from list", false);
-        removeHistoryBtn.setOnClickListener(v -> {
-            dialogRef[0].dismiss();
-            engine.removeEntry(e.id, false);
-        });
-        content.addView(removeHistoryBtn);
-
-        if (e.status == DownloadEntry.Status.COMPLETED && engine.isBackedFilePresent(e)) {
-            final TextView deleteFileBtn = button("Delete file from device", true);
-            deleteFileBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
-                trackDialog(BrowserDialogs.showGlassMessageDialog(
-                        this,
-                        getString(R.string.dl_delete_title),
-                        getString(R.string.dl_delete_message, e.fileName),
-                        getString(R.string.action_delete),
-                        BrowserDialogs.BTN_DANGER,
-                        () -> engine.removeEntry(e.id, true),
-                        getString(R.string.action_cancel),
-                        null,
-                        null));
+        final Dialog d = glassDialog(content);
+        dialogRef[0] = d;
+        if (d != null) {
+            d.setOnDismissListener(x -> {
+                activeDialogs.remove(d);
+                if (activeDetailsEntryId == entryId) {
+                    activeDetailsEntryId = -1L;
+                    activeDetailsRefresher = null;
+                }
             });
-            content.addView(deleteFileBtn);
         }
+    }
 
-        final TextView closeBtn = button("Close", false);
-        closeBtn.setOnClickListener(v -> dialogRef[0].dismiss());
-        content.addView(closeBtn);
-
-        dialogRef[0] = glassDialog(content);
+    private String formatUpdated(DownloadEntry e) {
+        return DateFormat.getMediumDateFormat(this).format(new Date(e.updatedAt))
+                + " " + DateFormat.getTimeFormat(this).format(new Date(e.updatedAt));
     }
 
     private void showRemoveConfirmation(DownloadEntry e) {
         if (e == null || isFinishing() || isDestroyed()) return;
-        final boolean hasFile = e.status == DownloadEntry.Status.COMPLETED
-                && engine.isBackedFilePresent(e);
+        if (e.status != DownloadEntry.Status.COMPLETED) {
+            showRemoveConfirmationResolved(e, false);
+            return;
+        }
+        engine.checkBackedFilePresentAsync(e, present -> {
+            if (isFinishing() || isDestroyed()) return;
+            showRemoveConfirmationResolved(e, Boolean.TRUE.equals(present));
+        });
+    }
 
+    private void showRemoveConfirmationResolved(DownloadEntry e, boolean hasFile) {
         final LinearLayout content = dialogContent(20);
         content.addView(BrowserDialogs.glassTitle(this, getString(R.string.dl_remove_title)));
 
@@ -567,7 +690,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         dialogRef[0] = glassDialog(content);
     }
 
-    private void addDetailRow(LinearLayout parent, String label, String value) {
+    private TextView addDetailRow(LinearLayout parent, String label, String value) {
         final TextView lbl = text(label, 0x66FFFFFF, 11, true);
         lbl.setPadding(0, dp(6), 0, 0);
         parent.addView(lbl);
@@ -575,6 +698,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         val.setMaxLines(3);
         val.setEllipsize(TextUtils.TruncateAt.END);
         parent.addView(val);
+        return val;
     }
 
     // ------------------------------------------------------------------
@@ -586,7 +710,7 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             case QUEUED: return "Queued";
             case RUNNING: return e.totalBytes > 0 ? e.progressPercent() + "%" : "Downloading";
             case PAUSED: return "Paused";
-            case SAVING: return "Saving\u2026";
+            case SAVING: return e.totalBytes > 0 ? "Saving\u2026 " + e.progressPercent() + "%" : "Saving\u2026";
             case COMPLETED: return "Completed";
             case FAILED: return "Failed";
             case CANCELLED: return "Cancelled";

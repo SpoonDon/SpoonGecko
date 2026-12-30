@@ -251,6 +251,11 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Handles Pause / Cancel / Retry actions from download notifications even when backgrounded. -->
+        <receiver
+            android:name=".DownloadService$ActionReceiver"
+            android:exported="false" />
+
         <!-- Handles the "Close all private tabs" action from the incognito notification. -->
         <receiver
             android:name=".IncognitoActionReceiver"

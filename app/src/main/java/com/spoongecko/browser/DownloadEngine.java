@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.service.notification.StatusBarNotification;
@@ -53,6 +54,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Persistent Download Manager engine: owns queued/active/paused/completed/failed records,
@@ -69,10 +71,14 @@ final class DownloadEngine {
     static final String ACTION_RETRY = "com.spoongecko.browser.action.DOWNLOAD_RETRY";
     static final String EXTRA_ID = "download_id";
 
-    private static final int PROGRESS_BASE = 0x6000;
-    private static final int DONE_BASE = 0x6800;
-    private static final int ID_MASK = 0x7FF;
+    private static final int PROGRESS_BASE = 0x100000;
+    private static final int DONE_BASE = 0x120000;
+    private static final int ID_MASK = 0x0FFFF;
+    private static final int MANAGER_PI_CODE = 0x140000;
+    private static final int ACTION_BASE = 0x200000;
     private static final int MAX_PARALLEL = 3;
+    private static final int MAX_IN_MEMORY_ENTRIES = 250;
+    private static final long MAX_RETRY_BODY_BYTES = 1024L * 1024L;
     private static final long WAKE_TIMEOUT_MS = 3L * 60 * 60 * 1000;
     private static final long PROGRESS_INTERVAL_MS = 500;
     private static final long PERSIST_INTERVAL_MS = 3000;
@@ -125,7 +131,7 @@ final class DownloadEngine {
             this.request = request;
             this.runtime = runtime;
             this.stream = request != null ? request.stream : null;
-            this.lastSpeedTimeMs = System.currentTimeMillis();
+            this.lastSpeedTimeMs = SystemClock.elapsedRealtime();
             this.lastSpeedBytes = entry.bytesDone;
             this.lastPersistMs = this.lastSpeedTimeMs;
         }
@@ -238,6 +244,16 @@ final class DownloadEngine {
         }
     }
 
+    int firstPinnedNotificationId() {
+        final ActiveJob j = firstRunningJob();
+        return j != null ? PROGRESS_BASE + (int) (j.entry.id & ID_MASK) : PROGRESS_BASE;
+    }
+
+    Notification firstPinnedNotification() {
+        final ActiveJob j = firstRunningJob();
+        return j != null ? buildProgress(j.entry) : null;
+    }
+
     private boolean isCurrentJob(ActiveJob job) {
         return job != null && activeJobs.get(job.entry.id) == job;
     }
@@ -287,9 +303,11 @@ final class DownloadEngine {
         final DownloadEntry entry = new DownloadEntry(
                 id, request.url, request.referrer, mime, request.dispositionHint,
                 name, request.length, resumable, now);
+        entry.method = request.method != null ? request.method.toUpperCase(Locale.ROOT) : null;
         entry.isPrivate = request.isPrivate;
         entries.put(id, entry);
-        if (request.stream == null) {
+        final boolean smallBody = request.body == null || request.body.remaining() <= MAX_RETRY_BODY_BYTES;
+        if (request.stream == null && smallBody) {
             retryRequests.put(id, request.copyForRetry());
         }
         if (observer != null) observers.put(id, observer);
@@ -353,6 +371,10 @@ final class DownloadEngine {
         entry.updatedAt = System.currentTimeMillis();
 
         final DownloadRequest saved = retryRequests.get(id);
+        if (entry.method != null && !"GET".equalsIgnoreCase(entry.method) && saved == null) {
+            toast("Cannot retry this download after restart");
+            return;
+        }
         final DownloadRequest req = saved != null
                 ? saved.copyForRetry()
                 : DownloadRequest.forUrl(entry.url, entry.referrer, entry.isPrivate);
@@ -430,10 +452,18 @@ final class DownloadEngine {
         } else if (entry.status == DownloadEntry.Status.PAUSED) {
             cancel(id);
         }
-        if (deleteFile) {
-            deleteBackedFile(entry);
+        final DownloadEntry entryCopy = entry.copy();
+        try {
+            pool.execute(() -> {
+                if (deleteFile) {
+                    deleteBackedFile(entryCopy);
+                }
+                store.deletePartFile(id);
+            });
+        } catch (RuntimeException ignored) {
+            if (deleteFile) deleteBackedFile(entryCopy);
+            store.deletePartFile(id);
         }
-        store.deletePartFile(id);
         entries.remove(id);
         retryRequests.remove(id);
         observers.remove(id);
@@ -607,7 +637,7 @@ final class DownloadEngine {
             if (!isCurrentJob(next)) continue;
             next.entry.status = DownloadEntry.Status.RUNNING;
             next.entry.updatedAt = System.currentTimeMillis();
-            next.lastSpeedTimeMs = System.currentTimeMillis();
+            next.lastSpeedTimeMs = SystemClock.elapsedRealtime();
             next.lastSpeedBytes = next.entry.bytesDone;
             postProgress(next);
             pinIfNeeded(next);
@@ -752,10 +782,10 @@ final class DownloadEngine {
                         if (isPartial) {
                             final DownloadCore.ContentRange cr =
                                     DownloadCore.parseContentRange(header(resp.headers, "content-range"));
-                            if (cr == null || cr.start == existingBytes) {
+                            if (cr != null && cr.start == existingBytes) {
                                 append = true;
                                 initialDone = existingBytes;
-                                if (cr != null && cr.total > 0) {
+                                if (cr.total > 0) {
                                     totalLength = cr.total;
                                 } else if (contentLen > 0) {
                                     totalLength = existingBytes + contentLen;
@@ -763,11 +793,15 @@ final class DownloadEngine {
                                     totalLength = e.totalBytes;
                                 }
                             } else {
-                                // Unexpected range start: restart cleanly
-                                totalLength = cr.total > 0 ? cr.total : contentLen;
+                                // Missing, malformed, or mismatched Content-Range: restart cleanly
+                                totalLength = (cr != null && cr.total > 0) ? cr.total : contentLen;
                             }
                         } else {
                             totalLength = contentLen;
+                            final String acceptRanges = header(resp.headers, "accept-ranges");
+                            if (acceptRanges != null && "none".equalsIgnoreCase(acceptRanges.trim())) {
+                                e.resumable = false;
+                            }
                         }
 
                         final String mimeHint = header(resp.headers, "content-type");
@@ -786,7 +820,7 @@ final class DownloadEngine {
                         e.bytesDone = initialDone;
                         if (totalLength > 0) e.totalBytes = totalLength;
                         job.stream = resp.body;
-                        job.lastSpeedTimeMs = System.currentTimeMillis();
+                        job.lastSpeedTimeMs = SystemClock.elapsedRealtime();
                         job.lastSpeedBytes = initialDone;
                         try { resp.setReadTimeoutMillis(120_000); } catch (RuntimeException ignored) {}
                         postProgress(job);
@@ -797,7 +831,14 @@ final class DownloadEngine {
                                 e.fileName, e.mimeType);
                     },
                     error -> {
-                        if (isCurrentJob(job)) fail(job, describe(error));
+                        if (!isCurrentJob(job)) return;
+                        if (job.cancelled.get()) {
+                            finishCancelled(job);
+                        } else if (job.paused.get()) {
+                            finishPaused(job, existingBytes);
+                        } else {
+                            fail(job, describe(error));
+                        }
                     });
         } catch (RuntimeException ex) {
             fail(job, describe(ex));
@@ -833,11 +874,16 @@ final class DownloadEngine {
         try {
             final DownloadCore.Result r = DownloadCore.run(
                     in, sink, 0L, total, job.paused, job.cancelled, true,
-                    new DownloadCore.Throttle(PROGRESS_INTERVAL_MS, System::currentTimeMillis),
+                    new DownloadCore.Throttle(PROGRESS_INTERVAL_MS, SystemClock::elapsedRealtime),
                     (done, tot) -> main.post(() -> onProgress(job, done, tot)));
+            if (job.cancelled.get() || job.removed.get()) {
+                sink.abort();
+                main.post(() -> finishCancelled(job));
+                return;
+            }
             final Uri uri = sink.viewUri(app);
             final String localPath = sink.localPath();
-            main.post(() -> finishOk(job, r.finalName, r.bytes, uri, localPath));
+            main.post(() -> finishOk(job, r.finalName, r.bytes, uri, localPath, sink::abort));
         } catch (DownloadCore.CancelledException ex) {
             main.post(() -> finishCancelled(job));
         } catch (DownloadCore.PausedException ex) {
@@ -859,7 +905,7 @@ final class DownloadEngine {
         try {
             r = DownloadCore.run(
                     in, partSink, initialDone, total, job.paused, job.cancelled, false,
-                    new DownloadCore.Throttle(PROGRESS_INTERVAL_MS, System::currentTimeMillis),
+                    new DownloadCore.Throttle(PROGRESS_INTERVAL_MS, SystemClock::elapsedRealtime),
                     (done, tot) -> main.post(() -> onProgress(job, done, tot)));
         } catch (DownloadCore.PausedException ex) {
             main.post(() -> finishPaused(job, ex.bytesDone));
@@ -900,13 +946,25 @@ final class DownloadEngine {
             final AndroidSink dest = createSink(targetName, targetMime);
             final DownloadCore.Result saved;
             try (InputStream partIn = new FileInputStream(partFile)) {
-                saved = DownloadCore.run(partIn, dest, expectedBytes, job.cancelled, null, null);
+                saved = DownloadCore.run(
+                        partIn, dest, 0L, expectedBytes, null, job.cancelled, true,
+                        new DownloadCore.Throttle(PROGRESS_INTERVAL_MS, SystemClock::elapsedRealtime),
+                        (done, tot) -> main.post(() -> onSaveProgress(job, done, tot)));
+            }
+            if (job.cancelled.get() || job.removed.get()) {
+                dest.abort();
+                if (partFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                }
+                main.post(() -> finishCancelled(job));
+                return;
             }
             //noinspection ResultOfMethodCallIgnored
             partFile.delete();
             final Uri uri = dest.viewUri(app);
             final String localPath = dest.localPath();
-            main.post(() -> finishOk(job, saved.finalName, saved.bytes, uri, localPath));
+            main.post(() -> finishOk(job, saved.finalName, saved.bytes, uri, localPath, dest::abort));
         } catch (DownloadCore.CancelledException ex) {
             if (partFile.exists()) {
                 //noinspection ResultOfMethodCallIgnored
@@ -931,32 +989,49 @@ final class DownloadEngine {
     private void onProgress(ActiveJob job, long done, long total) {
         if (!isCurrentJob(job)) return;
         final DownloadEntry e = job.entry;
-        final long now = System.currentTimeMillis();
-        final long dt = now - job.lastSpeedTimeMs;
+        final long nowMono = SystemClock.elapsedRealtime();
+        final long dt = nowMono - job.lastSpeedTimeMs;
         if (dt >= 400) {
             final long deltaBytes = Math.max(0L, done - job.lastSpeedBytes);
             final long instantSpeed = (deltaBytes * 1000L) / dt;
             e.speedBytesPerSec = e.speedBytesPerSec == 0
                     ? instantSpeed
                     : (e.speedBytesPerSec * 2L + instantSpeed) / 3L;
-            job.lastSpeedTimeMs = now;
+            job.lastSpeedTimeMs = nowMono;
             job.lastSpeedBytes = done;
         }
         e.bytesDone = done;
         if (total > 0) e.totalBytes = total;
-        e.updatedAt = now;
+        e.updatedAt = System.currentTimeMillis();
         postProgress(job);
-        if (now - job.lastPersistMs >= PERSIST_INTERVAL_MS) {
-            job.lastPersistMs = now;
+        if (nowMono - job.lastPersistMs >= PERSIST_INTERVAL_MS) {
+            job.lastPersistMs = nowMono;
             persistAsync();
         }
         notifyObserver(e);
         notifyListeners();
     }
 
-    private void finishOk(ActiveJob job, String finalName, long finalBytes, Uri uri, String localPath) {
+    private void onSaveProgress(ActiveJob job, long done, long total) {
+        if (!isCurrentJob(job)) return;
         final DownloadEntry e = job.entry;
-        if (!activeJobs.remove(e.id, job)) return;
+        e.bytesDone = done;
+        if (total > 0) e.totalBytes = total;
+        e.updatedAt = System.currentTimeMillis();
+        postProgress(job);
+        notifyObserver(e);
+        notifyListeners();
+    }
+
+    private void finishOk(ActiveJob job, String finalName, long finalBytes, Uri uri, String localPath,
+                          Runnable abortIfDiscarded) {
+        final DownloadEntry e = job.entry;
+        if (!activeJobs.remove(e.id, job)) {
+            if (abortIfDiscarded != null) {
+                try { pool.execute(abortIfDiscarded); } catch (RuntimeException ignored) { abortIfDiscarded.run(); }
+            }
+            return;
+        }
         retryRequests.remove(e.id);
         leave(job);
 
@@ -984,6 +1059,7 @@ final class DownloadEngine {
             pumpQueue();
             return;
         }
+        pruneMemoryEntries();
         persistNow();
         notifyObserver(e);
         notifyListeners();
@@ -1033,6 +1109,22 @@ final class DownloadEngine {
         e.status = DownloadEntry.Status.FAILED;
         e.errorMessage = reason;
         e.updatedAt = System.currentTimeMillis();
+        if (e.isPrivate) {
+            notifyObserver(e);
+            store.deletePartFile(e.id);
+            entries.remove(e.id);
+            retryRequests.remove(e.id);
+            observers.remove(e.id);
+            if (nm != null) {
+                nm.cancel(PROGRESS_BASE + (int) (e.id & ID_MASK));
+                nm.cancel(DONE_BASE + (int) (e.id & ID_MASK));
+            }
+            notifyListeners();
+            toast("Download failed: " + reason);
+            pumpQueue();
+            return;
+        }
+        pruneMemoryEntries();
         persistNow();
         notifyObserver(e);
         notifyListeners();
@@ -1069,11 +1161,45 @@ final class DownloadEngine {
         e.status = DownloadEntry.Status.CANCELLED;
         e.errorMessage = null;
         e.updatedAt = System.currentTimeMillis();
+        if (e.isPrivate) {
+            notifyObserver(e);
+            entries.remove(e.id);
+            retryRequests.remove(e.id);
+            observers.remove(e.id);
+            if (nm != null) {
+                nm.cancel(PROGRESS_BASE + (int) (e.id & ID_MASK));
+                nm.cancel(DONE_BASE + (int) (e.id & ID_MASK));
+            }
+            notifyListeners();
+            toast("Download cancelled");
+            pumpQueue();
+            return;
+        }
+        pruneMemoryEntries();
         persistNow();
         notifyObserver(e);
         notifyListeners();
         toast("Download cancelled");
         pumpQueue();
+    }
+
+    private void pruneMemoryEntries() {
+        while (entries.size() > MAX_IN_MEMORY_ENTRIES) {
+            DownloadEntry oldest = null;
+            for (DownloadEntry candidate : entries.values()) {
+                if (candidate == null || candidate.status.isInProgressOrPaused()) continue;
+                final long candTs = candidate.updatedAt > 0L ? candidate.updatedAt : candidate.createdAt;
+                final long oldTs = oldest == null ? Long.MAX_VALUE
+                        : (oldest.updatedAt > 0L ? oldest.updatedAt : oldest.createdAt);
+                if (oldest == null || candTs < oldTs) {
+                    oldest = candidate;
+                }
+            }
+            if (oldest == null) break;
+            entries.remove(oldest.id);
+            retryRequests.remove(oldest.id);
+            observers.remove(oldest.id);
+        }
     }
 
     private void leave(ActiveJob job) {
@@ -1156,7 +1282,7 @@ final class DownloadEngine {
         if (e.status == DownloadEntry.Status.QUEUED) {
             text = "Queued";
         } else if (e.status == DownloadEntry.Status.SAVING) {
-            text = "Saving to Downloads\u2026";
+            text = known ? "Saving to Downloads\u2026 " + percent + "%" : "Saving to Downloads\u2026";
         } else if (known) {
             final String speed = e.speedBytesPerSec > 0
                     ? " \u00b7 " + Formatter.formatShortFileSize(app, e.speedBytesPerSec) + "/s"
@@ -1180,7 +1306,17 @@ final class DownloadEngine {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
-                .setProgress(known ? 100 : 0, percent, !known || e.status == DownloadEntry.Status.QUEUED);
+                .setProgress(known ? 100 : 0, percent,
+                        !known || e.status == DownloadEntry.Status.QUEUED);
+        if (e.isPrivate) {
+            b.setVisibility(Notification.VISIBILITY_PRIVATE);
+            b.setPublicVersion(new Notification.Builder(app, CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Downloading file")
+                    .setOngoing(true)
+                    .setShowWhen(false)
+                    .build());
+        }
         if (e.canPause()) {
             b.addAction(action(android.R.drawable.ic_media_pause, "Pause", ACTION_PAUSE, e.id));
         }
@@ -1192,12 +1328,17 @@ final class DownloadEngine {
     }
 
     private Notification.Action action(int iconRes, String title, String action, long id) {
-        final Intent i = new Intent(app, DownloadService.class).setAction(action).putExtra(EXTRA_ID, id);
+        final Intent i = new Intent(app, DownloadService.ActionReceiver.class)
+                .setAction(action)
+                .putExtra(EXTRA_ID, id);
         final int op;
         if (ACTION_CANCEL.equals(action)) op = 1;
         else if (ACTION_RETRY.equals(action)) op = 2;
         else op = 3;
-        final PendingIntent pi = PendingIntent.getService(app, (int) ((id & 0xFFFF) * 4 + op), i,
+        final PendingIntent pi = PendingIntent.getBroadcast(
+                app,
+                ACTION_BASE + (int) ((id & 0xFFFF) * 4 + op),
+                i,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Action.Builder(Icon.createWithResource(app, iconRes), title, pi).build();
     }
@@ -1205,7 +1346,7 @@ final class DownloadEngine {
     private PendingIntent managerPendingIntent() {
         final Intent i = new Intent(app, DownloadsActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        return PendingIntent.getActivity(app, 0x67FF, i,
+        return PendingIntent.getActivity(app, MANAGER_PI_CODE, i,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
@@ -1278,6 +1419,23 @@ final class DownloadEngine {
             return pfd != null;
         } catch (Exception ex) {
             return false;
+        }
+    }
+
+    void checkBackedFilePresentAsync(DownloadEntry e, Consumer<Boolean> callback) {
+        if (callback == null) return;
+        final DownloadEntry copy = e != null ? e.copy() : null;
+        if (copy == null) {
+            main.post(() -> callback.accept(Boolean.FALSE));
+            return;
+        }
+        try {
+            pool.execute(() -> {
+                final boolean present = isBackedFilePresent(copy);
+                main.post(() -> callback.accept(present));
+            });
+        } catch (RuntimeException ignored) {
+            main.post(() -> callback.accept(Boolean.FALSE));
         }
     }
 

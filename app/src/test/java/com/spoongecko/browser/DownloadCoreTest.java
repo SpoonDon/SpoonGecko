@@ -120,6 +120,25 @@ public class DownloadCoreTest {
     }
 
     @Test
+    public void run_overLengthStreamRespectsAbortOnErrorFlag() {
+        final MemorySink abortSink = new MemorySink();
+        try {
+            DownloadCore.run(new ByteArrayInputStream(new byte[]{1, 2, 3, 4, 5}), abortSink, 0L, 3L, null, null, true, null, null);
+            fail("Expected IOException for over-length stream");
+        } catch (IOException expected) {
+            assertEquals(1, abortSink.aborts);
+        }
+
+        final MemorySink keepSink = new MemorySink();
+        try {
+            DownloadCore.run(new ByteArrayInputStream(new byte[]{1, 2, 3, 4, 5}), keepSink, 0L, 3L, null, null, false, null, null);
+            fail("Expected IOException for over-length stream");
+        } catch (IOException expected) {
+            assertEquals(0, keepSink.aborts);
+        }
+    }
+
+    @Test
     public void parseContentRange_parsesValidAndRejectsInvalidHeaders() {
         final DownloadCore.ContentRange full = DownloadCore.parseContentRange("bytes 100-199/1000");
         assertNotNull(full);
