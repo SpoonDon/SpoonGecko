@@ -34,7 +34,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
@@ -156,6 +158,8 @@ public final class ExtensionManager {
     private WebExtension dropHelperExtension;
     private boolean installingDropHelper = false;
     private boolean staleTempXpiCleaned = false;
+    private boolean updateCheckInProgress = false;
+    private final List<UpdateSummaryCallback> pendingUpdateCallbacks = new ArrayList<>();
     private Host host;
     private Activity currentActivity;
     private Activity pendingPopupActivity;
@@ -710,41 +714,46 @@ public final class ExtensionManager {
 
     /** Checks every installed extension for updates, one after another. */
     public void checkForUpdatesAll(final UpdateSummaryCallback callback) {
-        final WebExtensionController c = controller;
-        if (c == null) {
-            if (callback != null) callback.onUpdateCheckFinished(0, 0, 0);
-            return;
-        }
-        c.list().accept(extensions -> {
-            final List<WebExtension> snapshot = new ArrayList<>();
-            if (extensions != null) {
-                for (WebExtension ext : extensions) {
-                    if (ext != null && !ext.isBuiltIn && !DROP_HELPER_ID.equals(ext.id)) {
-                        snapshot.add(ext);
+        runOnMain(() -> {
+            final WebExtensionController c = controller;
+            if (c == null) {
+                if (callback != null) callback.onUpdateCheckFinished(0, 0, 0);
+                return;
+            }
+            if (callback != null) pendingUpdateCallbacks.add(callback);
+            if (updateCheckInProgress) return;
+            updateCheckInProgress = true;
+            c.list().accept(extensions -> {
+                final List<WebExtension> snapshot = new ArrayList<>();
+                if (extensions != null) {
+                    for (WebExtension ext : extensions) {
+                        if (ext != null && !ext.isBuiltIn && !DROP_HELPER_ID.equals(ext.id)) {
+                            snapshot.add(ext);
+                        }
                     }
                 }
-            }
-            updateNext(c, snapshot, 0, 0, 0, callback);
-        }, error -> {
-            Log.w(TAG, "listing extensions for update failed", error);
-            if (callback != null) callback.onUpdateCheckFinished(0, 0, 0);
+                updateNext(c, snapshot, 0, 0, 0);
+            }, error -> {
+                Log.w(TAG, "listing extensions for update failed", error);
+                finishUpdateCheck(0, 0, 0);
+            });
         });
     }
 
     private void updateNext(final WebExtensionController c, final List<WebExtension> list,
-                            final int index, final int updated, final int failed,
-                            final UpdateSummaryCallback callback) {
+                            final int index, final int updated, final int failed) {
         if (index >= list.size()) {
-            if (appContext != null) {
+            final boolean allFailed = !list.isEmpty() && updated == 0 && failed >= list.size();
+            if (appContext != null && !allFailed) {
                 prefs().edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply();
             }
             refresh();   // also notifies listeners
-            if (callback != null) callback.onUpdateCheckFinished(updated, failed, list.size());
+            finishUpdateCheck(updated, failed, list.size());
             return;
         }
         final WebExtension ext = list.get(index);
         if (ext.isBuiltIn) {
-            updateNext(c, list, index + 1, updated, failed, callback);
+            updateNext(c, list, index + 1, updated, failed);
             return;
         }
         c.update(ext).accept(res -> {
@@ -752,11 +761,22 @@ public final class ExtensionManager {
                 attachDelegates(res);
                 toast(displayName(res) + " updated" + versionSuffix(res));
             }
-            updateNext(c, list, index + 1, res != null ? updated + 1 : updated, failed, callback);
+            updateNext(c, list, index + 1, res != null ? updated + 1 : updated, failed);
         }, error -> {
             Log.w(TAG, "update failed for " + ext.id, error);
-            updateNext(c, list, index + 1, updated, failed + 1, callback);
+            updateNext(c, list, index + 1, updated, failed + 1);
         });
+    }
+
+    private void finishUpdateCheck(int updated, int failed, int checked) {
+        updateCheckInProgress = false;
+        final List<UpdateSummaryCallback> callbacks = new ArrayList<>(pendingUpdateCallbacks);
+        pendingUpdateCallbacks.clear();
+        for (UpdateSummaryCallback cb : callbacks) {
+            if (cb != null) {
+                try { cb.onUpdateCheckFinished(updated, failed, checked); } catch (Exception ignored) {}
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -791,12 +811,16 @@ public final class ExtensionManager {
         try {
             WorkManager wm = WorkManager.getInstance(c);
             if (isAutoUpdateEnabled()) {
+                Constraints constraints = new Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build();
                 PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
                         ExtensionUpdateWorker.class,
                         BACKGROUND_CHECK_PERIOD_HOURS, TimeUnit.HOURS)
+                        .setConstraints(constraints)
                         .build();
                 wm.enqueueUniquePeriodicWork(UNIQUE_WORK_NAME,
-                        ExistingPeriodicWorkPolicy.KEEP, request);
+                        ExistingPeriodicWorkPolicy.UPDATE, request);
             } else {
                 wm.cancelUniqueWork(UNIQUE_WORK_NAME);
             }
@@ -862,13 +886,54 @@ public final class ExtensionManager {
         }
     }
 
+    private void removeInstallUrl(String id) {
+        if (id == null || appContext == null) return;
+        try {
+            final SharedPreferences sp = prefs();
+            final String raw = sp.getString(KEY_INSTALL_URLS, null);
+            if (raw == null || raw.isEmpty()) return;
+            final JSONObject map = new JSONObject(raw);
+            if (map.has(id)) {
+                map.remove(id);
+                sp.edit().putString(KEY_INSTALL_URLS, map.toString()).apply();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "removeInstallUrl failed", e);
+        }
+    }
+
     /** Reinstalls the extensions from a backup, restoring the enabled state. */
     public void restoreFromBackup(final JSONArray entries, final RestoreSummaryCallback callback) {
-        if (controller == null) {
+        if (entries == null) {
+            if (callback != null) callback.onRestoreFinished(0, 0, "");
+            return;
+        }
+        final WebExtensionController c = controller;
+        if (c == null) {
             if (callback != null) callback.onRestoreFinished(0, 0, "Extensions not initialised");
             return;
         }
-        restoreNext(entries, 0, 0, 0, "", callback);
+        c.list().accept(extensions -> {
+            if (extensions != null) {
+                installed.clear();
+                for (WebExtension ext : extensions) {
+                    if (ext == null) continue;
+                    if (DROP_HELPER_ID.equals(ext.id)) {
+                        dropHelperExtension = ext;
+                        continue;
+                    }
+                    if (!ext.isBuiltIn) {
+                        installed.put(ext.id, ext);
+                        attachDelegates(ext);
+                    }
+                }
+                pruneRemovedExtensionActions();
+            }
+            restoreNext(entries, 0, 0, 0, "", callback);
+        }, error -> {
+            Log.w(TAG, "listing extensions before restore failed", error);
+            restoreNext(entries, 0, 0, 0, "", callback);
+        });
     }
 
     private void restoreNext(final JSONArray entries, final int index, final int restored,
@@ -1010,47 +1075,49 @@ public final class ExtensionManager {
     private final WebExtensionController.ExtensionProcessDelegate extensionProcessDelegate =
             new WebExtensionController.ExtensionProcessDelegate() {
         @Override public void onDisabledProcessSpawning() {
-            Activity activity = currentActivity;
-            if (!isUiAvailable(activity)) {
-                activity = MainActivity.getTopActiveWindow();
-            }
-            if (!isUiAvailable(activity) || controller == null) return;
-            LinearLayout content = dialogContent(activity, 20);
-            TextView title = new TextView(activity);
-            title.setText("Extensions disabled");
-            title.setTextColor(0xFFFFFFFF);
-            title.setTextSize(17);
-            title.setTypeface(title.getTypeface(), Typeface.BOLD);
-            title.setGravity(Gravity.CENTER);
-            content.addView(title);
-            TextView msg = new TextView(activity);
-            msg.setText("The extension process was disabled after repeated crashes. "
-                    + "Re-enable extensions?");
-            msg.setTextColor(0xB3FFFFFF);
-            msg.setTextSize(13);
-            msg.setPadding(0, dp(activity, 8), 0, 0);
-            content.addView(msg);
+            runOnMain(() -> {
+                Activity activity = currentActivity;
+                if (!isUiAvailable(activity)) {
+                    activity = MainActivity.getTopActiveWindow();
+                }
+                if (!isUiAvailable(activity) || controller == null) return;
+                LinearLayout content = dialogContent(activity, 20);
+                TextView title = new TextView(activity);
+                title.setText("Extensions disabled");
+                title.setTextColor(0xFFFFFFFF);
+                title.setTextSize(17);
+                title.setTypeface(title.getTypeface(), Typeface.BOLD);
+                title.setGravity(Gravity.CENTER);
+                content.addView(title);
+                TextView msg = new TextView(activity);
+                msg.setText("The extension process was disabled after repeated crashes. "
+                        + "Re-enable extensions?");
+                msg.setTextColor(0xB3FFFFFF);
+                msg.setTextSize(13);
+                msg.setPadding(0, dp(activity, 8), 0, 0);
+                content.addView(msg);
 
-            TextView reenable = dialogButton(activity, "Re-enable", false);
-            TextView keep = dialogButton(activity, "Keep disabled", true);
-            LinearLayout row = new LinearLayout(activity);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
-            lp1.topMargin = dp(activity, 12);
-            lp1.setMarginEnd(dp(activity, 4));
-            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
-            lp2.topMargin = dp(activity, 12);
-            lp2.setMarginStart(dp(activity, 4));
-            row.addView(reenable, lp1);
-            row.addView(keep, lp2);
-            content.addView(row);
+                TextView reenable = dialogButton(activity, "Re-enable", false);
+                TextView keep = dialogButton(activity, "Keep disabled", true);
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
+                lp1.topMargin = dp(activity, 12);
+                lp1.setMarginEnd(dp(activity, 4));
+                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(activity, 48), 1f);
+                lp2.topMargin = dp(activity, 12);
+                lp2.setMarginStart(dp(activity, 4));
+                row.addView(reenable, lp1);
+                row.addView(keep, lp2);
+                content.addView(row);
 
-            final Dialog dialog = glassDialog(activity, content);
-            reenable.setOnClickListener(v -> {
-                dialog.dismiss();
-                try { controller.enableExtensionProcessSpawning(); } catch (Exception ignored) {}
+                final Dialog dialog = glassDialog(activity, content);
+                reenable.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    try { controller.enableExtensionProcessSpawning(); } catch (Exception ignored) {}
+                });
+                keep.setOnClickListener(v -> dialog.dismiss());
             });
-            keep.setOnClickListener(v -> dialog.dismiss());
         }
     };
 
@@ -1297,6 +1364,7 @@ public final class ExtensionManager {
     private void removeExtensionState(String id) {
         if (id == null) return;
         installed.remove(id);
+        removeInstallUrl(id);
         toolbarActions.remove(id);
         defaultBrowserActions.remove(id);
         defaultPageActions.remove(id);
@@ -2308,6 +2376,7 @@ public final class ExtensionManager {
     }
 
     public static String installErrorText(Throwable error) {
+        if (error == null) return "unknown error";
         if (error instanceof WebExtension.InstallException) {
             switch (((WebExtension.InstallException) error).code) {
                 case WebExtension.InstallException.ErrorCodes.ERROR_NETWORK_FAILURE:

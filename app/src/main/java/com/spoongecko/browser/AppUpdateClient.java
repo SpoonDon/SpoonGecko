@@ -311,7 +311,7 @@ final class AppUpdateClient {
         }
     }
 
-    private static int scoreApkAsset(String fileName, String[] deviceAbis) {
+    static int scoreApkAsset(String fileName, String[] deviceAbis) {
         final String lower = fileName.toLowerCase(Locale.ROOT);
         int score = 100;
         if (lower.contains("unsigned")) score -= 80;
@@ -321,7 +321,7 @@ final class AppUpdateClient {
         if (deviceAbis != null) {
             for (int i = 0; i < deviceAbis.length; i++) {
                 final String abi = deviceAbis[i] == null ? "" : deviceAbis[i].toLowerCase(Locale.ROOT);
-                if (!abi.isEmpty() && lower.contains(abi)) {
+                if (!abi.isEmpty() && matchesAbiToken(lower, abi)) {
                     score += (50 - i * 10);
                     mentionsKnownAbi = true;
                     break;
@@ -330,7 +330,7 @@ final class AppUpdateClient {
         }
         if (!mentionsKnownAbi) {
             if (lower.contains("arm64-v8a") || lower.contains("armeabi-v7a")
-                    || lower.contains("x86_64") || lower.contains("x86")) {
+                    || lower.contains("x86_64") || matchesAbiToken(lower, "x86")) {
                 score -= 30;
             } else {
                 // Universal / single-ABI release APK such as SpoonGecko-v1.2.3.apk
@@ -338,6 +338,35 @@ final class AppUpdateClient {
             }
         }
         return score;
+    }
+
+    static boolean matchesAbiToken(String lowerName, String abi) {
+        if (lowerName == null || abi == null || abi.isEmpty()) return false;
+        int from = 0;
+        while (true) {
+            final int idx = lowerName.indexOf(abi, from);
+            if (idx < 0) return false;
+            final boolean startOk = idx == 0 || !isAsciiAlphaNum(lowerName.charAt(idx - 1));
+            final int after = idx + abi.length();
+            final boolean endOk = after >= lowerName.length() || !isAsciiAlphaNum(lowerName.charAt(after));
+            boolean is64BitSuffix = false;
+            if (startOk && endOk && "x86".equals(abi) && after + 3 <= lowerName.length()) {
+                final char sep = lowerName.charAt(after);
+                if ((sep == '_' || sep == '-')
+                        && lowerName.startsWith("64", after + 1)
+                        && (after + 3 >= lowerName.length() || !isAsciiAlphaNum(lowerName.charAt(after + 3)))) {
+                    is64BitSuffix = true;
+                }
+            }
+            if (startOk && endOk && !is64BitSuffix) {
+                return true;
+            }
+            from = idx + 1;
+        }
+    }
+
+    private static boolean isAsciiAlphaNum(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     }
 
     static boolean isHttpsUrl(String url) {
@@ -527,7 +556,8 @@ final class AppUpdateClient {
             if (downloaded <= 0L) {
                 return ApkDownloadResult.error("Downloaded update file is empty");
             }
-            if (contentLength > 0L && downloaded != contentLength) {
+            final long expectedBytes = contentLength > 0L ? contentLength : expectedSizeBytes;
+            if (expectedBytes > 0L && downloaded != expectedBytes) {
                 return ApkDownloadResult.error("Incomplete update download");
             }
             if (progressListener != null) {

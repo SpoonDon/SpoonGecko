@@ -35,8 +35,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -65,6 +67,9 @@ public class ExtensionsActivity extends Activity {
     private int sourceWindowId = -1;
     private Adapter adapter;
     private TextView autoButton;
+    private TextView checkButton;
+    private boolean checkingUpdates = false;
+    private final Set<String> togglingIds = new HashSet<>();
     private final List<Dialog> activeDialogs = new ArrayList<>();   // [M8]
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "spoongecko-ext-io");
@@ -96,14 +101,22 @@ public class ExtensionsActivity extends Activity {
         ImageButton add = findViewById(R.id.btn_ext_add);
         add.setOnClickListener(v -> showInstallDialog());
 
-        TextView check = findViewById(R.id.btn_ext_check);
-        check.setOnClickListener(v -> {
+        checkButton = findViewById(R.id.btn_ext_check);
+        checkButton.setOnClickListener(v -> {
+            if (checkingUpdates) return;
+            checkingUpdates = true;
+            checkButton.setEnabled(false);
+            checkButton.setAlpha(0.55f);
             toast("Checking for updates…");
-            em.checkForUpdatesAll((updated, failed, checked) -> {
+            em.checkForUpdatesAll((updated, failed, checked) -> runOnUiThread(() -> {
+                checkingUpdates = false;
+                if (isFinishing() || isDestroyed()) return;
+                checkButton.setEnabled(true);
+                checkButton.setAlpha(1f);
                 if (updated > 0) toast(updated + " of " + checked + " extension(s) updated");
                 else if (failed > 0) toast("Updates failed for " + failed + " extension(s)");
                 else toast("All extensions are up to date");
-            });
+            }));
         });
 
         TextView backup = findViewById(R.id.btn_ext_backup);
@@ -311,6 +324,7 @@ public class ExtensionsActivity extends Activity {
         state.setPadding(0, dp(10), 0, 0);
         content.addView(state);
 
+        final WebExtension[] currentExt = {ext};
         if (ext.metaData != null && !"not_allowed".equalsIgnoreCase(ext.metaData.incognito)) {
             LinearLayout pbRow = new LinearLayout(this);
             pbRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -332,10 +346,12 @@ public class ExtensionsActivity extends Activity {
             final android.widget.CompoundButton.OnCheckedChangeListener[] pbListener = new android.widget.CompoundButton.OnCheckedChangeListener[1];
             pbListener[0] = (btn, isChecked) -> {
                 pbSwitch.setEnabled(false);
-                em.setAllowedInPrivateBrowsing(ext, isChecked, updated -> runOnUiThread(() -> {
+                em.setAllowedInPrivateBrowsing(currentExt[0], isChecked, updated -> runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         pbSwitch.setEnabled(true);
-                        if (updated == null) {
+                        if (updated != null) {
+                            currentExt[0] = updated;
+                        } else {
                             pbSwitch.setOnCheckedChangeListener(null);
                             pbSwitch.setChecked(!isChecked);
                             pbSwitch.setOnCheckedChangeListener(pbListener[0]);
@@ -371,20 +387,23 @@ public class ExtensionsActivity extends Activity {
 
         update.setOnClickListener(v -> {
             dialog.dismiss();
-            em.updateExtension(ext, null);
-        });        
+            em.updateExtension(currentExt[0], null);
+        });
         if (options != null) options.setOnClickListener(v -> {
             dialog.dismiss();
-            openBrowserTabAndFinish(ext.metaData.optionsPageUrl);
+            final WebExtension latest = currentExt[0];
+            if (latest.metaData != null) openBrowserTabAndFinish(latest.metaData.optionsPageUrl);
         });
         if (homepage != null) homepage.setOnClickListener(v -> {
             dialog.dismiss();
-            openBrowserTabAndFinish(ext.metaData.homepageUrl);
+            final WebExtension latest = currentExt[0];
+            if (latest.metaData != null) openBrowserTabAndFinish(latest.metaData.homepageUrl);
         });
         remove.setOnClickListener(v -> {
             dialog.dismiss();
+            final WebExtension target = currentExt[0];
             final LinearLayout confirmContent = dialogContent(20);
-            confirmContent.addView(text("Remove " + ExtensionManager.displayName(ext) + "?",
+            confirmContent.addView(text("Remove " + ExtensionManager.displayName(target) + "?",
                     0xFFFFFFFF, 17, true));
             final TextView msg = text("The extension and its data will be removed.",
                     0xB3FFFFFF, 13, false);
@@ -397,7 +416,7 @@ public class ExtensionsActivity extends Activity {
             final Dialog confirmDialog = glassDialog(confirmContent);
             confirmBtn.setOnClickListener(x -> {
                 confirmDialog.dismiss();
-                em.uninstall(ext, null);
+                em.uninstall(target, null);
             });
             cancelBtn.setOnClickListener(x -> confirmDialog.dismiss());
         });
@@ -757,10 +776,34 @@ public class ExtensionsActivity extends Activity {
                 }));
             }
 
+            final String extId = ext.id;
+            final boolean isToggling = extId != null && togglingIds.contains(extId);
+            h.toggle.setTag(extId);
             h.toggle.setOnCheckedChangeListener(null);
             h.toggle.setChecked(enabled);
-            h.toggle.setOnCheckedChangeListener((buttonView, isChecked) ->
-                    ExtensionManager.get().setExtensionEnabled(ext, isChecked, null));
+            h.toggle.setEnabled(!isToggling);
+            final android.widget.CompoundButton.OnCheckedChangeListener[] rowListener =
+                    new android.widget.CompoundButton.OnCheckedChangeListener[1];
+            rowListener[0] = (buttonView, isChecked) -> {
+                if (extId != null && togglingIds.contains(extId)) return;
+                if (extId != null) togglingIds.add(extId);
+                h.toggle.setEnabled(false);
+                ExtensionManager.get().setExtensionEnabled(ext, isChecked, updated -> runOnUiThread(() -> {
+                    if (extId != null) togglingIds.remove(extId);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (extId != null && extId.equals(h.toggle.getTag())) {
+                        h.toggle.setEnabled(true);
+                        if (updated == null) {
+                            h.toggle.setOnCheckedChangeListener(null);
+                            h.toggle.setChecked(!isChecked);
+                            h.toggle.setOnCheckedChangeListener(rowListener[0]);
+                        }
+                    } else {
+                        notifyDataSetChanged();
+                    }
+                }));
+            };
+            h.toggle.setOnCheckedChangeListener(rowListener[0]);
 
             return v;
         }

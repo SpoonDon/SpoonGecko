@@ -56,4 +56,21 @@ public class AppVersionTest {
         assertFalse(AppVersion.isNewer("not-a-version", "1.0.0"));
         assertTrue(AppVersion.isNewer("1.0.0", ""));
     }
+
+    @Test
+    public void matchesAbiToken_and_scoreApkAsset_doNotConfuseX86WithX86_64() {
+        assertFalse(AppUpdateClient.matchesAbiToken("spoongecko-x86_64.apk", "x86"));
+        assertFalse(AppUpdateClient.matchesAbiToken("spoongecko-x86-64.apk", "x86"));
+        assertTrue(AppUpdateClient.matchesAbiToken("spoongecko-x86_64.apk", "x86_64"));
+        assertTrue(AppUpdateClient.matchesAbiToken("spoongecko-x86-release.apk", "x86"));
+        assertTrue(AppUpdateClient.matchesAbiToken("spoongecko_x86.apk", "x86"));
+        assertTrue(AppUpdateClient.matchesAbiToken("spoongecko-arm64-v8a.apk", "arm64-v8a"));
+
+        final String[] x86Only = new String[]{"x86"};
+        final int x86Match = AppUpdateClient.scoreApkAsset("SpoonGecko-v1.0.0-x86.apk", x86Only);
+        final int universal = AppUpdateClient.scoreApkAsset("SpoonGecko-v1.0.0.apk", x86Only);
+        final int x64Mismatch = AppUpdateClient.scoreApkAsset("SpoonGecko-v1.0.0-x86_64.apk", x86Only);
+        assertTrue(x86Match > universal);
+        assertTrue(universal > x64Mismatch);
+    }
 }

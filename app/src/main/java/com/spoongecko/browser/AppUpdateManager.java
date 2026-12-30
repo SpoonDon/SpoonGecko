@@ -527,6 +527,7 @@ public final class AppUpdateManager {
             final Intent confirm = pendingConfirmIntent;
             pendingConfirmIntent = null;
             pendingInstallOnResume = false;
+            currentPhase = Phase.IDLE;
             cancelNotification(activity);
             launchConfirmIntentOrFallback(activity, confirm);
             return true;
@@ -558,12 +559,14 @@ public final class AppUpdateManager {
             final Intent confirm = pendingConfirmIntent;
             pendingConfirmIntent = null;
             pendingInstallOnResume = false;
+            currentPhase = Phase.IDLE;
             cancelNotification(activity);
             MAIN.post(() -> {
                 if (isActivityUsable(activity) && foregroundActivityResumed) {
                     launchConfirmIntentOrFallback(activity, confirm);
                 } else {
                     pendingConfirmIntent = confirm;
+                    currentPhase = Phase.AWAITING_USER_CONFIRM;
                 }
             });
             return;
@@ -748,7 +751,8 @@ public final class AppUpdateManager {
     private static boolean isStagedApkReadyOnDisk(Context ctx, AppUpdateClient.ReleaseInfo release) {
         if (ctx == null || release == null) return false;
         if (verifiedApkFile != null && verifiedApkFile.isFile()
-                && release.tagName.equals(verifiedApkTag)) {
+                && release.tagName.equals(verifiedApkTag)
+                && (release.apkSizeBytes <= 0L || verifiedApkFile.length() == release.apkSizeBytes)) {
             return true;
         }
         final File candidate = stagedApkFileForRelease(ctx, release);
@@ -1151,6 +1155,11 @@ public final class AppUpdateManager {
         if (!isActivityUsable(activity) || apkFile == null || !apkFile.isFile()) return;
         final Context appCtx = activity.getApplicationContext();
 
+        if (activeCancelFlag != null) {
+            activeCancelFlag.set(true);
+        }
+        final AtomicBoolean installCancelFlag = new AtomicBoolean(false);
+        activeCancelFlag = installCancelFlag;
         currentPhase = Phase.INSTALLING;
         lastStatusText = activity.getString(R.string.app_update_status_installing);
         fallbackUsedForCurrentInstall = false;
@@ -1159,11 +1168,14 @@ public final class AppUpdateManager {
         }
 
         DOWNLOAD_EXECUTOR.execute(() -> {
+            if (installCancelFlag.get() || activeCancelFlag != installCancelFlag) return;
             final boolean verifyStillValid = verifyApkMatchesInstalledApp(appCtx, apkFile);
+            if (installCancelFlag.get() || activeCancelFlag != installCancelFlag) return;
             if (!verifyStillValid) {
                 //noinspection ResultOfMethodCallIgnored
                 apkFile.delete();
                 MAIN.post(() -> {
+                    if (activeCancelFlag != installCancelFlag) return;
                     currentPhase = Phase.IDLE;
                     verifiedApkFile = null;
                     dismissProgressDialog();
@@ -1179,10 +1191,14 @@ public final class AppUpdateManager {
 
             try {
                 commitPackageInstallerSession(appCtx, apkFile);
-                MAIN.post(() -> armInstallCallbackWatchdog(appCtx, apkFile));
+                MAIN.post(() -> {
+                    if (activeCancelFlag != installCancelFlag) return;
+                    armInstallCallbackWatchdog(appCtx, apkFile);
+                });
             } catch (SecurityException se) {
                 Log.w(TAG, "PackageInstaller permission denied", se);
                 MAIN.post(() -> {
+                    if (activeCancelFlag != installCancelFlag) return;
                     dismissProgressDialog();
                     final Activity act = getUsableForegroundActivity();
                     if (act != null && !canRequestPackageInstalls(act)) {
@@ -1196,6 +1212,7 @@ public final class AppUpdateManager {
             } catch (Exception e) {
                 Log.w(TAG, "PackageInstaller session failed, falling back to VIEW intent", e);
                 MAIN.post(() -> {
+                    if (activeCancelFlag != installCancelFlag) return;
                     currentPhase = Phase.IDLE;
                     dismissProgressDialog();
                     final Activity act = getUsableForegroundActivity();
@@ -1210,8 +1227,10 @@ public final class AppUpdateManager {
     private static void commitPackageInstallerSession(Context appCtx, File apkFile) throws IOException {
         final PackageInstaller pi = appCtx.getPackageManager().getPackageInstaller();
         try {
+            final int prevSessionId = activePackageSessionId;
             for (PackageInstaller.SessionInfo info : pi.getMySessions()) {
-                if (info != null) {
+                if (info == null) continue;
+                if (info.getSessionId() == prevSessionId || !info.isActive()) {
                     try {
                         pi.abandonSession(info.getSessionId());
                     } catch (Exception ignored) {}
@@ -1432,11 +1451,16 @@ public final class AppUpdateManager {
         try {
             final PackageManager pm = appCtx.getPackageManager();
             final String expectedPkg = appCtx.getPackageName();
-            final Set<String> installedDigests = installedCertDigests(pm, expectedPkg);
+            final PackageInfo installedInfo = installedSignedPackageInfo(pm, expectedPkg);
+            final Set<String> installedDigests = extractCertDigests(installedInfo);
             if (installedDigests.isEmpty()) return false;
 
             final PackageInfo archiveInfo = archivePackageInfo(pm, apkFile.getAbsolutePath());
             if (archiveInfo == null || !expectedPkg.equals(archiveInfo.packageName)) {
+                return false;
+            }
+            if (packageVersionCode(archiveInfo) < packageVersionCode(installedInfo)) {
+                Log.w(TAG, "update APK rejected: versionCode downgrade");
                 return false;
             }
             final Set<String> archiveDigests = extractCertDigests(archiveInfo);
@@ -1445,6 +1469,19 @@ public final class AppUpdateManager {
             Log.w(TAG, "update APK signature check failed", e);
             return false;
         }
+    }
+
+    private static long packageVersionCode(PackageInfo info) {
+        if (info == null) return 0L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return info.getLongVersionCode();
+        }
+        return legacyVersionCode(info);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long legacyVersionCode(PackageInfo info) {
+        return info.versionCode;
     }
 
     private static void cleanupStagedUpdates(File stagedDir, File keepFile) {
@@ -1474,13 +1511,12 @@ public final class AppUpdateManager {
         }
     }
 
-    private static Set<String> installedCertDigests(PackageManager pm, String packageName)
+    private static PackageInfo installedSignedPackageInfo(PackageManager pm, String packageName)
             throws PackageManager.NameNotFoundException {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            return extractCertDigests(pm.getPackageInfo(
-                    packageName, PackageManager.GET_SIGNING_CERTIFICATES));
+            return pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES);
         }
-        return extractCertDigests(getLegacySignedPackage(pm, packageName));
+        return getLegacySignedPackage(pm, packageName);
     }
 
     private static PackageInfo archivePackageInfo(PackageManager pm, String apkPath) {

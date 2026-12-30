@@ -43,6 +43,9 @@ public final class ExtensionUpdateWorker extends Worker {
                 em.initialize(ctx);   // creates a headless runtime if the process was cold
                 if (em.isAutoUpdateEnabled()) {
                     em.checkForUpdatesAll((updated, errCount, checked) -> {
+                        if (checked > 0 && updated == 0 && errCount >= checked) {
+                            failed.set(true);
+                        }
                         completed.set(true);
                         latch.countDown();
                     });
