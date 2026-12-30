@@ -224,16 +224,19 @@ public class ExtensionsActivity extends Activity {
         url.setTextSize(13);
         url.setSingleLine(true);
         url.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        url.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         url.setBackgroundResource(R.drawable.bg_glass_input);
+        url.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         ulp.topMargin = dp(12);
+        ulp.bottomMargin = dp(6);
         content.addView(url, ulp);
 
         TextView install = button("Install from URL", false);
         TextView ubo = button("Quick add: uBlock Origin", false);
         TextView browse = button("Browse addons.mozilla.org", false);
-        TextView fromFile = button("Install from .xpi file…", false);
+        TextView fromFile = button("Install from .xpi file", false);
         TextView cancel = button("Cancel", true);
         content.addView(install);
         content.addView(ubo);

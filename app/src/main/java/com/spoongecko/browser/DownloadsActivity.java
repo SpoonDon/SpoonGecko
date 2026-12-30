@@ -360,10 +360,13 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setImeOptions(EditorInfo.IME_ACTION_GO);
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         input.setBackgroundResource(R.drawable.bg_glass_input);
+        input.setPadding(dp(14), dp(10), dp(14), dp(10));
         final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
         ilp.topMargin = dp(12);
+        ilp.bottomMargin = dp(6);
         content.addView(input, ilp);
 
         final TextView startBtn = button("Download", false);

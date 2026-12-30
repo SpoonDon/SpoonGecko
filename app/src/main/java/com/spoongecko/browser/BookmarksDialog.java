@@ -549,7 +549,7 @@ final class BookmarksDialog {
         }));
 
         final TextView pickSpecificBtn = new TextView(activity);
-        pickSpecificBtn.setText("Choose specific bookmarks...");
+        pickSpecificBtn.setText("Choose specific bookmarks");
         pickSpecificBtn.setTextColor(0xFF93C5FD);
         pickSpecificBtn.setTextSize(13);
         pickSpecificBtn.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);

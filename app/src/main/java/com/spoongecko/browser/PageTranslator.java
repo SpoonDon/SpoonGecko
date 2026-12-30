@@ -237,7 +237,7 @@ final class PageTranslator {
         if (activity == null || Boolean.FALSE.equals(engineSupported) || currentPage() == null) {
             return null;
         }
-        return "Translate\u2026";
+        return "Translate";
     }
 
     void onMenuAction() {

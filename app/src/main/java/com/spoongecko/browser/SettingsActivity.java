@@ -1307,7 +1307,7 @@ public class SettingsActivity extends Activity {
                     pickHistoryBtn[0].setBackgroundResource(R.drawable.bg_chip_selected);
                     pickHistoryBtn[0].setTextColor(0xFFFFFFFF);
                 } else {
-                    pickHistoryBtn[0].setText("Choose...");
+                    pickHistoryBtn[0].setText("Choose");
                     pickHistoryBtn[0].setBackgroundResource(R.drawable.bg_chip);
                     pickHistoryBtn[0].setTextColor(0xFF93C5FD);
                 }
@@ -1318,7 +1318,7 @@ public class SettingsActivity extends Activity {
                     pickBookmarksBtn[0].setBackgroundResource(R.drawable.bg_chip_selected);
                     pickBookmarksBtn[0].setTextColor(0xFFFFFFFF);
                 } else {
-                    pickBookmarksBtn[0].setText("Choose...");
+                    pickBookmarksBtn[0].setText("Choose");
                     pickBookmarksBtn[0].setBackgroundResource(R.drawable.bg_chip);
                     pickBookmarksBtn[0].setTextColor(0xFF93C5FD);
                 }
@@ -1644,7 +1644,7 @@ public class SettingsActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView chooseBtn = new TextView(this);
-        chooseBtn.setText("Choose...");
+        chooseBtn.setText("Choose");
         chooseBtn.setTextColor(0xFF93C5FD);
         chooseBtn.setTextSize(11);
         chooseBtn.setTypeface(BrowserDialogs.interTypeface(this), Typeface.BOLD);

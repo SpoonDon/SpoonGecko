@@ -548,7 +548,7 @@ final class HistoryDialog {
         }));
 
         final TextView pickSpecificBtn = new TextView(activity);
-        pickSpecificBtn.setText("Choose specific items...");
+        pickSpecificBtn.setText("Choose specific items");
         pickSpecificBtn.setTextColor(0xFF93C5FD);
         pickSpecificBtn.setTextSize(13);
         pickSpecificBtn.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
