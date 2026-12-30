@@ -102,8 +102,9 @@ public final class HistoryRepository {
 
     private void pruneOldEntries() {
         try {
-            if (dao.countAll() > MAX_HISTORY_ROWS) {
-                dao.pruneOldestKeepingNewest(MAX_HISTORY_ROWS);
+            final HistoryDao.CutoffPoint cutoff = dao.findCutoffAtOffset(MAX_HISTORY_ROWS);
+            if (cutoff != null) {
+                dao.deleteOlderThanOrEqual(cutoff.visitedAt, cutoff.id);
             }
             insertsSincePrune = 0;
         } catch (Exception e) {
@@ -111,7 +112,7 @@ public final class HistoryRepository {
         }
     }
 
-    private static List<HistoryEntity> readLegacyEntries(File legacyFile) {
+    private static List<HistoryEntity> readLegacyEntries(File legacyFile) throws Exception {
         final List<HistoryEntity> out = new ArrayList<>();
         SQLiteDatabase legacyDb = null;
         Cursor cursor = null;
@@ -130,8 +131,6 @@ public final class HistoryRepository {
                         title == null ? "" : title,
                         lastVisited));
             }
-        } catch (Exception e) {
-            Log.w(TAG, "failed reading legacy history database", e);
         } finally {
             if (cursor != null) {
                 try {
@@ -153,15 +152,16 @@ public final class HistoryRepository {
         if (url == null) return false;
         final String trimmed = url.trim();
         if (trimmed.isEmpty()) return false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            final char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return false;
+        }
         final String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("about:")
-                || lower.startsWith("file:")
-                || lower.startsWith("data:")
-                || lower.startsWith("javascript:")
-                || lower.startsWith("blob:")
-                || lower.startsWith("moz-extension:")) {
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
             return false;
         }
+        final String host = LocalAddress.hostOf(trimmed);
+        if (host == null || host.isEmpty()) return false;
         if (ErrorPages.isErrorPageUri(trimmed)) return false;
         return !ErrorPages.isErrorTitle(title);
     }
@@ -292,14 +292,19 @@ public final class HistoryRepository {
         reader.execute(() -> {
             List<HistoryRows.Row> rows;
             try {
+                final int removedPad = removedSnapshot == null ? 0 : Math.min(removedSnapshot.size(), 500);
+                final int fetchLimit = (limit > 0 && removedPad > 0)
+                        ? (limit <= Integer.MAX_VALUE - removedPad ? limit + removedPad : Integer.MAX_VALUE)
+                        : limit;
                 List<HistoryStore.Entry> source = tokens.isEmpty()
-                        ? (mode == HistoryRows.Mode.OLDEST ? oldest(limit) : recent(limit))
-                        : search(query, limit, mode);
+                        ? (mode == HistoryRows.Mode.OLDEST ? oldest(fetchLimit) : recent(fetchLimit))
+                        : search(query, fetchLimit, mode);
                 if (removedSnapshot != null && !removedSnapshot.isEmpty()) {
-                    final List<HistoryStore.Entry> kept = new ArrayList<>(source.size());
+                    final List<HistoryStore.Entry> kept = new ArrayList<>(Math.min(source.size(), limit));
                     for (HistoryStore.Entry e : source) {
                         if (e == null || e.url == null || !removedSnapshot.contains(e.url)) {
                             kept.add(e);
+                            if (kept.size() >= limit) break;
                         }
                     }
                     source = kept;
@@ -420,10 +425,21 @@ public final class HistoryRepository {
             clearAsync();
             return;
         }
+        final CountDownLatch latch = new CountDownLatch(1);
+        io.execute(() -> {
+            try {
+                dao.deleteAll();
+                insertsSincePrune = 0;
+            } catch (Exception e) {
+                Log.w(TAG, "clear failed", e);
+            } finally {
+                latch.countDown();
+            }
+        });
         try {
-            dao.deleteAll();
-        } catch (Exception e) {
-            Log.w(TAG, "clear failed", e);
+            latch.await(10L, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

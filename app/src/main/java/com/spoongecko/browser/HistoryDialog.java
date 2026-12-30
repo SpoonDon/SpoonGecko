@@ -84,6 +84,7 @@ final class HistoryDialog {
 
     private final Activity activity;
     private final HistoryStore history;
+    private Runnable onBookmarksChanged;
     private Dialog dialog;
     private Dialog contextDialog;
     private Dialog clearDialog;
@@ -100,6 +101,10 @@ final class HistoryDialog {
     HistoryDialog(Activity activity, HistoryStore history) {
         this.activity = activity;
         this.history = history;
+    }
+
+    void setOnBookmarksChanged(Runnable onBookmarksChanged) {
+        this.onBookmarksChanged = onBookmarksChanged;
     }
 
     void show(final Consumer<String> onNavigate) {
@@ -183,6 +188,7 @@ final class HistoryDialog {
         list.setAdapter(adapter);
         final int[] loadGen = {0};
         final boolean[] shownOnce = {false};
+        final boolean[] clearingAll = {false};
 
         final Runnable refreshControls = () -> {
             final boolean hasItems = adapter.getCount() > 0;
@@ -235,6 +241,9 @@ final class HistoryDialog {
             final HistoryRows.Mode targetMode = current[0];
             final String activeQuery = searchQuery[0];
             final boolean searching = !activeQuery.trim().isEmpty();
+            if (clearingAll[0]) {
+                return;
+            }
             final int token = ++loadGen[0];
             updateChips(targetMode, modes, chips);
             history.loadRowsAsync(targetMode, activeQuery, LIMIT, new HashSet<>(removed),
@@ -265,8 +274,12 @@ final class HistoryDialog {
                         }
                         if (!shownOnce[0]) {
                             shownOnce[0] = true;
-                            d.show();
-                            followWindowSize(d, list, adapter);
+                            try {
+                                d.show();
+                                followWindowSize(d, list, adapter);
+                            } catch (WindowManager.BadTokenException ignored) {
+                                if (dialog == d) dialog = null;
+                            }
                         }
                     });
         };
@@ -355,6 +368,10 @@ final class HistoryDialog {
                 }
                 refreshControls.run();
             } else {
+                if (!HistoryRepository.isTrackableUrl(entry.url, null)) {
+                    Toast.makeText(activity, "Blocked unsafe URL", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 actions.onOpenDefault(entry.url);
                 d.dismiss();
             }
@@ -449,9 +466,8 @@ final class HistoryDialog {
             showClearHistoryDialog(range -> {
                 if (dialog != d) return;
                 if (range == ClearDataScope.TimeRange.ALL_TIME) {
+                    loadGen[0]++;
                     searchHandler.removeCallbacks(debouncedLoad);
-                    history.clearSince(0L, null);
-                    removed.clear();
                     hasAnyHistory[0] = false;
                     searchQuery[0] = "";
                     if (searchInput != null) {
@@ -464,17 +480,30 @@ final class HistoryDialog {
                     }
                     adapter.set(new ArrayList<>());
                     updateEmptyState.run();
-                    Toast.makeText(activity, "History cleared", Toast.LENGTH_SHORT).show();
-                } else {
-                    final long sinceMs = range.sinceEpochMs(System.currentTimeMillis());
-                    history.clearSince(sinceMs, () -> {
-                        if (dialog == d && !activity.isFinishing() && !activity.isDestroyed()) {
-                            load.run();
+                    clearingAll[0] = true;
+                    history.clearSince(0L, () -> {
+                        clearingAll[0] = false;
+                        removed.clear();
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            Toast.makeText(activity, "History cleared", Toast.LENGTH_SHORT).show();
+                            if (dialog == d && !searchQuery[0].trim().isEmpty()) {
+                                load.run();
+                            }
                         }
                     });
-                    Toast.makeText(activity,
-                            "Cleared " + range.displayLabel.toLowerCase(Locale.ROOT),
-                            Toast.LENGTH_SHORT).show();
+                } else {
+                    final long sinceMs = range.sinceEpochMs(System.currentTimeMillis());
+                    loadGen[0]++;
+                    history.clearSince(sinceMs, () -> {
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            Toast.makeText(activity,
+                                    "Cleared " + range.displayLabel.toLowerCase(Locale.ROOT),
+                                    Toast.LENGTH_SHORT).show();
+                            if (dialog == d) {
+                                load.run();
+                            }
+                        }
+                    });
                 }
             }, () -> {
                 if (dialog == d) {
@@ -660,31 +689,40 @@ final class HistoryDialog {
             }
             repo.toggleBookmark(entry.url, entry.title, state -> {
                 if (activity.isFinishing() || activity.isDestroyed() || state == null) return;
+                if (onBookmarksChanged != null) onBookmarksChanged.run();
                 Toast.makeText(activity, state ? "Bookmarked" : "Bookmark removed",
                         Toast.LENGTH_SHORT).show();
             });
         });
 
+        final Runnable blockedUrl = () -> Toast.makeText(
+                activity, "Blocked unsafe URL", Toast.LENGTH_SHORT).show();
+        final boolean safeHistoryUrl = HistoryRepository.isTrackableUrl(entry.url, null);
+
         addActionRow(content, "Open in new tab", false, () -> {
             ctx.dismiss();
+            if (!safeHistoryUrl) { blockedUrl.run(); return; }
             parentDialog.dismiss();
             actions.onOpenInNewTab(entry.url);
         });
 
         addActionRow(content, "Open in new incognito tab", false, () -> {
             ctx.dismiss();
+            if (!safeHistoryUrl) { blockedUrl.run(); return; }
             parentDialog.dismiss();
             actions.onOpenInNewIncognitoTab(entry.url);
         });
 
         addActionRow(content, "Open in new window", false, () -> {
             ctx.dismiss();
+            if (!safeHistoryUrl) { blockedUrl.run(); return; }
             parentDialog.dismiss();
             actions.onOpenInNewWindow(entry.url);
         });
 
         addActionRow(content, "Open in new incognito window", false, () -> {
             ctx.dismiss();
+            if (!safeHistoryUrl) { blockedUrl.run(); return; }
             parentDialog.dismiss();
             actions.onOpenInNewIncognitoWindow(entry.url);
         });
@@ -855,14 +893,19 @@ final class HistoryDialog {
         int total = list.getPaddingTop() + list.getPaddingBottom();
         View headerView = null;
         View itemView = null;
-        for (int i = 0; i < adapter.getCount() && total < max; i++) {
-            if (i > 0 && dividerH > 0) total += dividerH;
-            final boolean isHeader = adapter.getItem(i).isHeader();
-            final View row = adapter.getView(i, isHeader ? headerView : itemView, list);
-            if (isHeader) headerView = row;
-            else itemView = row;
-            row.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
-            total += row.getMeasuredHeight();
+        adapter.setMeasuring(true);
+        try {
+            for (int i = 0; i < adapter.getCount() && total < max; i++) {
+                if (i > 0 && dividerH > 0) total += dividerH;
+                final boolean isHeader = adapter.getItem(i).isHeader();
+                final View row = adapter.getView(i, isHeader ? headerView : itemView, list);
+                if (isHeader) headerView = row;
+                else itemView = row;
+                row.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
+                total += row.getMeasuredHeight();
+            }
+        } finally {
+            adapter.setMeasuring(false);
         }
         final ViewGroup.LayoutParams lp = list.getLayoutParams();
         final int target = total == 0 ? max : Math.min(total, max);
@@ -944,11 +987,16 @@ final class HistoryDialog {
     private final class RowAdapter extends BaseAdapter {
         private List<HistoryRows.Row> rows = new ArrayList<>();
         private boolean selectionMode = false;
+        private boolean measuring = false;
         private Set<String> selectedUrls = new HashSet<>();
         /** Called when the X on a page line is tapped. */
         private Consumer<HistoryStore.Entry> onRemove;
         private Consumer<HistoryStore.Entry> onOpen;
         private Consumer<HistoryStore.Entry> onLongPress;
+
+        void setMeasuring(boolean measuring) {
+            this.measuring = measuring;
+        }
 
         void set(List<HistoryRows.Row> newRows) {
             rows = new ArrayList<>(newRows);
@@ -1092,7 +1140,9 @@ final class HistoryDialog {
                             ? R.drawable.bg_chip_selected
                             : R.drawable.bg_glass_row_selector);
                 }
-                FaviconStore.get(activity).bindInto(holder.icon, e.url, R.drawable.ic_history, true);
+                if (!measuring) {
+                    FaviconStore.get(activity).bindInto(holder.icon, e.url, R.drawable.ic_history, true);
+                }
             }
             return v;
         }

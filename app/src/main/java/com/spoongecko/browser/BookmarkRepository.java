@@ -70,10 +70,13 @@ public final class BookmarkRepository {
         });
     }
 
+    private static final int MAX_BOOKMARK_URL_LENGTH = 8192;
+
     public static boolean isBookmarkable(String url, String title) {
         if (url == null) return false;
         final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
+        if (trimmed.isEmpty() || trimmed.length() > MAX_BOOKMARK_URL_LENGTH) return false;
+        if (hasControlOrWhitespace(trimmed) || hasUserInfoInAuthority(trimmed)) return false;
         if ("about:blank".equalsIgnoreCase(trimmed)) return false;
         if (ErrorPages.isErrorPageUri(trimmed)) return false;
         if (ErrorPages.isErrorTitle(title)) return false;
@@ -84,6 +87,29 @@ public final class BookmarkRepository {
         }
         final String host = parsed.getHost();
         return host != null && !host.trim().isEmpty();
+    }
+
+    private static boolean hasControlOrWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasUserInfoInAuthority(String url) {
+        final int schemeIdx = url.indexOf("://");
+        if (schemeIdx < 0) return false;
+        final int start = schemeIdx + 3;
+        int end = url.length();
+        for (int i = start; i < url.length(); i++) {
+            final char c = url.charAt(i);
+            if (c == '/' || c == '\\' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        return url.substring(start, end).indexOf('@') >= 0;
     }
 
     /**
@@ -278,9 +304,11 @@ public final class BookmarkRepository {
                     database.runInTransaction(() -> {
                         for (BookmarkEntity entity : valid) {
                             dao.insertOrReplace(entity);
-                            cachedUrls.add(entity.url);
                         }
                     });
+                    for (BookmarkEntity entity : valid) {
+                        cachedUrls.add(entity.url);
+                    }
                     savedCount = valid.size();
                 }
             } catch (Exception e) {
@@ -487,6 +515,7 @@ public final class BookmarkRepository {
         final List<BookmarkEntity> snapshot = new ArrayList<>(entries);
         io.execute(() -> {
             final int[] counts = new int[3];
+            final Set<String> pendingCacheAdds = new HashSet<>();
             try {
                 database.runInTransaction(() -> {
                     final List<BookmarkEntity> existingList = dao.getAllOrdered();
@@ -516,7 +545,7 @@ public final class BookmarkRepository {
                             final BookmarkEntity created = new BookmarkEntity(url, title, createdAt);
                             created.id = dao.insertOrReplace(created);
                             existingByUrl.put(url, created);
-                            cachedUrls.add(url);
+                            pendingCacheAdds.add(url);
                             counts[0]++;
                         } else if (!title.equals(existing.title)
                                 && !title.equals(SuggestionRanker.shortUrl(url))) {
@@ -531,15 +560,18 @@ public final class BookmarkRepository {
                                 replacement.id = dao.insertOrReplace(replacement);
                                 existingByUrl.put(url, replacement);
                             }
-                            cachedUrls.add(url);
+                            pendingCacheAdds.add(url);
                             counts[1]++;
                         } else {
                             counts[2]++;
                         }
                     }
                 });
+                cachedUrls.addAll(pendingCacheAdds);
             } catch (Exception e) {
                 Log.w(TAG, "importBookmarks failed", e);
+                counts[0] = 0;
+                counts[1] = 0;
             }
             final ImportSummary summary = new ImportSummary(counts[0], counts[1], counts[2]);
             if (callback != null) {

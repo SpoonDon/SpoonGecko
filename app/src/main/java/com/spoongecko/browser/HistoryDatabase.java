@@ -12,7 +12,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 /**
  * Process-wide Room database storing browser history visits locally.
  */
-@Database(entities = {HistoryEntity.class}, version = 2, exportSchema = false)
+@Database(entities = {HistoryEntity.class}, version = 3, exportSchema = false)
 public abstract class HistoryDatabase extends RoomDatabase {
 
     private static final String DB_NAME = "spoongecko_history_room.db";
@@ -27,6 +27,13 @@ public abstract class HistoryDatabase extends RoomDatabase {
         }
     };
 
+    static final Migration MIGRATION_2_3 = new Migration(2, 3) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            database.execSQL("DROP INDEX IF EXISTS index_history_entries_url");
+        }
+    };
+
     public abstract HistoryDao historyDao();
 
     public static HistoryDatabase getInstance(Context context) {
@@ -38,7 +45,7 @@ public abstract class HistoryDatabase extends RoomDatabase {
                                     HistoryDatabase.class,
                                     DB_NAME)
                             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                            .addMigrations(MIGRATION_1_2)
+                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                             .build();
                 }
             }

@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -60,9 +62,13 @@ public final class FaviconStore {
     private static final int DISK_MAX_FILES = 200;
     private static final int DISK_PRUNE_TARGET = 180;
     private static final int MAX_ICON_SIZE_PX = 64;
+    private static final int MAX_DECODE_DIM_PX = 2048;
     private static final int MAX_ICON_BYTES = 512 * 1024;
+    private static final long FETCH_TIMEOUT_MS = 10_000L;
     private static final long NEGATIVE_CACHE_TTL_MS = 5L * 60L * 1000L;
     private static final int NEGATIVE_CACHE_MAX_ENTRIES = 256;
+    private static final int DISK_PRUNE_INTERVAL = 16;
+    private static final long STALE_TMP_MS = 5L * 60L * 1000L;
 
     private static FaviconStore instance;
 
@@ -86,6 +92,7 @@ public final class FaviconStore {
     private GeckoRuntime cachedRuntime;
     private GeckoWebExecutor cachedExecutor;
     private boolean pruningScheduled = false;
+    private int writesSincePrune = DISK_PRUNE_INTERVAL;
 
     private FaviconStore(Context appContext) {
         this.appContext = appContext;
@@ -196,7 +203,7 @@ public final class FaviconStore {
 
         if (isPrivate) {
             // Incognito: isolated in-RAM-only fetch, zero cache reads or disk persistence.
-            fetchCandidateChain(cleanIcon, cleanFallback, true, bmp -> {
+            fetchCandidateChain(pageUrl, cleanIcon, cleanFallback, true, bmp -> {
                 if (callback != null) callback.accept(bmp);
             });
             return;
@@ -237,14 +244,14 @@ public final class FaviconStore {
                     return;
                 }
             }
-            main.post(() -> fetchCandidateChain(cleanIcon, cleanFallback, false, bmp -> {
+            main.post(() -> fetchCandidateChain(pageUrl, cleanIcon, cleanFallback, false, bmp -> {
                 if (bmp != null) {
                     memCache.put(origin, bmp);
                     resolvedSourceUrls.put(origin,
                             cleanIcon != null ? cleanIcon : (cleanFallback != null ? cleanFallback : ""));
                     clearNegativeCache(origin);
                     saveToDiskAsync(origin, bmp);
-                } else {
+                } else if (memCache.get(origin) == null) {
                     markNegativelyCached(origin);
                 }
                 joinedDone.accept(bmp);
@@ -339,6 +346,7 @@ public final class FaviconStore {
 
         resolveForPage(tab.url, null, origin + "/favicon.ico", false, bmp -> {
             if (bmp == null || bmp.isRecycled()) return;
+            if (tab.isPrivate || !origin.equals(originKey(tab.url))) return;
             tab.favicon = bmp;
             if (origin.equals(faviconView.getTag(R.id.tag_favicon_key))) {
                 faviconView.setImageBitmap(bmp);
@@ -403,29 +411,31 @@ public final class FaviconStore {
         });
     }
 
-    private void fetchCandidateChain(final String primaryUrl,
+    private void fetchCandidateChain(final String pageUrl,
+                                     final String primaryUrl,
                                      final String fallbackUrl,
                                      final boolean isPrivate,
                                      final Consumer<Bitmap> onDone) {
         if (primaryUrl != null) {
-            fetchSingleUrl(primaryUrl, isPrivate, bmp -> {
+            fetchSingleUrl(pageUrl, primaryUrl, isPrivate, bmp -> {
                 if (bmp != null) {
                     onDone.accept(bmp);
                 } else if (fallbackUrl != null && !fallbackUrl.equals(primaryUrl)) {
-                    fetchSingleUrl(fallbackUrl, isPrivate, onDone);
+                    fetchSingleUrl(pageUrl, fallbackUrl, isPrivate, onDone);
                 } else {
                     onDone.accept(null);
                 }
             });
         } else if (fallbackUrl != null) {
-            fetchSingleUrl(fallbackUrl, isPrivate, onDone);
+            fetchSingleUrl(pageUrl, fallbackUrl, isPrivate, onDone);
         } else {
             main.post(() -> onDone.accept(null));
         }
     }
 
     @SuppressLint("WrongConstant")
-    private void fetchSingleUrl(final String iconUrl,
+    private void fetchSingleUrl(final String pageUrl,
+                                final String iconUrl,
                                 final boolean isPrivate,
                                 final Consumer<Bitmap> onDone) {
         if (iconUrl == null || iconUrl.isEmpty()) {
@@ -440,6 +450,12 @@ public final class FaviconStore {
             return;
         }
         main.post(() -> {
+            final AtomicBoolean settled = new AtomicBoolean(false);
+            final Runnable timeoutTask = () -> {
+                if (settled.compareAndSet(false, true)) {
+                    onDone.accept(null);
+                }
+            };
             try {
                 final GeckoWebExecutor exec = executor();
                 final WebRequest req = new WebRequest.Builder(iconUrl)
@@ -448,18 +464,27 @@ public final class FaviconStore {
                 final int flags = isPrivate
                         ? (GeckoWebExecutor.FETCH_FLAGS_PRIVATE | GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS)
                         : GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS;
+                main.postDelayed(timeoutTask, FETCH_TIMEOUT_MS);
                 exec.fetch(req, flags).accept(resp -> {
+                    main.removeCallbacks(timeoutTask);
                     if (resp == null) {
-                        onDone.accept(null);
+                        if (settled.compareAndSet(false, true)) onDone.accept(null);
                         return;
                     }
                     final InputStream body = resp.body;
+                    if (settled.get()) {
+                        closeQuietly(body);
+                        return;
+                    }
+                    final String finalUri = resp.uri;
                     final int code = resp.statusCode;
                     final String ctype = headerValue(resp.headers, "content-type");
                     if (body == null || code < 200 || code >= 400
-                            || (ctype != null && ctype.toLowerCase(Locale.ROOT).contains("svg"))) {
+                            || !isAcceptableIconContentType(ctype)
+                            || (finalUri != null && !finalUri.isEmpty()
+                            && !isAllowedRedirectUri(pageUrl, finalUri))) {
                         closeQuietly(body);
-                        onDone.accept(null);
+                        if (settled.compareAndSet(false, true)) onDone.accept(null);
                         return;
                     }
                     try {
@@ -468,14 +493,36 @@ public final class FaviconStore {
                     }
                     ioPool.execute(() -> {
                         final Bitmap bmp = readAndDecodeStream(body);
-                        main.post(() -> onDone.accept(bmp));
+                        main.post(() -> {
+                            if (settled.compareAndSet(false, true)) {
+                                onDone.accept(bmp);
+                            }
+                        });
                     });
-                }, err -> onDone.accept(null));
+                }, err -> {
+                    main.removeCallbacks(timeoutTask);
+                    if (settled.compareAndSet(false, true)) onDone.accept(null);
+                });
             } catch (RuntimeException e) {
+                main.removeCallbacks(timeoutTask);
                 Log.d(TAG, "favicon fetch skipped: " + e.getMessage());
-                onDone.accept(null);
+                if (settled.compareAndSet(false, true)) onDone.accept(null);
             }
         });
+    }
+
+    static boolean isAcceptableIconContentType(String ctype) {
+        if (ctype == null || ctype.trim().isEmpty()) return true;
+        final String lower = ctype.toLowerCase(Locale.ROOT);
+        if (lower.contains("svg")) return false;
+        return lower.startsWith("image/")
+                || lower.startsWith("application/octet-stream")
+                || lower.startsWith("binary/octet-stream");
+    }
+
+    private static boolean isAllowedRedirectUri(String pageUrl, String finalUri) {
+        final String sanitized = sanitizeIconCandidate(finalUri);
+        return sanitized != null && isAllowedIconForPage(pageUrl, sanitized);
     }
 
     private GeckoWebExecutor executor() {
@@ -558,10 +605,13 @@ public final class FaviconStore {
         }
     }
 
-    private static int computeSampleSize(int w, int h) {
+    static int computeSampleSize(int w, int h) {
         int sample = 1;
-        while ((w / (sample * 2)) >= MAX_ICON_SIZE_PX && (h / (sample * 2)) >= MAX_ICON_SIZE_PX) {
+        while (((w / (sample * 2)) >= MAX_ICON_SIZE_PX && (h / (sample * 2)) >= MAX_ICON_SIZE_PX)
+                || (w / sample) > MAX_DECODE_DIM_PX
+                || (h / sample) > MAX_DECODE_DIM_PX) {
             sample *= 2;
+            if (sample >= 1024) break;
         }
         return sample;
     }
@@ -614,11 +664,23 @@ public final class FaviconStore {
 
     private void schedulePruneIfNeeded() {
         synchronized (lock) {
-            if (pruningScheduled) return;
+            writesSincePrune++;
+            if (pruningScheduled || writesSincePrune < DISK_PRUNE_INTERVAL) return;
+            writesSincePrune = 0;
             pruningScheduled = true;
         }
         ioPool.execute(() -> {
             try {
+                final long now = System.currentTimeMillis();
+                final File[] tmpFiles = cacheDir.listFiles((dir, name) -> name != null && name.endsWith(".tmp"));
+                if (tmpFiles != null) {
+                    for (File tmp : tmpFiles) {
+                        if (now - tmp.lastModified() > STALE_TMP_MS) {
+                            //noinspection ResultOfMethodCallIgnored
+                            tmp.delete();
+                        }
+                    }
+                }
                 final File[] files = cacheDir.listFiles((dir, name) -> name != null && name.endsWith(".png"));
                 if (files != null && files.length > DISK_MAX_FILES) {
                     Arrays.sort(files, Comparator.comparingLong(File::lastModified));
@@ -654,11 +716,27 @@ public final class FaviconStore {
     }
 
     private void markNegativelyCached(String origin) {
+        final long now = System.currentTimeMillis();
         synchronized (lock) {
             if (negativeCache.size() >= NEGATIVE_CACHE_MAX_ENTRIES) {
-                negativeCache.clear();
+                final Iterator<Map.Entry<String, Long>> it = negativeCache.entrySet().iterator();
+                String oldestKey = null;
+                long oldestTs = Long.MAX_VALUE;
+                while (it.hasNext()) {
+                    final Map.Entry<String, Long> e = it.next();
+                    final Long ts = e.getValue();
+                    if (ts == null || now - ts > NEGATIVE_CACHE_TTL_MS) {
+                        it.remove();
+                    } else if (ts < oldestTs) {
+                        oldestTs = ts;
+                        oldestKey = e.getKey();
+                    }
+                }
+                if (negativeCache.size() >= NEGATIVE_CACHE_MAX_ENTRIES && oldestKey != null) {
+                    negativeCache.remove(oldestKey);
+                }
             }
-            negativeCache.put(origin, System.currentTimeMillis());
+            negativeCache.put(origin, now);
         }
     }
 

@@ -293,26 +293,44 @@ final class BookmarksDialog {
             });
         }
 
-        final Runnable reload = () -> repository.loadAll(items -> {
-            if (activity.isFinishing() || activity.isDestroyed()) {
-                if (dialog == d) {
-                    dialog = null;
-                    reloadShowing = null;
+        final int[] loadGen = {0};
+        final Set<String> pendingDeletedUrls = new HashSet<>();
+
+        final Runnable reload = () -> {
+            final int token = ++loadGen[0];
+            repository.loadAll(items -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    if (dialog == d) {
+                        dialog = null;
+                        reloadShowing = null;
+                    }
+                    return;
                 }
-                return;
-            }
-            if (dialog != d) return;
-            allItems.clear();
-            if (items != null) {
-                allItems.addAll(items);
-            }
-            applyFilter.run();
-            if (!shownOnce[0]) {
-                shownOnce[0] = true;
-                d.show();
-                followWindowSize(d, list, adapter);
-            }
-        });
+                if (dialog != d || token != loadGen[0]) return;
+                allItems.clear();
+                if (items != null) {
+                    for (BookmarkEntity b : items) {
+                        if (b == null) continue;
+                        if (pendingDeletedUrls.isEmpty() || b.url == null || !pendingDeletedUrls.contains(b.url)) {
+                            allItems.add(b);
+                        }
+                    }
+                }
+                applyFilter.run();
+                if (!shownOnce[0]) {
+                    shownOnce[0] = true;
+                    try {
+                        d.show();
+                        followWindowSize(d, list, adapter);
+                    } catch (WindowManager.BadTokenException ignored) {
+                        if (dialog == d) {
+                            dialog = null;
+                            reloadShowing = null;
+                        }
+                    }
+                }
+            });
+        };
         reloadShowing = reload;
 
         if (selectBtn != null) {
@@ -386,9 +404,13 @@ final class BookmarksDialog {
             final int first = list.getFirstVisiblePosition();
             final View firstRow = list.getChildAt(0);
             final int offset = firstRow == null ? 0 : firstRow.getTop();
+            loadGen[0]++;
+            final String removedUrl = item.url;
+            if (removedUrl != null) pendingDeletedUrls.add(removedUrl);
             allItems.removeIf(b -> b != null && b.id == item.id && item.url.equals(b.url));
             adapter.removeItem(item);
             repository.deleteBookmark(item, () -> {
+                if (removedUrl != null) pendingDeletedUrls.remove(removedUrl);
                 if (onChanged != null) onChanged.run();
             });
             updateUiState.run();
@@ -430,11 +452,15 @@ final class BookmarksDialog {
                 }
                 if (targets.isEmpty()) return;
                 final int count = targets.size();
-                allItems.removeIf(b -> b != null && selectedUrls.contains(b.url));
-                adapter.removeItemsByUrls(selectedUrls);
+                final Set<String> batchUrls = new HashSet<>(selectedUrls);
+                loadGen[0]++;
+                pendingDeletedUrls.addAll(batchUrls);
+                allItems.removeIf(b -> b != null && batchUrls.contains(b.url));
+                adapter.removeItemsByUrls(batchUrls);
                 selectionMode[0] = false;
                 selectedUrls.clear();
                 repository.deleteBookmarks(targets, () -> {
+                    pendingDeletedUrls.removeAll(batchUrls);
                     if (onChanged != null) onChanged.run();
                 });
                 updateUiState.run();
@@ -447,6 +473,8 @@ final class BookmarksDialog {
             showClearBookmarksDialog(range -> {
                 if (dialog != d) return;
                 if (range == ClearDataScope.TimeRange.ALL_TIME) {
+                    loadGen[0]++;
+                    pendingDeletedUrls.clear();
                     allItems.clear();
                     searchQuery[0] = "";
                     if (searchInput != null) {
@@ -460,20 +488,25 @@ final class BookmarksDialog {
                     adapter.setItems(new ArrayList<>());
                     repository.clearAll(() -> {
                         if (onChanged != null) onChanged.run();
-                    });
-                    updateUiState.run();
-                    Toast.makeText(activity, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
-                } else {
-                    final long sinceMs = range.sinceEpochMs(System.currentTimeMillis());
-                    repository.clearSince(sinceMs, () -> {
-                        if (onChanged != null) onChanged.run();
-                        if (dialog == d && !activity.isFinishing() && !activity.isDestroyed()) {
-                            reload.run();
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            Toast.makeText(activity, "Bookmarks cleared", Toast.LENGTH_SHORT).show();
                         }
                     });
-                    Toast.makeText(activity,
-                            "Cleared bookmarks from " + range.displayLabel.toLowerCase(Locale.ROOT),
-                            Toast.LENGTH_SHORT).show();
+                    updateUiState.run();
+                } else {
+                    final long sinceMs = range.sinceEpochMs(System.currentTimeMillis());
+                    loadGen[0]++;
+                    repository.clearSince(sinceMs, () -> {
+                        if (onChanged != null) onChanged.run();
+                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                            Toast.makeText(activity,
+                                    "Cleared bookmarks from " + range.displayLabel.toLowerCase(Locale.ROOT),
+                                    Toast.LENGTH_SHORT).show();
+                            if (dialog == d) {
+                                reload.run();
+                            }
+                        }
+                    });
                 }
             }, () -> {
                 if (dialog == d) {
@@ -485,6 +518,7 @@ final class BookmarksDialog {
         });
 
         d.setOnDismissListener(x -> {
+            loadGen[0]++;
             cancelPendingSearch();
             dismissClearDialog();
             if (dialog == d) {
@@ -712,11 +746,16 @@ final class BookmarksDialog {
         final int dividerH = Math.max(0, list.getDividerHeight());
         int total = list.getPaddingTop() + list.getPaddingBottom();
         View rowView = null;
-        for (int i = 0; i < adapter.getCount() && total < max; i++) {
-            if (i > 0 && dividerH > 0) total += dividerH;
-            rowView = adapter.getView(i, rowView, list);
-            rowView.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
-            total += rowView.getMeasuredHeight();
+        adapter.setMeasuring(true);
+        try {
+            for (int i = 0; i < adapter.getCount() && total < max; i++) {
+                if (i > 0 && dividerH > 0) total += dividerH;
+                rowView = adapter.getView(i, rowView, list);
+                rowView.measure(widthSpec, View.MeasureSpec.UNSPECIFIED);
+                total += rowView.getMeasuredHeight();
+            }
+        } finally {
+            adapter.setMeasuring(false);
         }
         final ViewGroup.LayoutParams lp = list.getLayoutParams();
         final int target = total == 0 ? max : Math.min(total, max);
@@ -793,6 +832,12 @@ final class BookmarksDialog {
             notifyDataSetChanged();
         }
 
+        private boolean measuring;
+
+        void setMeasuring(boolean measuring) {
+            this.measuring = measuring;
+        }
+
         void setOnDelete(Consumer<BookmarkEntity> onDelete) {
             this.onDelete = onDelete;
         }
@@ -838,7 +883,9 @@ final class BookmarksDialog {
             v.setBackgroundResource(selected
                     ? R.drawable.bg_chip_selected
                     : R.drawable.bg_glass_row_selector);
-            FaviconStore.get(activity).bindInto(holder.icon, item.url, R.drawable.ic_globe, true);
+            if (!measuring) {
+                FaviconStore.get(activity).bindInto(holder.icon, item.url, R.drawable.ic_globe, true);
+            }
             return v;
         }
     }

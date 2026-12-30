@@ -105,7 +105,7 @@ final class HomeBookmarkDialogs {
                     activity.getString(R.string.bookmark_invalid_url_toast),
                     Toast.LENGTH_SHORT).show();
         };
-        final boolean validWebUrl = BookmarkRepository.isBookmarkable(item.url, item.title);
+        final boolean validWebUrl = BookmarkRepository.isBookmarkable(item.url, null);
 
         addActionRow(content, R.drawable.ic_new_tab,
                 activity.getString(R.string.bookmark_action_new_tab), false, false, () -> {
@@ -250,13 +250,15 @@ final class HomeBookmarkDialogs {
             saveBtn.setEnabled(false);
             if (isEdit) {
                 repository.updateBookmark(existing, rawTitle, normalizedUrl, result -> {
+                    if (result == BookmarkRepository.UpdateResult.UPDATED && onChanged != null) {
+                        onChanged.run();
+                    }
                     if (activity.isFinishing() || activity.isDestroyed() || !d.isShowing()) return;
                     if (result == BookmarkRepository.UpdateResult.UPDATED) {
                         dismissDialog(d);
                         Toast.makeText(activity,
                                 activity.getString(R.string.bookmark_updated_toast),
                                 Toast.LENGTH_SHORT).show();
-                        if (onChanged != null) onChanged.run();
                     } else {
                         saving[0] = false;
                         saveBtn.setEnabled(true);
@@ -269,13 +271,15 @@ final class HomeBookmarkDialogs {
                 });
             } else {
                 repository.addBookmarkIfAbsent(normalizedUrl, rawTitle, result -> {
+                    if (result == BookmarkRepository.UpdateResult.UPDATED && onChanged != null) {
+                        onChanged.run();
+                    }
                     if (activity.isFinishing() || activity.isDestroyed() || !d.isShowing()) return;
                     if (result == BookmarkRepository.UpdateResult.UPDATED) {
                         dismissDialog(d);
                         Toast.makeText(activity,
                                 activity.getString(R.string.bookmark_saved_toast),
                                 Toast.LENGTH_SHORT).show();
-                        if (onChanged != null) onChanged.run();
                     } else {
                         saving[0] = false;
                         saveBtn.setEnabled(true);

@@ -5,7 +5,6 @@ import android.content.ContentResolver;
 import android.content.Intent;
 import android.net.Uri;
 import android.provider.DocumentsContract;
-import android.text.Html;
 import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Toast;
@@ -38,8 +37,6 @@ final class BookmarkSync {
     private static final int REQ_IMPORT_BOOKMARKS = 4302;
     private static final int MAX_IMPORT_BYTES = 8 * 1024 * 1024;
 
-    private static final Pattern HTML_LINK_PATTERN = Pattern.compile(
-            "<a\\s+([^>]*)>(.*?)</a>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final Pattern HREF_ATTR_PATTERN = Pattern.compile(
             "href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", Pattern.CASE_INSENSITIVE);
     private static final Pattern ADD_DATE_ATTR_PATTERN = Pattern.compile(
@@ -53,6 +50,7 @@ final class BookmarkSync {
         t.setDaemon(true);
         return t;
     });
+    private volatile boolean destroyed;
     private List<BookmarkEntity> pendingExportSnapshot;
 
     BookmarkSync(Activity activity, BookmarkRepository repository, Runnable onBookmarksUpdated) {
@@ -136,15 +134,6 @@ final class BookmarkSync {
             toast("Unsupported file source");
             return true;
         }
-        if (ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
-            try {
-                final int flags = requestCode == REQ_EXPORT_BOOKMARKS
-                        ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        : Intent.FLAG_GRANT_READ_URI_PERMISSION;
-                activity.getContentResolver().takePersistableUriPermission(uri, flags);
-            } catch (RuntimeException ignored) {
-            }
-        }
         if (requestCode == REQ_EXPORT_BOOKMARKS) {
             writeExport(uri);
         } else {
@@ -154,29 +143,67 @@ final class BookmarkSync {
     }
 
     void destroy() {
+        destroyed = true;
         pendingExportSnapshot = null;
         ioExecutor.shutdownNow();
     }
 
-    private void writeExport(final Uri uri) {
-        final OutputStream os;
+    private boolean executeSafely(Runnable task) {
+        if (destroyed || ioExecutor.isShutdown()) return false;
         try {
-            os = activity.getContentResolver().openOutputStream(uri, "wt");
-        } catch (Exception e) {
-            final OutputStream fallback = openExportFallback(uri);
-            if (fallback == null) {
-                Log.w(TAG, "bookmark export open failed", e);
-                toast("Export failed");
+            ioExecutor.execute(task);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "bookmark sync executor unavailable", e);
+            return false;
+        }
+    }
+
+    private boolean isAlive() {
+        return !destroyed && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    private void writeExport(final Uri uri) {
+        final List<BookmarkEntity> cached = pendingExportSnapshot;
+        pendingExportSnapshot = null;
+        if (cached != null) {
+            exportSnapshotToUri(uri, cached);
+            return;
+        }
+        repository.loadAll(items -> {
+            if (!isAlive()) return;
+            exportSnapshotToUri(uri, items != null ? items : new ArrayList<>());
+        });
+    }
+
+    private void exportSnapshotToUri(final Uri uri, final List<BookmarkEntity> snapshot) {
+        executeSafely(() -> {
+            OutputStream os = null;
+            try {
+                os = activity.getContentResolver().openOutputStream(uri, "wt");
+            } catch (Exception e) {
+                os = openExportFallback(uri);
+                if (os == null) {
+                    Log.w(TAG, "bookmark export open failed", e);
+                    toastOnUi("Export failed");
+                    return;
+                }
+            }
+            if (os == null) {
+                toastOnUi("Export failed");
                 return;
             }
-            exportWithStream(fallback);
-            return;
-        }
-        if (os == null) {
-            toast("Export failed");
-            return;
-        }
-        exportWithStream(os);
+            try (OutputStream out = os) {
+                final String json = buildExportJson(snapshot);
+                out.write(json.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                final int count = snapshot.size();
+                toastOnUi("Exported " + count + (count == 1 ? " bookmark" : " bookmarks"));
+            } catch (Exception e) {
+                Log.w(TAG, "bookmark export write failed", e);
+                toastOnUi("Export failed");
+            }
+        });
     }
 
     private OutputStream openExportFallback(Uri uri) {
@@ -187,72 +214,34 @@ final class BookmarkSync {
         }
     }
 
-    private void exportWithStream(final OutputStream os) {
-        final List<BookmarkEntity> cached = pendingExportSnapshot;
-        pendingExportSnapshot = null;
-        if (cached != null) {
-            writeSnapshotToStream(os, cached);
-            return;
-        }
-        repository.loadAll(items -> writeSnapshotToStream(
-                os, items != null ? items : new ArrayList<>()));
-    }
-
-    private void writeSnapshotToStream(final OutputStream os, final List<BookmarkEntity> snapshot) {
-        ioExecutor.execute(() -> {
-            try (OutputStream out = os) {
-                final String json = buildExportJson(snapshot);
-                out.write(json.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                final int count = snapshot.size();
-                activity.runOnUiThread(() -> {
-                    if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        toast("Exported " + count + (count == 1 ? " bookmark" : " bookmarks"));
-                    }
-                });
-            } catch (Exception e) {
-                Log.w(TAG, "bookmark export write failed", e);
-                activity.runOnUiThread(() -> {
-                    if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        toast("Export failed");
-                    }
-                });
-            }
-        });
-    }
-
     private void readImport(final Uri uri) {
-        final FilePicker.ResolvedStream opened;
-        try {
-            opened = openResolvedStream(uri);
-        } catch (Exception e) {
-            Log.w(TAG, "bookmark import open failed", e);
-            toast("Could not read bookmark file");
-            return;
-        }
-        ioExecutor.execute(() -> {
+        executeSafely(() -> {
+            final FilePicker.ResolvedStream opened;
+            try {
+                opened = openResolvedStream(uri);
+            } catch (Exception e) {
+                Log.w(TAG, "bookmark import open failed", e);
+                toastOnUi("Could not read bookmark file");
+                return;
+            }
             try (FilePicker.ResolvedStream stream = opened) {
                 final String raw = new String(readFully(stream.inputStream), StandardCharsets.UTF_8);
                 final List<BookmarkEntity> parsed = parseBookmarks(raw);
                 activity.runOnUiThread(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (!isAlive()) return;
                     if (parsed.isEmpty()) {
                         toast("No valid bookmarks found in file");
                         return;
                     }
                     repository.importBookmarks(parsed, summary -> {
-                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        if (!isAlive()) return;
                         if (onBookmarksUpdated != null) onBookmarksUpdated.run();
                         toast(formatImportSummary(summary));
                     });
                 });
             } catch (Exception e) {
                 Log.w(TAG, "bookmark import failed", e);
-                activity.runOnUiThread(() -> {
-                    if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        toast("Import failed: invalid bookmark file");
-                    }
-                });
+                toastOnUi("Import failed: invalid bookmark file");
             }
         });
     }
@@ -330,34 +319,51 @@ final class BookmarkSync {
             if (trimmed.startsWith("{")) {
                 final JSONObject root = new JSONObject(trimmed);
                 arr = root.optJSONArray("bookmarks");
+                if (arr == null) {
+                    throw new IllegalArgumentException("JSON bookmark file missing bookmarks array");
+                }
             } else {
                 arr = new JSONArray(trimmed);
             }
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    final JSONObject obj = arr.optJSONObject(i);
-                    if (obj == null) continue;
-                    final String url = obj.optString("url", "").trim();
-                    final String title = obj.optString("title", "").trim();
-                    long createdAt = obj.optLong("createdAt", 0L);
-                    if (createdAt <= 0L) createdAt = obj.optLong("created", 0L);
-                    if (BookmarkRepository.isBookmarkable(url, title)) {
-                        out.add(new BookmarkEntity(url, title, createdAt));
-                    }
+            for (int i = 0; i < arr.length(); i++) {
+                final JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) continue;
+                final String url = obj.optString("url", "").trim();
+                final String title = obj.optString("title", "").trim();
+                long createdAt = obj.optLong("createdAt", 0L);
+                if (createdAt <= 0L) createdAt = obj.optLong("created", 0L);
+                if (BookmarkRepository.isBookmarkable(url, title)) {
+                    out.add(new BookmarkEntity(url, title, createdAt));
                 }
-                return out;
             }
+            return out;
         }
 
-        // Fallback: Netscape HTML bookmark export (<A HREF="...">Title</A>)
-        final Matcher linkMatcher = HTML_LINK_PATTERN.matcher(raw);
-        while (linkMatcher.find()) {
-            final String attrs = linkMatcher.group(1);
-            final String body = linkMatcher.group(2);
+        // Fallback: Netscape HTML bookmark export (<A HREF="...">Title</A>), linear scan.
+        final String lower = raw.toLowerCase(Locale.ROOT);
+        int cursor = 0;
+        final int len = raw.length();
+        while (cursor < len) {
+            final int tagStart = lower.indexOf("<a", cursor);
+            if (tagStart < 0) break;
+            final int afterName = tagStart + 2;
+            if (afterName >= len || !Character.isWhitespace(lower.charAt(afterName))) {
+                cursor = afterName;
+                continue;
+            }
+            final int openEnd = findTagEnd(raw, afterName);
+            if (openEnd < 0) break;
+            final int closeStart = lower.indexOf("</a>", openEnd + 1);
+            if (closeStart < 0) break;
+
+            final String attrs = raw.substring(afterName, openEnd);
+            final String rawBody = raw.substring(openEnd + 1, closeStart);
+            cursor = closeStart + 4;
+
             final String href = extractAttr(HREF_ATTR_PATTERN, attrs);
             if (href == null) continue;
             final String url = unescapeHtml(href).trim();
-            final String title = stripTags(unescapeHtml(body != null ? body : "")).trim();
+            final String title = unescapeHtml(stripTags(rawBody)).trim();
             long createdAt = 0L;
             final String addDateRaw = extractAttr(ADD_DATE_ATTR_PATTERN, attrs);
             if (addDateRaw != null) {
@@ -375,6 +381,21 @@ final class BookmarkSync {
         return out;
     }
 
+    private static int findTagEnd(String s, int from) {
+        char quote = 0;
+        for (int i = from; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '>') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private static String extractAttr(Pattern pattern, String attrs) {
         if (attrs == null) return null;
         final Matcher m = pattern.matcher(attrs);
@@ -385,12 +406,73 @@ final class BookmarkSync {
     }
 
     private static String stripTags(String html) {
-        return html.replaceAll("<[^>]*>", "");
+        if (html == null || html.isEmpty() || html.indexOf('<') < 0) return html == null ? "" : html;
+        final StringBuilder sb = new StringBuilder(html.length());
+        boolean inTag = false;
+        for (int i = 0; i < html.length(); i++) {
+            final char c = html.charAt(i);
+            if (c == '<') {
+                inTag = true;
+            } else if (c == '>' && inTag) {
+                inTag = false;
+            } else if (!inTag) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
-    private static String unescapeHtml(String text) {
+    static String unescapeHtml(String text) {
         if (text == null || text.isEmpty()) return "";
-        return Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString();
+        if (text.indexOf('&') < 0) return text;
+        final StringBuilder sb = new StringBuilder(text.length());
+        final int len = text.length();
+        for (int i = 0; i < len; i++) {
+            final char c = text.charAt(i);
+            if (c != '&') {
+                sb.append(c);
+                continue;
+            }
+            final int semi = text.indexOf(';', i + 1);
+            if (semi < 0 || semi - i > 12) {
+                sb.append(c);
+                continue;
+            }
+            final String entity = text.substring(i + 1, semi);
+            final String decoded = decodeEntity(entity);
+            if (decoded != null) {
+                sb.append(decoded);
+                i = semi;
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String decodeEntity(String entity) {
+        if (entity.isEmpty()) return null;
+        if (entity.charAt(0) == '#') {
+            try {
+                final int codePoint = (entity.length() > 2 && (entity.charAt(1) == 'x' || entity.charAt(1) == 'X'))
+                        ? Integer.parseInt(entity.substring(2), 16)
+                        : Integer.parseInt(entity.substring(1), 10);
+                if (Character.isValidCodePoint(codePoint)) {
+                    return new String(Character.toChars(codePoint));
+                }
+            } catch (NumberFormatException ignored) {
+            }
+            return null;
+        }
+        switch (entity.toLowerCase(Locale.ROOT)) {
+            case "amp": return "&";
+            case "lt": return "<";
+            case "gt": return ">";
+            case "quot": return "\"";
+            case "apos": return "'";
+            case "nbsp": return " ";
+            default: return null;
+        }
     }
 
     private static String formatImportSummary(BookmarkRepository.ImportSummary s) {
@@ -414,7 +496,17 @@ final class BookmarkSync {
         return sb.toString();
     }
 
+    private void toastOnUi(String message) {
+        activity.runOnUiThread(() -> {
+            if (isAlive()) {
+                toast(message);
+            }
+        });
+    }
+
     private void toast(String message) {
-        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
+        if (isAlive()) {
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show();
+        }
     }
 }

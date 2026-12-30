@@ -98,6 +98,13 @@ public class SuggestionAndHistoryTest {
         assertTrue(!HistoryRepository.isTrackableUrl("file:///sdcard/a.html", "Local"));
         assertTrue(!HistoryRepository.isTrackableUrl("data:text/html,hi", "Data"));
         assertTrue(!HistoryRepository.isTrackableUrl("javascript:void(0)", "JS"));
+        assertTrue(!HistoryRepository.isTrackableUrl("intent://scan/#Intent;scheme=zxing;end", "Intent"));
+        assertTrue(!HistoryRepository.isTrackableUrl("content://com.example/secret", "Content"));
+        assertTrue(!HistoryRepository.isTrackableUrl("tel:+15551234567", "Tel"));
+        assertTrue(!HistoryRepository.isTrackableUrl("mailto:test@example.com", "Mail"));
+        assertTrue(!HistoryRepository.isTrackableUrl("market://details?id=com.example", "Market"));
+        assertTrue(!HistoryRepository.isTrackableUrl("https://example.com/\nbad", "Bad"));
+        assertTrue(HistoryRepository.isTrackableUrl("http://example.com/page", "Example"));
         assertTrue(HistoryRepository.isTrackableUrl("https://example.com/page", "Example"));
     }
 }

@@ -81,9 +81,19 @@ public interface HistoryDao {
     @Query("DELETE FROM history_entries WHERE url IN (:urls)")
     int deleteByUrls(List<String> urls);
 
-    @Query("DELETE FROM history_entries WHERE id NOT IN ("
-            + "SELECT id FROM history_entries ORDER BY visited_at DESC, id DESC LIMIT :maxRows)")
-    int pruneOldestKeepingNewest(int maxRows);
+    class CutoffPoint {
+        public long id;
+        @androidx.room.ColumnInfo(name = "visited_at")
+        public long visitedAt;
+    }
+
+    @Query("SELECT id, visited_at FROM history_entries "
+            + "ORDER BY visited_at DESC, id DESC LIMIT 1 OFFSET :offset")
+    CutoffPoint findCutoffAtOffset(int offset);
+
+    @Query("DELETE FROM history_entries "
+            + "WHERE visited_at < :cutoffTime OR (visited_at = :cutoffTime AND id <= :cutoffId)")
+    int deleteOlderThanOrEqual(long cutoffTime, long cutoffId);
 
     @Query("DELETE FROM history_entries")
     void deleteAll();

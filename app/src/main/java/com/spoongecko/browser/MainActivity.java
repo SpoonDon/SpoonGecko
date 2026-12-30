@@ -697,6 +697,7 @@ public class MainActivity extends Activity
         });
 
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
+        historyDialog.setOnBookmarksChanged(this::refreshHomeBookmarks);
         bookmarksDialog = new BookmarksDialog(this, bookmarks);   // [BOOKMARKS]
         bookmarksDialog.setOnChanged(this::refreshHomeBookmarks);
         homeBookmarkDialogs = new HomeBookmarkDialogs(this, bookmarks);
@@ -1589,6 +1590,7 @@ public class MainActivity extends Activity
 
     private void openUrlFromHistory(String url) {
         if (url == null || url.trim().isEmpty() || destroying || tabManager == null) return;
+        if (!HistoryRepository.isTrackableUrl(url, null)) return;
         final Tab active = tabManager.getActiveTab();
         final boolean onHome = screen != null && screen.isHomePanelVisible() && isActiveTabEmpty();
         if (active != null && !active.awaitingOpen && active.session.isOpen() && onHome
