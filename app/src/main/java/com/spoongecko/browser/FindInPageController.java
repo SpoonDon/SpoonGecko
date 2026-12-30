@@ -66,6 +66,8 @@ public final class FindInPageController {
     /** The session the last search ran on — close() clears the matches there,
      * even if another tab has become active in the meantime. */
     private GeckoSession searchedSession;
+    private int findGeneration;
+    private boolean suppressTextWatcher;
 
     public FindInPageController(Activity activity, Host host) {
         this.activity = activity;
@@ -102,6 +104,7 @@ public final class FindInPageController {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
+                if (suppressTextWatcher) return;
                 find(GeckoSession.FINDER_FIND_FORWARD);
             }
         });
@@ -169,9 +172,11 @@ public final class FindInPageController {
         final Tab t = host.activeSearchTab();
         if (t == null || !t.session.isOpen()) return;
         final int baseIme = EditorInfo.IME_ACTION_SEARCH;
-        input.setImeOptions(t.isPrivate
+        final int targetIme = t.isPrivate
                 ? (baseIme | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
-                : baseIme);
+                : baseIme;
+        final boolean imeChanged = input.getImeOptions() != targetIme;
+        input.setImeOptions(targetIme);
         try {
             // Highlight every match, not just the selected one.
             t.session.getFinder().setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL);
@@ -181,16 +186,30 @@ public final class FindInPageController {
         setNavEnabled(false);
         bar.setVisibility(View.VISIBLE);
         input.requestFocus();
-        showKeyboard();
-        // Reopening with a query left over from last time: search again, so
-        // the highlighting comes back with the bar.
-        if (input.getText().length() > 0) find(GeckoSession.FINDER_FIND_FORWARD);
+        if (imeChanged) {
+            final InputMethodManager imm = (InputMethodManager)
+                    activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.restartInput(input);
+        }
+        input.post(() -> {
+            if (isVisible() && input.hasFocus() && !activity.isFinishing() && !activity.isDestroyed()) {
+                showKeyboard();
+            }
+        });
     }
 
-    /** Hides the bar, the keyboard, and the highlighting on the page. */
+    /** Hides the bar, the keyboard, clears the query, and removes highlighting on the page. */
     public void close() {
         bar.setVisibility(View.GONE);
         hideKeyboard();
+        if (input.getText().length() > 0) {
+            suppressTextWatcher = true;
+            try {
+                input.setText("");
+            } finally {
+                suppressTextWatcher = false;
+            }
+        }
         clearMatches();
     }
 
@@ -218,6 +237,7 @@ public final class FindInPageController {
         if (t == null || !t.session.isOpen()) return;
         final GeckoSession targetSession = t.session;
         searchedSession = targetSession;
+        final int gen = ++findGeneration;
         try {
             GeckoResult<GeckoSession.FinderResult> result =
                     targetSession.getFinder().find(query, flags);
@@ -225,19 +245,21 @@ public final class FindInPageController {
             result.accept(r -> activity.runOnUiThread(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 final Tab active = host.activeSearchTab();
-                if (r == null || !isVisible() || searchedSession != targetSession
+                if (r == null || gen != findGeneration || !isVisible()
+                        || searchedSession != targetSession
                         || active == null || active.session != targetSession
                         || input.getText().length() == 0) {
                     return;
                 }
                 updateCounter(r);
-            }));
+            })).exceptionally(e -> null);
         } catch (RuntimeException e) {
             // The session closed between the check and the call: nothing to search.
         }
     }
 
     private void clearMatches() {
+        findGeneration++;
         final GeckoSession session = searchedSession;
         searchedSession = null;
         if (session == null) return;

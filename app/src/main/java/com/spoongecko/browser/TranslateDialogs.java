@@ -51,6 +51,7 @@ final class TranslateDialogs {
 
     /** Closes everything that is showing (the activity is going away). */
     void dismissAll() {
+        translator.cancelWaitersFor(activity);
         for (Dialog d : new ArrayList<>(open)) {
             try {
                 d.dismiss();
@@ -147,13 +148,13 @@ final class TranslateDialogs {
     /** Opens the translate dialog once the lists of languages are known. */
     void showTranslate() {
         if (finishing()) return;
-        translator.whenLanguagesLoaded(this::buildTranslate);
+        translator.whenLanguagesLoaded(activity, this::buildTranslate);
     }
 
     /** Opens the default target language picker directly (used from Settings). */
     void showTargetLanguagePicker(final Runnable onPicked) {
         if (finishing()) return;
-        translator.whenLanguagesLoaded(() -> {
+        translator.whenLanguagesLoaded(activity, () -> {
             if (finishing()) return;
             final String current = TranslationLanguages.match(
                     translator.targetLanguage(), codes(translator.toLanguages()));
@@ -166,7 +167,8 @@ final class TranslateDialogs {
 
     private void buildTranslate() {
         if (finishing()) return;
-        final PageTranslator.PageInfo page = translator.currentPage();
+        final Tab targetTab = translator.activeTabRef();
+        final PageTranslator.PageInfo page = translator.currentPageFor(targetTab);
         final List<String> fromCodes = codes(translator.fromLanguages());
         final List<String> toCodes = codes(translator.toLanguages());
         final Dialog d = newDialog(R.layout.dialog_translate, 0.92f, 0f);
@@ -287,24 +289,38 @@ final class TranslateDialogs {
             final boolean samePair = active
                     && from[0].equalsIgnoreCase(page.from) && to[0].equalsIgnoreCase(page.to);
             d.dismiss();
-            if (samePair) translator.restoreFromDialog();
-            else translator.translateFromDialog(from[0], to[0]);
+            if (samePair) translator.restoreTabFromDialog(targetTab);
+            else translator.translateTabFromDialog(targetTab, from[0], to[0]);
         });
 
         ruleAsk.setOnClickListener(v -> setRuleFromDialog(from[0], RuntimeTranslation.OFFER, refresh));
         ruleAlways.setOnClickListener(v -> setRuleFromDialog(from[0], RuntimeTranslation.ALWAYS, refresh));
         ruleNever.setOnClickListener(v -> setRuleFromDialog(from[0], RuntimeTranslation.NEVER, refresh));
 
+        final boolean[] siteSaving = {false};
         siteToggle.setOnClickListener(v -> {
-            never[0] = !never[0];
-            translator.setNeverSite(never[0]);
-            refresh.run();
+            if (siteSaving[0]) return;
+            final boolean desired = !never[0];
+            siteSaving[0] = true;
+            siteToggle.setEnabled(false);
+            siteToggle.setAlpha(0.55f);
+            translator.setNeverSiteForTab(targetTab, desired, ok -> {
+                siteSaving[0] = false;
+                siteToggle.setEnabled(true);
+                siteToggle.setAlpha(1f);
+                if (Boolean.TRUE.equals(ok)) {
+                    never[0] = desired;
+                }
+                if (!finishing() && d.isShowing()) {
+                    refresh.run();
+                }
+            });
         });
         offersToggle.setOnClickListener(v -> {
             translator.setOffersEnabled(!translator.offersEnabled());
             refresh.run();
         });
-        d.findViewById(R.id.tr_rules).setOnClickListener(v -> showRules());
+        d.findViewById(R.id.tr_rules).setOnClickListener(v -> showRules(refresh));
         d.findViewById(R.id.tr_close).setOnClickListener(v -> d.dismiss());
 
         refresh.run();
@@ -404,7 +420,7 @@ final class TranslateDialogs {
 
     void showRules(final Runnable onChanged) {
         if (finishing()) return;
-        translator.whenRulesLoaded(() -> buildRules(onChanged));
+        translator.whenRulesLoaded(activity, () -> buildRules(onChanged));
     }
 
     private void buildRules(final Runnable onChanged) {
@@ -435,6 +451,7 @@ final class TranslateDialogs {
                     rule -> translator.setRule(row.code, rule, reload));
         });
         d.findViewById(R.id.lr_add).setOnClickListener(v -> translator.whenLanguagesLoaded(
+                activity,
                 () -> pickLanguage("Add a language", translator.fromLanguages(), null, lang ->
                         chooseRule(lang.name, translator.ruleFor(lang.code),
                                 rule -> translator.setRule(lang.code, rule, reload)))));

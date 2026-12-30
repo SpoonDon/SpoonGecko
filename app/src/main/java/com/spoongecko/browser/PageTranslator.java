@@ -27,7 +27,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.WeakHashMap;
+import java.util.function.Consumer;
 
 /**
  * [TRANSLATE] Translating web pages, on the device, with GeckoView's translation engine.
@@ -73,11 +76,32 @@ final class PageTranslator {
         boolean neverRequested;
         /** ...and it was answered. Translating by itself waits for this. */
         boolean neverKnown;
+        int neverAttempts;
+        boolean lastActionWasRestore;
         long downloadBytes;
         int generation;
         String lastFrom;
         String lastTo;
         Runnable timeout;
+    }
+
+    private static final class Waiter {
+        final WeakReference<Activity> owner;
+        final Runnable action;
+
+        Waiter(Activity owner, Runnable action) {
+            this.owner = new WeakReference<>(owner);
+            this.action = action;
+        }
+
+        boolean belongsTo(Activity target) {
+            return target != null && owner.get() == target;
+        }
+
+        boolean isAlive() {
+            final Activity a = owner.get();
+            return a == null || (!a.isFinishing() && !a.isDestroyed());
+        }
     }
 
     /** What the translate dialog needs to know about the page on screen. */
@@ -130,8 +154,9 @@ final class PageTranslator {
     private boolean preferredLoading;
     private boolean languagesLoading;
     private boolean rulesLoading;
-    private final List<Runnable> languageWaiters = new ArrayList<>();
-    private final List<Runnable> rulesWaiters = new ArrayList<>();
+    private final List<Waiter> languageWaiters = new ArrayList<>();
+    private final List<Waiter> silentLanguageWaiters = new ArrayList<>();
+    private final List<Waiter> rulesWaiters = new ArrayList<>();
 
     /** One delegate serves every session: each callback says which session it is about. */
     private final SessionTranslation.Delegate delegate = new SessionTranslation.Delegate() {
@@ -173,7 +198,21 @@ final class PageTranslator {
     }
 
     void unbind() {
-        for (Page p : new ArrayList<>(pages.values())) cancelTimeout(p);
+        final Activity departing = this.activity;
+        if (departing != null) {
+            cancelWaitersFor(departing);
+        }
+        if (tabs != null) {
+            final Set<GeckoSession> windowSessions = new HashSet<>();
+            for (Tab t : tabs.getTabs()) {
+                if (t != null && t.session != null) windowSessions.add(t.session);
+            }
+            for (Map.Entry<GeckoSession, Page> entry : new ArrayList<>(pages.entrySet())) {
+                if (windowSessions.contains(entry.getKey())) {
+                    cancelTimeout(entry.getValue());
+                }
+            }
+        }
         if (dialogs != null) dialogs.dismissAll();
         if (banner != null && bannerParent != null) bannerParent.removeView(banner);
         banner = null;
@@ -187,6 +226,21 @@ final class PageTranslator {
         activity = null;
         tabs = null;
         fullScreen = false;
+    }
+
+    void cancelWaitersFor(Activity target) {
+        if (target == null) return;
+        removeWaitersFor(languageWaiters, target);
+        removeWaitersFor(silentLanguageWaiters, target);
+        removeWaitersFor(rulesWaiters, target);
+    }
+
+    private static void removeWaitersFor(List<Waiter> list, Activity target) {
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (list.get(i).belongsTo(target)) {
+                list.remove(i);
+            }
+        }
     }
 
     /** Called for every tab's session, once, before it is opened. */
@@ -232,9 +286,14 @@ final class PageTranslator {
         }
     }
 
+    private boolean isLockedPrivateTab(Tab t) {
+        return t != null && t.isPrivate && activity != null && IncognitoLockController.isLocked(activity);
+    }
+
     /** The menu entry, or null when on the home page or when this device cannot translate. */
     String menuLabel() {
-        if (activity == null || Boolean.FALSE.equals(engineSupported) || currentPage() == null) {
+        if (activity == null || Boolean.FALSE.equals(engineSupported)
+                || isLockedPrivateTab(activeTab()) || currentPage() == null) {
             return null;
         }
         return "Translate";
@@ -303,10 +362,11 @@ final class PageTranslator {
 
     /** Asks whether the user said never to translate this site (needed before translating by itself). */
     private void ensureNeverSite(final GeckoSession session, final Page p) {
-        if (p.neverRequested) return;
+        if (p.neverRequested || p.neverKnown || p.neverAttempts >= 2) return;
         final SessionTranslation st = session.getSessionTranslation();
         if (st == null) return;
         p.neverRequested = true;
+        p.neverAttempts++;
         try {
             st.getNeverTranslateSiteSetting()
                     .accept(never -> main.post(() -> {
@@ -317,10 +377,16 @@ final class PageTranslator {
                         refreshFor(session, p);
                     }))
                     .exceptionally(e -> {
+                        main.post(() -> {
+                            if (pages.get(session) == p && !p.neverKnown) {
+                                p.neverRequested = false;
+                            }
+                        });
                         Log.w(TAG, "could not read the never-translate setting of the site", e);
                         return null;
                     });
         } catch (RuntimeException e) {
+            if (!p.neverKnown) p.neverRequested = false;
             Log.w(TAG, "could not read the never-translate setting of the site", e);
         }
     }
@@ -333,6 +399,14 @@ final class PageTranslator {
         if (f.docLang == null || !f.docSupported) return;
         if (rules == null) {
             whenRulesLoaded(() -> maybeAutoTranslate(session));
+            return;
+        }
+        if ((fromLangs == null || toLangs == null) && !languagesLoading) {
+            loadLanguagesSilent(() -> maybeAutoTranslate(session));
+            return;
+        }
+        if (fromLangs == null || toLangs == null) {
+            silentLanguageWaiters.add(new Waiter(null, () -> maybeAutoTranslate(session)));
             return;
         }
         if (!p.neverKnown) {
@@ -373,6 +447,7 @@ final class PageTranslator {
         f.translationRequested = true;
         f.pendingFrom = from;
         f.pendingTo = to;
+        p.lastActionWasRestore = false;
         p.lastFrom = from;
         p.lastTo = to;
         p.downloadBytes = 0;
@@ -442,6 +517,7 @@ final class PageTranslator {
         final SessionTranslation st = session.getSessionTranslation();
         p.generation++;
         final int gen = p.generation;
+        p.lastActionWasRestore = true;
         cancelTimeout(p);
         if (st == null) {
             toast("Couldn't show the original page");
@@ -515,9 +591,13 @@ final class PageTranslator {
         return t != null && t.session == session;
     }
 
-    private void refreshBanner() {
+    void refreshBanner() {
         final Tab t = activeTab();
         if (t == null || banner == null) return;
+        if (isLockedPrivateTab(t)) {
+            banner.setVisibility(View.GONE);
+            return;
+        }
         final Page p = pages.get(t.session);
         if (p == null) {
             banner.setVisibility(View.GONE);
@@ -549,7 +629,7 @@ final class PageTranslator {
         if (banner == null) return;
         final Tab t = activeTab();
         if (ui.kind == TranslationFlow.Kind.HIDDEN || fullScreen || t == null
-                || !isWebPage(t) || t.awaitingOpen) {
+                || isLockedPrivateTab(t) || !isWebPage(t) || t.awaitingOpen) {
             banner.setVisibility(View.GONE);
             return;
         }
@@ -612,7 +692,9 @@ final class PageTranslator {
                 restore(t.session, p, true, null);
                 break;
             case ERROR:
-                if (p.lastFrom != null && p.lastTo != null) {
+                if (p.lastActionWasRestore) {
+                    restore(t.session, p, true, null);
+                } else if (p.lastFrom != null && p.lastTo != null) {
                     startTranslation(t.session, p, p.lastFrom, p.lastTo);
                 } else {
                     p.facts.failure = null;
@@ -702,15 +784,20 @@ final class PageTranslator {
             }
         }
         if (rules == null && !rulesLoading) whenRulesLoaded(null);
+        if ((fromLangs == null || toLangs == null) && !languagesLoading) loadLanguagesSilent(null);
     }
 
     /** Runs {@code ready} once the language rules are known (they are loaded if needed). */
     void whenRulesLoaded(Runnable ready) {
+        whenRulesLoaded(null, ready);
+    }
+
+    void whenRulesLoaded(Activity owner, Runnable ready) {
         if (rules != null) {
             if (ready != null) ready.run();
             return;
         }
-        if (ready != null) rulesWaiters.add(ready);
+        if (ready != null) rulesWaiters.add(new Waiter(owner, ready));
         if (rulesLoading) return;
         rulesLoading = true;
         try {
@@ -718,9 +805,11 @@ final class PageTranslator {
                     .accept(map -> main.post(() -> {
                         rulesLoading = false;
                         rules = map == null ? new HashMap<String, String>() : new HashMap<>(map);
-                        final List<Runnable> waiting = new ArrayList<>(rulesWaiters);
+                        final List<Waiter> waiting = new ArrayList<>(rulesWaiters);
                         rulesWaiters.clear();
-                        for (Runnable r : waiting) r.run();
+                        for (Waiter w : waiting) {
+                            if (w.isAlive()) w.action.run();
+                        }
                     }))
                     .exceptionally(e -> {
                         main.post(this::rulesFailed);
@@ -745,11 +834,28 @@ final class PageTranslator {
      * loaded (no connection to the engine yet) the user is told and {@code ready} does not run.
      */
     void whenLanguagesLoaded(Runnable ready) {
+        whenLanguagesLoaded(null, ready);
+    }
+
+    void whenLanguagesLoaded(Activity owner, Runnable ready) {
         if (fromLangs != null && toLangs != null) {
             ready.run();
             return;
         }
-        languageWaiters.add(ready);
+        languageWaiters.add(new Waiter(owner, ready));
+        startLoadLanguages();
+    }
+
+    private void loadLanguagesSilent(Runnable ready) {
+        if (fromLangs != null && toLangs != null) {
+            if (ready != null) ready.run();
+            return;
+        }
+        if (ready != null) silentLanguageWaiters.add(new Waiter(null, ready));
+        startLoadLanguages();
+    }
+
+    private void startLoadLanguages() {
         if (languagesLoading) return;
         languagesLoading = true;
         try {
@@ -758,13 +864,20 @@ final class PageTranslator {
                         languagesLoading = false;
                         fromLangs = convert(support == null ? null : support.fromLanguages);
                         toLangs = convert(support == null ? null : support.toLanguages);
-                        final List<Runnable> waiting = new ArrayList<>(languageWaiters);
+                        final List<Waiter> waiting = new ArrayList<>(languageWaiters);
+                        final List<Waiter> silent = new ArrayList<>(silentLanguageWaiters);
                         languageWaiters.clear();
-                        for (Runnable r : waiting) r.run();
+                        silentLanguageWaiters.clear();
+                        for (Waiter w : waiting) {
+                            if (w.isAlive()) w.action.run();
+                        }
+                        for (Waiter w : silent) {
+                            if (w.isAlive()) w.action.run();
+                        }
                         refreshBanner();
                     }))
                     .exceptionally(e -> {
-                        main.post(() -> languagesFailed());
+                        main.post(this::languagesFailed);
                         Log.w(TAG, "could not load the list of languages", e);
                         return null;
                     });
@@ -776,8 +889,12 @@ final class PageTranslator {
 
     private void languagesFailed() {
         languagesLoading = false;
+        final boolean userWaiting = !languageWaiters.isEmpty();
         languageWaiters.clear();
-        toast("Couldn't load the list of languages. Try again in a moment.");
+        silentLanguageWaiters.clear();
+        if (userWaiting) {
+            toast("Couldn't load the list of languages. Try again in a moment.");
+        }
     }
 
     private static List<TranslationLanguages.Lang> convert(List<TranslationsController.Language> in) {
@@ -853,10 +970,17 @@ final class PageTranslator {
         return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
+    Tab activeTabRef() {
+        return activeTab();
+    }
+
     /** The page on screen, or null when there is none (home page, nothing loaded). */
     PageInfo currentPage() {
-        final Tab t = activeTab();
-        if (t == null || t.awaitingOpen || !isWebPage(t)) return null;
+        return currentPageFor(activeTab());
+    }
+
+    PageInfo currentPageFor(Tab t) {
+        if (t == null || t.awaitingOpen || isLockedPrivateTab(t) || !isWebPage(t)) return null;
         final Page p = page(t.session);
         final TranslationFlow.Ui ui = decide(p);
         final TranslationFlow.Facts f = p.facts;
@@ -869,8 +993,16 @@ final class PageTranslator {
 
     /** Translate (or translate again) the page on screen between the languages picked by hand. */
     void translateFromDialog(final String from, final String to) {
-        final Tab t = activeTab();
-        if (t == null || t.awaitingOpen) return;
+        translateTabFromDialog(activeTab(), from, to);
+    }
+
+    void translateTabFromDialog(final Tab t, final String from, final String to) {
+        if (t == null || t.awaitingOpen || isLockedPrivateTab(t)) return;
+        if (tabs != null && !tabs.getTabs().contains(t)) return;
+        if (from == null || to == null || TranslationLanguages.sameLanguage(from, to)) {
+            toast("Choose two different languages");
+            return;
+        }
         setTarget(to);
         final GeckoSession session = t.session;
         final Page p = page(session);
@@ -884,37 +1016,55 @@ final class PageTranslator {
     }
 
     void restoreFromDialog() {
-        final Tab t = activeTab();
-        if (t == null) return;
+        restoreTabFromDialog(activeTab());
+    }
+
+    void restoreTabFromDialog(final Tab t) {
+        if (t == null || isLockedPrivateTab(t)) return;
+        if (tabs != null && !tabs.getTabs().contains(t)) return;
         final Page p = pages.get(t.session);
         if (p != null) restore(t.session, p, true, null);
     }
 
     /** Sets "never translate this site" for the page on screen. */
     void setNeverSite(final boolean never) {
-        final Tab t = activeTab();
-        if (t == null) return;
+        setNeverSiteForTab(activeTab(), never, null);
+    }
+
+    void setNeverSiteForTab(final Tab t, final boolean never, final Consumer<Boolean> onResult) {
+        if (t == null || isLockedPrivateTab(t) || (tabs != null && !tabs.getTabs().contains(t))) {
+            toast("Couldn't change the setting");
+            if (onResult != null) onResult.accept(Boolean.FALSE);
+            return;
+        }
         final GeckoSession session = t.session;
         final Page p = page(session);
         final SessionTranslation st = session.getSessionTranslation();
         if (st == null) {
             toast("Couldn't change the setting");
+            if (onResult != null) onResult.accept(Boolean.FALSE);
             return;
         }
         try {
             st.setNeverTranslateSiteSetting(Boolean.valueOf(never))
                     .accept(v -> main.post(() -> {
+                        if (pages.get(session) != p) return;
                         p.facts.neverSite = never;
                         p.neverRequested = true;
                         p.neverKnown = true;
                         refreshFor(session, p);
+                        if (onResult != null) onResult.accept(Boolean.TRUE);
                     }))
                     .exceptionally(e -> {
-                        main.post(() -> toast("Couldn't change the setting"));
+                        main.post(() -> {
+                            toast("Couldn't change the setting");
+                            if (onResult != null) onResult.accept(Boolean.FALSE);
+                        });
                         return null;
                     });
         } catch (RuntimeException e) {
             toast("Couldn't change the setting");
+            if (onResult != null) onResult.accept(Boolean.FALSE);
         }
     }
 

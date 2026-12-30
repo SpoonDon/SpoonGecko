@@ -294,4 +294,32 @@ public class BrowserSettingsAndRoutingTest {
         stagedApk.delete();
         pubCapture.delete();
     }
+
+    @Test
+    public void pdfSupport_clearPrivatePdfs_preservesPublicPdfs() throws Exception {
+        final java.io.File pdfRoot = UploadFileProvider.pdfsRoot(ctx);
+        final java.io.File pubFolder = new java.io.File(pdfRoot, "p-100-1");
+        final java.io.File privFolder = new java.io.File(new java.io.File(pdfRoot, "private"), "p-100-2");
+        assertTrue(pubFolder.mkdirs() || pubFolder.isDirectory());
+        assertTrue(privFolder.mkdirs() || privFolder.isDirectory());
+
+        final java.io.File pubPdf = new java.io.File(pubFolder, "public.pdf");
+        final java.io.File privPdf = new java.io.File(privFolder, "secret.pdf");
+        assertTrue(pubPdf.createNewFile() || pubPdf.exists());
+        assertTrue(privPdf.createNewFile() || privPdf.exists());
+
+        PdfSupport.clearPrivatePdfs(ctx);
+
+        final long deadline = System.currentTimeMillis() + 3000L;
+        while (privPdf.exists() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L);
+        }
+
+        assertTrue(pubPdf.exists());
+        assertFalse(privPdf.exists());
+        assertFalse(privFolder.exists());
+
+        pubPdf.delete();
+        pubFolder.delete();
+    }
 }

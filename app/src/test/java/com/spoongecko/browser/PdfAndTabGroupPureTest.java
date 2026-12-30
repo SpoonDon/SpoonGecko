@@ -77,4 +77,32 @@ public class PdfAndTabGroupPureTest {
         assertEquals("wikipedia.org", TabGroup.suggestTitleForUrl("https://m.wikipedia.org/wiki/Java"));
         assertEquals("", TabGroup.suggestTitleForUrl("about:blank"));
     }
+
+    @Test
+    public void pdfSupport_truncatesLongFileNameWhilePreservingExtension() {
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 160; i++) sb.append('a');
+        sb.append(".pdf");
+        final String truncated = PdfSupport.truncateFileName(sb.toString(), 120);
+        assertEquals(120, truncated.length());
+        assertTrue(truncated.endsWith(".pdf"));
+        assertEquals("report.pdf", PdfSupport.truncateFileName("report.pdf", 120));
+        assertEquals("document.pdf", PdfSupport.truncateFileName("", 120));
+    }
+
+    @Test
+    public void browserPrompts_parseDateBoundsMsSupportsPre1970Dates() {
+        final long pre1970 = BrowserPrompts.parseDateBoundsMs("1900-01-01");
+        assertTrue(pre1970 != Long.MIN_VALUE);
+        assertTrue(pre1970 < 0L);
+
+        final long post1970 = BrowserPrompts.parseDateBoundsMs("2025-05-15T10:30");
+        assertTrue(post1970 != Long.MIN_VALUE);
+        assertTrue(post1970 > 0L);
+
+        assertEquals(Long.MIN_VALUE, BrowserPrompts.parseDateBoundsMs(""));
+        assertEquals(Long.MIN_VALUE, BrowserPrompts.parseDateBoundsMs(null));
+        assertEquals(Long.MIN_VALUE, BrowserPrompts.parseDateBoundsMs("not-a-date"));
+        assertEquals(Long.MIN_VALUE, BrowserPrompts.parseDateBoundsMs("2024-02-30"));
+    }
 }

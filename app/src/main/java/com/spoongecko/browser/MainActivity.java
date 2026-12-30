@@ -1979,6 +1979,7 @@ public class MainActivity extends Activity
         if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateFinishedEntries();
             FilePicker.clearPrivateUploads(this);
+            PdfSupport.clearPrivatePdfs(this);
             HttpsOnlyController.clearPrivateSessionExceptions();
             SitePermissionsStore.clearPrivateSessionOverrides();
         }
@@ -5252,6 +5253,7 @@ public class MainActivity extends Activity
         }
         if (dialogs != null) dialogs.dismissAll();
         if (siteSettingsDialogs != null) siteSettingsDialogs.dismissAll();
+        PdfSupport.dismissDialogs(this);
         AppUpdateManager.dismissDialogs(this);
         closeDialog(localNetworkPrompt);
         closeDialog(localNetworkDenied);
@@ -5296,6 +5298,7 @@ public class MainActivity extends Activity
         if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateEntries();
             FilePicker.clearPrivateUploads(this);
+            PdfSupport.clearPrivatePdfs(this);
             HttpsOnlyController.clearPrivateSessionExceptions();
             SitePermissionsStore.clearPrivateSessionOverrides();
         }
@@ -5889,6 +5892,8 @@ public class MainActivity extends Activity
             }
             if (findInPage != null && findInPage.isVisible()) findInPage.close();
             if (popups != null) popups.dismissAll();
+            if (prompts != null) prompts.dismissPrivateDialogs();
+            PdfSupport.dismissPrivateDialogs(this);
             if (suggestions != null && suggestions.isVisible()) suggestions.hide();
             if (urlBar != null && urlBar.hasFocus()) urlBar.clearFocus();
             if (searchBar != null && searchBar.hasFocus()) searchBar.clearFocus();
@@ -5909,6 +5914,7 @@ public class MainActivity extends Activity
                         || shouldKeepSessionActiveInBackground(active));
             }
         }
+        if (translatorOwner == this) PageTranslator.get().refreshBanner();
         updateToolbarState();
         updateTabGroupBar();
     }
@@ -5984,6 +5990,7 @@ public class MainActivity extends Activity
             if (appCtx != null) {
                 DownloadEngine.get(appCtx).clearPrivateEntries();
                 FilePicker.clearPrivateUploads(appCtx);
+                PdfSupport.clearPrivatePdfs(appCtx);
                 syncIncognitoNotification(appCtx);
             }
         });

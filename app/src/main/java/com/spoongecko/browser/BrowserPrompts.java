@@ -16,6 +16,7 @@ import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.DatePicker;
 import android.widget.EditText;
@@ -43,6 +44,7 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.RepostConfirmPrompt;
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.SharePrompt;
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.TextPrompt;
 
+import java.lang.ref.WeakReference;
 import java.text.DateFormatSymbols;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -70,8 +72,23 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     private static final Pattern PATTERN_MONTH = Pattern.compile("^(\\d{4})-(\\d{2})$");
     private static final Pattern PATTERN_WEEK = Pattern.compile("^(\\d{4})-W(\\d{2})$");
 
+    private static final class TrackedPrompt {
+        final Dialog dialog;
+        final boolean isPrivate;
+        final WeakReference<GeckoSession> sessionRef;
+        final Runnable dismissFallback;
+
+        TrackedPrompt(Dialog dialog, boolean isPrivate, GeckoSession session,
+                      Runnable dismissFallback) {
+            this.dialog = dialog;
+            this.isPrivate = isPrivate;
+            this.sessionRef = session != null ? new WeakReference<>(session) : null;
+            this.dismissFallback = dismissFallback;
+        }
+    }
+
     private final Activity activity;
-    private final List<Dialog> activeDialogs = new ArrayList<>();   // [M8]
+    private final List<TrackedPrompt> activeDialogs = new ArrayList<>();   // [M8]
     private final FilePicker filePicker;
 
     public BrowserPrompts(Activity activity) {
@@ -93,14 +110,34 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         }
     }
 
+    private static boolean isPrivateSession(GeckoSession session) {
+        return session != null && session.getSettings() != null
+                && session.getSettings().getUsePrivateMode();
+    }
+
+    private boolean shouldSuppressForLock(GeckoSession session) {
+        return cannotShowDialogs()
+                || (isPrivateSession(session) && IncognitoLockController.isLocked(activity));
+    }
+
     private boolean cannotShowDialogs() {
         return activity.isFinishing() || activity.isDestroyed();
     }
 
-    private Dialog track(Dialog d, Runnable onDismissFallback) {
-        activeDialogs.add(d);
+    private static void applyNoPersonalizedLearning(
+            EditText input, boolean isPrivate, boolean force) {
+        if (input == null) return;
+        if (isPrivate || force) {
+            input.setImeOptions(input.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        }
+    }
+
+    private Dialog track(GeckoSession session, Dialog d, Runnable onDismissFallback) {
+        final TrackedPrompt tracked = new TrackedPrompt(
+                d, isPrivateSession(session), session, onDismissFallback);
+        activeDialogs.add(tracked);
         d.setOnDismissListener(x -> {
-            activeDialogs.remove(d);
+            activeDialogs.remove(tracked);
             if (onDismissFallback != null) onDismissFallback.run();
         });
         return d;
@@ -121,15 +158,45 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         filePicker.onIncognitoUnlocked();
     }
 
-    /** [M8] Called from MainActivity.onDestroy() so no dialog window leaks. */
-    public void dismissAll() {
-        for (Dialog d : new ArrayList<>(activeDialogs)) {
-            try {
-                if (d.isShowing()) d.dismiss();
-            } catch (Exception ignored) {
+    /** Dismisses any visible prompts belonging to private sessions when incognito locks. */
+    public void dismissPrivateDialogs() {
+        final List<TrackedPrompt> toDismiss = new ArrayList<>();
+        for (int i = activeDialogs.size() - 1; i >= 0; i--) {
+            final TrackedPrompt tracked = activeDialogs.get(i);
+            final GeckoSession session = tracked.sessionRef != null ? tracked.sessionRef.get() : null;
+            if (tracked.isPrivate || isPrivateSession(session)) {
+                toDismiss.add(tracked);
+                activeDialogs.remove(i);
             }
         }
+        for (TrackedPrompt tracked : toDismiss) {
+            try {
+                if (tracked.dialog.isShowing()) {
+                    tracked.dialog.dismiss();
+                } else if (tracked.dismissFallback != null) {
+                    tracked.dismissFallback.run();
+                }
+            } catch (Exception ignored) {
+                if (tracked.dismissFallback != null) tracked.dismissFallback.run();
+            }
+        }
+    }
+
+    /** [M8] Called from MainActivity.onDestroy() so no dialog window leaks. */
+    public void dismissAll() {
+        final List<TrackedPrompt> toDismiss = new ArrayList<>(activeDialogs);
         activeDialogs.clear();
+        for (TrackedPrompt tracked : toDismiss) {
+            try {
+                if (tracked.dialog.isShowing()) {
+                    tracked.dialog.dismiss();
+                } else if (tracked.dismissFallback != null) {
+                    tracked.dismissFallback.run();
+                }
+            } catch (Exception ignored) {
+                if (tracked.dismissFallback != null) tracked.dismissFallback.run();
+            }
+        }
         filePicker.destroy();
     }
 
@@ -144,7 +211,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onAlertPrompt(
             GeckoSession session, final AlertPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.dismiss());
             return result;
         }
@@ -164,7 +231,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
                 null,
                 null,
                 dismissAction);
-        track(d, dismissAction);
+        track(session, d, dismissAction);
         return result;
     }
 
@@ -175,7 +242,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onButtonPrompt(
             GeckoSession session, final ButtonPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.dismiss());
             return result;
         }
@@ -195,7 +262,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
                 activity.getString(R.string.action_cancel),
                 () -> { if (once.fire()) result.complete(prompt.confirm(ButtonPrompt.Type.NEGATIVE)); },
                 cancelAction);
-        track(d, cancelAction);
+        track(session, d, cancelAction);
         return result;
     }
 
@@ -206,7 +273,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onTextPrompt(
             GeckoSession session, final TextPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.dismiss());
             return result;
         }
@@ -224,6 +291,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         }
 
         final EditText input = BrowserDialogs.glassInput(activity, "", InputType.TYPE_CLASS_TEXT);
+        applyNoPersonalizedLearning(input, isPrivateSession(session), false);
         input.setText(prompt.defaultValue == null ? "" : prompt.defaultValue);
         if (input.getText().length() > 0) {
             input.setSelection(input.getText().length());
@@ -252,7 +320,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
             d.dismiss();
         });
         d.setOnCancelListener(x -> dismissAction.run());
-        track(d, dismissAction);
+        track(session, d, dismissAction);
         d.show();
         return result;
     }
@@ -264,11 +332,12 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onAuthPrompt(
             GeckoSession session, final AuthPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.dismiss());
             return result;
         }
         final Once once = new Once();
+        final boolean isPrivate = isPrivateSession(session);
         final boolean passwordOnly =
                 (prompt.authOptions.flags & AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0;
 
@@ -287,11 +356,13 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         final EditText user = BrowserDialogs.glassInput(
                 activity, activity.getString(R.string.prompt_auth_username_hint),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        applyNoPersonalizedLearning(user, isPrivate, false);
         user.setText(prompt.authOptions.username == null ? "" : prompt.authOptions.username);
 
         final EditText pass = BrowserDialogs.glassInput(
                 activity, activity.getString(R.string.prompt_auth_password_hint),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        applyNoPersonalizedLearning(pass, isPrivate, true);
         pass.setText(prompt.authOptions.password == null ? "" : prompt.authOptions.password);
 
         if (!passwordOnly) {
@@ -331,7 +402,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
             d.dismiss();
         });
         d.setOnCancelListener(x -> dismissAction.run());
-        track(d, dismissAction);
+        track(session, d, dismissAction);
         d.show();
         return result;
     }
@@ -344,10 +415,10 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         final String label;
         final boolean disabled;
 
-        ChoiceRow(ChoicePrompt.Choice choice, String label) {
+        ChoiceRow(ChoicePrompt.Choice choice, String label, boolean parentDisabled) {
             this.choice = choice;
             this.label = label == null ? "" : label;
-            this.disabled = choice.disabled || choice.separator;
+            this.disabled = parentDisabled || choice.disabled || choice.separator;
         }
     }
 
@@ -355,7 +426,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onChoicePrompt(
             GeckoSession session, final ChoicePrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs() || prompt.choices == null || prompt.choices.length == 0) {
+        if (shouldSuppressForLock(session) || prompt.choices == null || prompt.choices.length == 0) {
             result.complete(prompt.dismiss());
             return result;
         }
@@ -366,10 +437,11 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
                 for (ChoicePrompt.Choice child : c.items) {
                     final String prefix = (c.label == null || c.label.isEmpty())
                             ? "" : c.label + " \u2014 ";
-                    rows.add(new ChoiceRow(child, prefix + (child.label == null ? "" : child.label)));
+                    rows.add(new ChoiceRow(
+                            child, prefix + (child.label == null ? "" : child.label), c.disabled));
                 }
             } else {
-                rows.add(new ChoiceRow(c, c.label));
+                rows.add(new ChoiceRow(c, c.label, false));
             }
         }
         if (rows.isEmpty()) {
@@ -396,8 +468,8 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         list.setDividerHeight(1);
         list.setSelector(android.R.color.transparent);
 
-        final int maxListHeight = Math.round(
-                activity.getResources().getDisplayMetrics().heightPixels * 0.52f);
+        final int maxListHeight = Math.max(
+                dp(120), Math.round(DialogFit.visibleBounds(activity).height() * 0.52f));
         final LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 rows.size() > 7 ? maxListHeight : ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -413,6 +485,16 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         content.addView(BrowserDialogs.glassButtonRow(activity, cancel, ok));
 
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, false, 0.88f);
+        if (rows.size() > 7) {
+            DialogFit.followResize(activity, d, () -> {
+                final int updatedMax = Math.max(
+                        dp(120), Math.round(DialogFit.visibleBounds(activity).height() * 0.52f));
+                if (llp.height != updatedMax) {
+                    llp.height = updatedMax;
+                    list.setLayoutParams(llp);
+                }
+            });
+        }
         final Runnable dismissAction = () -> {
             if (once.fire()) result.complete(prompt.dismiss());
         };
@@ -536,7 +618,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         }
 
         d.setOnCancelListener(x -> dismissAction.run());
-        track(d, dismissAction);
+        track(session, d, dismissAction);
         d.show();
         return result;
     }
@@ -568,7 +650,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onPopupPrompt(
             GeckoSession session, final PopupPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.confirm(AllowOrDeny.DENY));
             return result;
         }
@@ -589,7 +671,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
                 activity.getString(R.string.action_block),
                 denyAction,
                 denyAction);
-        track(d, denyAction);
+        track(session, d, denyAction);
         return result;
     }
 
@@ -600,7 +682,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onBeforeUnloadPrompt(
             GeckoSession session, final BeforeUnloadPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.confirm(AllowOrDeny.DENY));
             return result;
         }
@@ -618,7 +700,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
                 activity.getString(R.string.action_stay),
                 stayAction,
                 stayAction);
-        track(d, stayAction);
+        track(session, d, stayAction);
         return result;
     }
 
@@ -629,7 +711,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onRepostConfirmPrompt(
             GeckoSession session, final RepostConfirmPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.confirm(AllowOrDeny.DENY));
             return result;
         }
@@ -647,7 +729,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
                 activity.getString(R.string.action_cancel),
                 cancelAction,
                 cancelAction);
-        track(d, cancelAction);
+        track(session, d, cancelAction);
         return result;
     }
 
@@ -658,9 +740,19 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onSharePrompt(
             GeckoSession session, final SharePrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
+        if (shouldSuppressForLock(session)) {
+            result.complete(prompt.dismiss());
+            return result;
+        }
         StringBuilder sb = new StringBuilder();
-        if (prompt.text != null) sb.append(prompt.text);
-        if (prompt.uri != null) {
+        if (!TextUtils.isEmpty(prompt.title) && !prompt.title.equals(prompt.text)) {
+            sb.append(prompt.title);
+        }
+        if (!TextUtils.isEmpty(prompt.text)) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(prompt.text);
+        }
+        if (!TextUtils.isEmpty(prompt.uri)) {
             if (sb.length() > 0) sb.append('\n');
             sb.append(prompt.uri);
         }
@@ -681,7 +773,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onColorPrompt(
             GeckoSession session, final ColorPrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.dismiss());
             return result;
         }
@@ -810,7 +902,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
             d.dismiss();
         });
         d.setOnCancelListener(x -> dismissAction.run());
-        track(d, dismissAction);
+        track(session, d, dismissAction);
         d.show();
         return result;
     }
@@ -898,7 +990,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     public GeckoResult<PromptResponse> onDateTimePrompt(
             GeckoSession session, final DateTimePrompt prompt) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
-        if (cannotShowDialogs()) {
+        if (shouldSuppressForLock(session)) {
             result.complete(prompt.dismiss());
             return result;
         }
@@ -981,8 +1073,10 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
             datePicker.init(year, monthZeroBased, clampDayForMonth(year, monthZeroBased, day), null);
             final long minMs = parseDateBoundsMs(prompt.minValue);
             final long maxMs = parseDateBoundsMs(prompt.maxValue);
-            if (minMs > 0) datePicker.setMinDate(minMs);
-            if (maxMs > 0 && (minMs <= 0 || maxMs >= minMs)) datePicker.setMaxDate(maxMs);
+            if (minMs != Long.MIN_VALUE) datePicker.setMinDate(minMs);
+            if (maxMs != Long.MIN_VALUE && (minMs == Long.MIN_VALUE || maxMs >= minMs)) {
+                datePicker.setMaxDate(maxMs);
+            }
         }
         if (timePicker != null) {
             timePicker.setIs24HourView(DateFormat.is24HourFormat(activity));
@@ -1168,7 +1262,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
             d.dismiss();
         });
         d.setOnCancelListener(x -> dismissAction.run());
-        track(d, dismissAction);
+        track(session, d, dismissAction);
         d.show();
         return result;
     }
@@ -1194,17 +1288,17 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         return Math.min(Math.max(1, day), max);
     }
 
-    private static long parseDateBoundsMs(String raw) {
-        if (raw == null || raw.isEmpty()) return -1L;
+    static long parseDateBoundsMs(String raw) {
+        if (raw == null || raw.isEmpty()) return Long.MIN_VALUE;
         final String s = raw.trim();
         final String datePart = s.length() >= 10 ? s.substring(0, 10) : s;
         try {
             final SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
             fmt.setLenient(false);
             final Date parsed = fmt.parse(datePart);
-            return parsed != null ? parsed.getTime() : -1L;
+            return parsed != null ? parsed.getTime() : Long.MIN_VALUE;
         } catch (Exception ignored) {
-            return -1L;
+            return Long.MIN_VALUE;
         }
     }
 

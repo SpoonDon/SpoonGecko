@@ -121,6 +121,7 @@ final class IncognitoLockController {
             unlockedThisSession = false;
             MediaPlaybackController.get().stallPrivateMedia();
             FilePicker.clearPrivateUploads(ctx);
+            PdfSupport.clearPrivatePdfs(ctx);
         }
     }
 

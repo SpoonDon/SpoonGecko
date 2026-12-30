@@ -45,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -63,10 +64,108 @@ final class PdfSupport {
     }
 
     private static final String TAG = "SpoonGecko";
+    private static final String PRIVATE_SUBDIR = "private";
     private static final int MAX_TITLE_NAME = 80;
+    private static final int MAX_PDF_FILENAME_LEN = 120;
     private static final long STALE_PDF_AGE_MS = 60L * 60L * 1000L;
+    private static final long PRIVATE_STALE_PDF_AGE_MS = 10L * 60L * 1000L;
+    private static final long MAX_TEMP_PDF_BYTES = 200L * 1024L * 1024L;
     private static final AtomicInteger PDF_SEQ = new AtomicInteger(1);
     private static final ExecutorService PDF_IO = createExecutor();
+
+    private static final class TrackedPdfDialog {
+        final Dialog dialog;
+        final boolean isPrivate;
+
+        TrackedPdfDialog(Dialog dialog, boolean isPrivate) {
+            this.dialog = dialog;
+            this.isPrivate = isPrivate;
+        }
+    }
+
+    private static final WeakHashMap<Activity, List<TrackedPdfDialog>> ACTIVE_DIALOGS =
+            new WeakHashMap<>();
+
+    private static void trackDialog(Activity activity, Dialog dialog, boolean isPrivate) {
+        if (activity == null || dialog == null) return;
+        synchronized (ACTIVE_DIALOGS) {
+            List<TrackedPdfDialog> list = ACTIVE_DIALOGS.get(activity);
+            if (list == null) {
+                list = new ArrayList<>();
+                ACTIVE_DIALOGS.put(activity, list);
+            }
+            list.add(new TrackedPdfDialog(dialog, isPrivate));
+        }
+    }
+
+    private static void untrackDialog(Activity activity, Dialog dialog) {
+        if (activity == null || dialog == null) return;
+        synchronized (ACTIVE_DIALOGS) {
+            final List<TrackedPdfDialog> list = ACTIVE_DIALOGS.get(activity);
+            if (list == null) return;
+            for (int i = list.size() - 1; i >= 0; i--) {
+                if (list.get(i).dialog == dialog) {
+                    list.remove(i);
+                }
+            }
+            if (list.isEmpty()) {
+                ACTIVE_DIALOGS.remove(activity);
+            }
+        }
+    }
+
+    static void dismissDialogs(Activity activity) {
+        if (activity == null) return;
+        final List<TrackedPdfDialog> toDismiss;
+        synchronized (ACTIVE_DIALOGS) {
+            final List<TrackedPdfDialog> list = ACTIVE_DIALOGS.remove(activity);
+            if (list == null || list.isEmpty()) return;
+            toDismiss = new ArrayList<>(list);
+        }
+        for (TrackedPdfDialog tracked : toDismiss) {
+            try {
+                if (tracked.dialog.isShowing()) tracked.dialog.dismiss();
+            } catch (RuntimeException ignored) { }
+        }
+    }
+
+    static void dismissPrivateDialogs(Activity activity) {
+        if (activity == null) return;
+        final List<TrackedPdfDialog> toDismiss = new ArrayList<>();
+        synchronized (ACTIVE_DIALOGS) {
+            final List<TrackedPdfDialog> list = ACTIVE_DIALOGS.get(activity);
+            if (list == null || list.isEmpty()) return;
+            for (int i = list.size() - 1; i >= 0; i--) {
+                final TrackedPdfDialog tracked = list.get(i);
+                if (tracked.isPrivate) {
+                    toDismiss.add(tracked);
+                    list.remove(i);
+                }
+            }
+            if (list.isEmpty()) {
+                ACTIVE_DIALOGS.remove(activity);
+            }
+        }
+        for (TrackedPdfDialog tracked : toDismiss) {
+            try {
+                if (tracked.dialog.isShowing()) tracked.dialog.dismiss();
+            } catch (RuntimeException ignored) { }
+        }
+    }
+
+    static void clearPrivatePdfs(Context context) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        try {
+            PDF_IO.execute(() -> {
+                final File privateDir = new File(UploadFileProvider.pdfsRoot(appCtx), PRIVATE_SUBDIR);
+                deleteRecursive(privateDir);
+            });
+        } catch (RuntimeException ignored) {
+            final File privateDir = new File(UploadFileProvider.pdfsRoot(appCtx), PRIVATE_SUBDIR);
+            deleteRecursive(privateDir);
+        }
+    }
 
     private static ExecutorService createExecutor() {
         final ThreadPoolExecutor pool = new ThreadPoolExecutor(
@@ -95,6 +194,12 @@ final class PdfSupport {
     static void enableViewer(Context context) {
         setViewerEnabled(BrowserSettings.isPdfViewerEnabled(context));
         applyHeadersFootersPref(BrowserSettings.isPdfHeadersFootersEnabled(context));
+        if (context != null) {
+            final Context appCtx = context.getApplicationContext();
+            try {
+                PDF_IO.execute(() -> cleanupStaleTempPdfs(appCtx));
+            } catch (RuntimeException ignored) { }
+        }
     }
 
     static void setViewerEnabled(boolean enabled) {
@@ -285,6 +390,12 @@ final class PdfSupport {
 
     static void savePageAsPdf(final Activity activity, final GeckoRuntime runtime,
                               final GeckoSession session, final String title, final String url) {
+        savePageAsPdf(activity, runtime, session, title, url, false);
+    }
+
+    static void savePageAsPdf(final Activity activity, final GeckoRuntime runtime,
+                              final GeckoSession session, final String title, final String url,
+                              final boolean isPrivate) {
         final String name = fileNameFor(title, url);
         final boolean showHeaders = BrowserSettings.isPdfHeadersFootersEnabled(activity);
         toast(activity, "Saving PDF\u2026");
@@ -295,7 +406,7 @@ final class PdfSupport {
             try {
                 final GeckoResult<?> pdf = session.saveAsPdf();
                 pdf.accept(value -> activity.runOnUiThread(
-                                () -> startDownload(activity, runtime, value, name, url)))
+                                () -> startDownload(activity, runtime, value, name, url, isPrivate)))
                         .exceptionally(e -> {
                             Log.w(TAG, "saving the page as PDF failed", e);
                             activity.runOnUiThread(() ->
@@ -330,7 +441,7 @@ final class PdfSupport {
                 cleanupStaleTempPdfs(appCtx);
                 File spooled = null;
                 try {
-                    spooled = spoolPdfToTempFile(appCtx, stream, fileName);
+                    spooled = spoolPdfToTempFile(appCtx, stream, fileName, isPrivate);
                 } catch (IOException | RuntimeException e) {
                     Log.w(TAG, "failed spooling PDF stream", e);
                 } finally {
@@ -363,8 +474,17 @@ final class PdfSupport {
             });
         } catch (RuntimeException e) {
             closeQuietly(stream);
-            completeStatus(printStatus, new boolean[]{false}, false);
-            toast(activity, activity.getString(R.string.pdf_print_failed));
+            activity.runOnUiThread(() -> {
+                if (onStreamConsumed != null) {
+                    try {
+                        onStreamConsumed.run();
+                    } catch (RuntimeException ignored) { }
+                }
+                completeStatus(printStatus, new boolean[]{false}, false);
+                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                    toast(activity, activity.getString(R.string.pdf_print_failed));
+                }
+            });
         }
     }
 
@@ -485,8 +605,9 @@ final class PdfSupport {
                 updateActionStates.run();
 
                 final Runnable revertOnFailure = () -> activity.runOnUiThread(() -> {
+                    if (dismissed[0]) return;
                     BrowserSettings.setPdfHeadersFootersEnabled(activity, previousValue);
-                    if (dismissed[0] || activity.isFinishing() || activity.isDestroyed()) return;
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
                     suppressToggle[0] = true;
                     toggleSwitch.setChecked(previousValue);
                     suppressToggle[0] = false;
@@ -512,47 +633,59 @@ final class PdfSupport {
                                         revertOnFailure.run();
                                         return;
                                     }
+                                    if (dismissed[0] || ownershipTransferred[0]
+                                            || activity.isFinishing() || activity.isDestroyed()) {
+                                        closeQuietly(stream);
+                                        return;
+                                    }
                                     final Context appCtx = activity.getApplicationContext();
-                                    PDF_IO.execute(() -> {
-                                        File regenerated = null;
-                                        try {
-                                            regenerated = spoolPdfToTempFile(appCtx, stream, fileName);
-                                        } catch (IOException | RuntimeException e) {
-                                            Log.w(TAG, "failed spooling regenerated PDF", e);
-                                        } finally {
-                                            closeQuietly(stream);
-                                        }
-                                        final File newFile = regenerated;
-                                        final boolean valid = newFile != null
-                                                && newFile.isFile() && newFile.length() > 0L;
-                                        activity.runOnUiThread(() -> {
-                                            if (dismissed[0] || ownershipTransferred[0]
-                                                    || activity.isFinishing() || activity.isDestroyed()) {
-                                                deletePdfEntry(newFile);
-                                                updating[0] = false;
-                                                return;
-                                            }
-                                            if (!valid) {
-                                                deletePdfEntry(newFile);
-                                                revertOnFailure.run();
-                                                return;
-                                            }
-                                            final File oldFile = currentPdfFile[0];
-                                            Uri newUri = null;
+                                    try {
+                                        PDF_IO.execute(() -> {
+                                            File regenerated = null;
                                             try {
-                                                newUri = UploadFileProvider.uriForPdfFile(activity, newFile);
+                                                regenerated = spoolPdfToTempFile(
+                                                        appCtx, stream, fileName, isPrivate);
                                             } catch (IOException | RuntimeException e) {
-                                                Log.w(TAG, "could not build regenerated PDF uri", e);
+                                                Log.w(TAG, "failed spooling regenerated PDF", e);
+                                            } finally {
+                                                closeQuietly(stream);
                                             }
-                                            currentPdfFile[0] = newFile;
-                                            currentContentUri[0] = newUri;
-                                            hasViewerRef[0] = newUri != null
-                                                    && !queryPdfViewers(activity, newUri).isEmpty();
-                                            deletePdfEntry(oldFile);
-                                            updating[0] = false;
-                                            updateActionStates.run();
+                                            final File newFile = regenerated;
+                                            final boolean valid = newFile != null
+                                                    && newFile.isFile() && newFile.length() > 0L;
+                                            activity.runOnUiThread(() -> {
+                                                if (dismissed[0] || ownershipTransferred[0]
+                                                        || activity.isFinishing() || activity.isDestroyed()) {
+                                                    deletePdfEntry(newFile);
+                                                    updating[0] = false;
+                                                    return;
+                                                }
+                                                if (!valid) {
+                                                    deletePdfEntry(newFile);
+                                                    revertOnFailure.run();
+                                                    return;
+                                                }
+                                                final File oldFile = currentPdfFile[0];
+                                                Uri newUri = null;
+                                                try {
+                                                    newUri = UploadFileProvider.uriForPdfFile(activity, newFile);
+                                                } catch (IOException | RuntimeException e) {
+                                                    Log.w(TAG, "could not build regenerated PDF uri", e);
+                                                }
+                                                currentPdfFile[0] = newFile;
+                                                currentContentUri[0] = newUri;
+                                                hasViewerRef[0] = newUri != null
+                                                        && !queryPdfViewers(activity, newUri).isEmpty();
+                                                deletePdfEntry(oldFile);
+                                                updating[0] = false;
+                                                updateActionStates.run();
+                                            });
                                         });
-                                    });
+                                    } catch (RuntimeException e) {
+                                        Log.w(TAG, "could not schedule regenerated PDF spool", e);
+                                        closeQuietly(stream);
+                                        revertOnFailure.run();
+                                    }
                                 }).exceptionally(e -> {
                                     Log.w(TAG, "regenerating PDF failed", e);
                                     revertOnFailure.run();
@@ -620,6 +753,7 @@ final class PdfSupport {
 
         dialog.setOnDismissListener(d -> {
             dismissed[0] = true;
+            untrackDialog(activity, dialog);
             completeStatus(printStatus, statusDone, false);
             if (!ownershipTransferred[0]) {
                 // Delayed cleanup only if PrintManager did not just receive a stream; GeckoViewPrintDocumentAdapter
@@ -627,6 +761,7 @@ final class PdfSupport {
                 deletePdfEntryLater(currentPdfFile[0]);
             }
         });
+        trackDialog(activity, dialog, isPrivate);
         dialog.show();
     }
 
@@ -886,9 +1021,10 @@ final class PdfSupport {
         status.complete(ok);
     }
 
-    private static File spoolPdfToTempFile(Context context, InputStream in, String fileName)
-            throws IOException {
-        final File root = UploadFileProvider.pdfsRoot(context);
+    private static File spoolPdfToTempFile(Context context, InputStream in, String fileName,
+                                           boolean isPrivate) throws IOException {
+        final File baseRoot = UploadFileProvider.pdfsRoot(context);
+        final File root = isPrivate ? new File(baseRoot, PRIVATE_SUBDIR) : baseRoot;
         if (!root.exists() && !root.mkdirs() && !root.isDirectory()) {
             throw new IOException("Could not create pdf cache dir");
         }
@@ -897,29 +1033,87 @@ final class PdfSupport {
         if (!folder.mkdirs() && !folder.isDirectory()) {
             throw new IOException("Could not create pdf entry dir");
         }
-        final String safeName = (!TextUtils.isEmpty(fileName) && fileName.toLowerCase(Locale.ROOT).endsWith(".pdf"))
+        final String rawSafeName = (!TextUtils.isEmpty(fileName)
+                && fileName.toLowerCase(Locale.ROOT).endsWith(".pdf"))
                 ? cleanName(fileName) : "document.pdf";
+        final String safeName = truncateFileName(rawSafeName, MAX_PDF_FILENAME_LEN);
         final File outFile = new File(folder, safeName);
         final byte[] buf = new byte[16 * 1024];
+        long totalBytes = 0L;
         try (FileOutputStream out = new FileOutputStream(outFile)) {
             int n;
             while ((n = in.read(buf)) >= 0) {
-                if (n > 0) out.write(buf, 0, n);
+                if (n > 0) {
+                    totalBytes += n;
+                    if (totalBytes > MAX_TEMP_PDF_BYTES) {
+                        out.close();
+                        deleteRecursive(folder);
+                        throw new IOException("PDF exceeds temporary cache limit");
+                    }
+                    out.write(buf, 0, n);
+                }
             }
             out.flush();
+        } catch (IOException | RuntimeException e) {
+            deleteRecursive(folder);
+            throw e;
         }
         return outFile;
+    }
+
+    static String truncateFileName(String name, int maxLen) {
+        if (name == null || name.isEmpty()) return "document.pdf";
+        if (maxLen <= 0) return "";
+        if (name.length() <= maxLen) return name;
+        final boolean hasPdfExt = name.toLowerCase(Locale.ROOT).endsWith(".pdf");
+        if (hasPdfExt && maxLen > 4) {
+            final int maxBase = maxLen - 4;
+            final String ext = name.substring(name.length() - 4);
+            String base = name.substring(0, name.length() - 4);
+            int end = Math.min(base.length(), maxBase);
+            if (end > 0 && Character.isHighSurrogate(base.charAt(end - 1))) {
+                end--;
+            }
+            base = base.substring(0, end).trim();
+            while (base.endsWith(".")) {
+                base = base.substring(0, base.length() - 1).trim();
+            }
+            if (base.isEmpty()) base = "document";
+            if (base.length() > maxBase) base = base.substring(0, maxBase);
+            return base + ext;
+        }
+        int end = maxLen;
+        if (end > 0 && Character.isHighSurrogate(name.charAt(end - 1))) {
+            end--;
+        }
+        return name.substring(0, end);
     }
 
     private static void cleanupStaleTempPdfs(Context context) {
         final File root = UploadFileProvider.pdfsRoot(context);
         if (!root.isDirectory()) return;
+        final long now = System.currentTimeMillis();
+        final long cutoff = now - STALE_PDF_AGE_MS;
         final File[] children = root.listFiles();
-        if (children == null) return;
-        final long cutoff = System.currentTimeMillis() - STALE_PDF_AGE_MS;
-        for (File child : children) {
-            if (child != null && child.lastModified() < cutoff) {
-                deleteRecursive(child);
+        if (children != null) {
+            for (File child : children) {
+                if (child == null) continue;
+                if (PRIVATE_SUBDIR.equals(child.getName())) continue;
+                if (child.lastModified() < cutoff) {
+                    deleteRecursive(child);
+                }
+            }
+        }
+        final File privateDir = new File(root, PRIVATE_SUBDIR);
+        if (privateDir.isDirectory()) {
+            final long privateCutoff = now - PRIVATE_STALE_PDF_AGE_MS;
+            final File[] privateChildren = privateDir.listFiles();
+            if (privateChildren != null) {
+                for (File child : privateChildren) {
+                    if (child != null && child.lastModified() < privateCutoff) {
+                        deleteRecursive(child);
+                    }
+                }
             }
         }
     }
@@ -1088,14 +1282,14 @@ final class PdfSupport {
     }
 
     private static void startDownload(Activity activity, GeckoRuntime runtime, Object value,
-                                      String name, String url) {
+                                      String name, String url, boolean isPrivate) {
         try {
             final DownloadRequest request;
             if (value instanceof InputStream) {
                 request = new DownloadRequest(url, null, "application/pdf",
-                        contentDisposition(name), -1, (InputStream) value, null);
+                        contentDisposition(name), -1, (InputStream) value, null, isPrivate);
             } else if (value instanceof WebResponse) {
-                request = DownloadEngine.requestFromResponse((WebResponse) value, null);
+                request = DownloadEngine.requestFromResponse((WebResponse) value, null, isPrivate);
             } else {
                 toast(activity, "Couldn't save the page as PDF");
                 return;
