@@ -248,4 +248,38 @@ public class TabPersistenceTest {
                 TabPersistence.loadOrphanedSecondaryWindows(ctx, java.util.Collections.emptySet());
         assertTrue(corrupt.isEmpty());
     }
+
+    @Test
+    public void load_clampsOutOfRangeActiveIndex() {
+        final String tooHigh = "{\"format\":3,\"active\":9,\"tabs\":[{\"s\":\"\",\"u\":\"https://a.example\",\"t\":\"A\"}]}";
+        tabsPrefs().edit().putString(KEY_TABS, tooHigh).commit();
+        assertEquals(0, TabPersistence.load(ctx).activeIndex);
+
+        final String negative = "{\"format\":3,\"active\":-4,\"tabs\":[{\"s\":\"\",\"u\":\"https://a.example\",\"t\":\"A\"}]}";
+        tabsPrefs().edit().putString(KEY_TABS, negative).commit();
+        assertEquals(0, TabPersistence.load(ctx).activeIndex);
+
+        final String empty = "{\"format\":3,\"active\":3,\"tabs\":[]}";
+        tabsPrefs().edit().putString(KEY_TABS, empty).commit();
+        assertEquals(0, TabPersistence.load(ctx).activeIndex);
+    }
+
+    @Test
+    public void saveAndClearSecondaryWindows_quarantinesCorruptSecondaryJsonAndMarksMerged() throws Exception {
+        final String corrupt = "{corrupt-secondary";
+        tabsPrefs().edit().putString("secondary_windows_json", corrupt).commit();
+
+        final TabManager tm = new TabManager();
+        TabPersistence.saveAndClearSecondaryWindows(ctx, tm, Arrays.asList("win_old"));
+        // Wait for single-threaded IO executor to finish
+        final java.lang.reflect.Field ioField = TabPersistence.class.getDeclaredField("IO");
+        ioField.setAccessible(true);
+        final java.util.concurrent.ExecutorService io =
+                (java.util.concurrent.ExecutorService) ioField.get(null);
+        io.submit(() -> {}).get(2, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertEquals(corrupt, tabsPrefs().getString("secondary_windows_json_corrupt", null));
+        assertNull(tabsPrefs().getString("secondary_windows_json", null));
+        assertTrue(TabPersistence.wasSecondaryWindowMerged(ctx, "win_old"));
+    }
 }

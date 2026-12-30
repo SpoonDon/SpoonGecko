@@ -77,10 +77,12 @@ final class TabGroupBarController {
     private final TextView tabGroupUndoBtn;
 
     private Dialog activeGroupDialog;
+    private boolean activeGroupDialogIsPrivate;
     private TabManager.ClosedGroupUndo pendingMainGroupUndo;
     private final Runnable mainGroupUndoTimeout = this::hideUndoBanner;
     private String lastSignature;
     private Boolean lastCompact;
+    private boolean addTouchDelegateApplied;
     private String lastActiveGroupId;
     private float lastIndicatorLeft = -1f;
     private int lastIndicatorWidth = -1;
@@ -108,6 +110,7 @@ final class TabGroupBarController {
         host.getUiHandler().removeCallbacks(mainGroupUndoTimeout);
         host.closeDialog(activeGroupDialog);
         activeGroupDialog = null;
+        activeGroupDialogIsPrivate = false;
         pendingMainGroupUndo = null;
     }
 
@@ -126,8 +129,23 @@ final class TabGroupBarController {
         lastSignature = null;
     }
 
+    void onPrivacyLocked() {
+        if (activeGroupDialogIsPrivate || host.isActiveTabPrivacyLocked()) {
+            host.closeDialog(activeGroupDialog);
+            activeGroupDialog = null;
+            activeGroupDialogIsPrivate = false;
+        }
+        if (pendingMainGroupUndo != null
+                && pendingMainGroupUndo.group != null
+                && pendingMainGroupUndo.group.isPrivate) {
+            hideUndoBanner();
+        }
+        invalidateSignature();
+    }
+
     void invalidateLayoutCache() {
         lastCompact = null;
+        addTouchDelegateApplied = false;
         lastSignature = null;
     }
 
@@ -193,7 +211,11 @@ final class TabGroupBarController {
         if (screen == null || tabManager == null || tabGroupBar == null) return;
         final boolean enabled = BrowserSettings.isTabGroupsEnabled(activity);
         final Tab active = tabManager.getActiveTab();
-        final TabGroup group = (enabled && !host.isActiveTabPrivacyLocked())
+        final boolean privacyLocked = host.isActiveTabPrivacyLocked();
+        if (privacyLocked) {
+            onPrivacyLocked();
+        }
+        final TabGroup group = (enabled && !privacyLocked)
                 ? tabManager.getGroupForTab(active) : null;
         if (group == null) {
             lastSignature = null;
@@ -268,15 +290,19 @@ final class TabGroupBarController {
                 final ViewGroup.LayoutParams alp = tabGroupBarAdd.getLayoutParams();
                 alp.width = Math.round((compactGroupBar ? 42f : 48f) * density);
                 tabGroupBarAdd.setLayoutParams(alp);
-                tabGroupBar.post(() -> {
-                    if (!host.isAlive() || tabGroupBar.getWidth() <= 0 || tabGroupBarAdd == null) return;
-                    final int minSize = Math.round(48f * activity.getResources().getDisplayMetrics().density);
-                    final List<TouchDelegate> list = new ArrayList<>();
-                    host.addExpandedTouchDelegate(list, tabGroupBar, tabGroupBarAdd, minSize);
-                    tabGroupBar.setTouchDelegate(list.isEmpty() ? null
-                            : host.makeTouchDelegateComposite(tabGroupBar, list));
-                });
+                addTouchDelegateApplied = false;
             }
+        }
+        if (!addTouchDelegateApplied && tabGroupBarAdd != null) {
+            tabGroupBar.post(() -> {
+                if (!host.isAlive() || tabGroupBar.getWidth() <= 0 || tabGroupBarAdd == null) return;
+                final int minSize = Math.round(48f * activity.getResources().getDisplayMetrics().density);
+                final List<TouchDelegate> list = new ArrayList<>();
+                host.addExpandedTouchDelegate(list, tabGroupBar, tabGroupBarAdd, minSize);
+                tabGroupBar.setTouchDelegate(list.isEmpty() ? null
+                        : host.makeTouchDelegateComposite(tabGroupBar, list));
+                addTouchDelegateApplied = true;
+            });
         }
 
         if (tabGroupBarBadge != null) {
@@ -537,6 +563,13 @@ final class TabGroupBarController {
     void restoreClosedGroup(TabManager.ClosedGroupUndo undo) {
         final TabManager tabManager = host.getTabManager();
         if (!host.isAlive() || tabManager == null || undo == null) return;
+        if (undo.group != null && undo.group.isPrivate && host.hasLockedPrivateTabs()) {
+            IncognitoLockController.requestUnlock(activity, () -> {
+                host.onIncognitoUnlocked();
+                restoreClosedGroup(undo);
+            }, null);
+            return;
+        }
         final int count = tabManager.restoreClosedGroup(undo, tab -> {
             DesktopMode.apply(tab.session, tab.desktopMode);
             host.attachDelegates(tab);
@@ -550,7 +583,7 @@ final class TabGroupBarController {
         }
     }
 
-    private void showUndoBanner(TabManager.ClosedGroupUndo undo) {
+    void showUndoBanner(TabManager.ClosedGroupUndo undo) {
         if (undo == null || tabGroupUndoBar == null || tabGroupUndoText == null) return;
         final Handler uiHandler = host.getUiHandler();
         uiHandler.removeCallbacks(mainGroupUndoTimeout);
@@ -603,13 +636,17 @@ final class TabGroupBarController {
     void showGroupBarMenu(TabGroup group) {
         final TabManager tabManager = host.getTabManager();
         if (!host.isAlive() || group == null || tabManager == null) return;
+        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
         host.closeDialog(activeGroupDialog);
+        activeGroupDialogIsPrivate = group.isPrivate;
         activeGroupDialog = TabGroupDialogs.showGroupOptionsMenu(
                 activity,
                 group,
                 true,
                 new TabGroupDialogs.GroupMenuActions() {
                     @Override public void onRenameAndColor() {
+                        if (!host.isAlive() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         host.closeDialog(activeGroupDialog);
                         activeGroupDialog = TabGroupDialogs.showGroupEditor(
                                 activity,
@@ -618,6 +655,8 @@ final class TabGroupBarController {
                                 group.colorIndex,
                                 activity.getString(R.string.action_ok),
                                 (title, colorIdx) -> {
+                                    if (!host.isAlive() || tabManager.getGroup(group.id) == null) return;
+                                    if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                                     tabManager.renameGroup(group.id, title);
                                     tabManager.setGroupColor(group.id, colorIdx);
                                     host.persistAllTabs();
@@ -626,19 +665,26 @@ final class TabGroupBarController {
                     }
 
                     @Override public void onAddTabToGroup() {
+                        if (!host.isAlive() || tabManager.getGroup(group.id) == null) return;
                         openNewTabInGroup(group.id);
                     }
 
                     @Override public void onBookmarkGroup() {
+                        if (!host.isAlive() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         bookmarkTabGroup(group);
                     }
 
                     @Override public void onUngroup() {
+                        if (!host.isAlive() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         tabManager.ungroup(group.id);
                         host.persistAllTabs();
                     }
 
                     @Override public void onCloseGroup() {
+                        if (!host.isAlive() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         final List<Tab> members = tabManager.getGroupTabs(group.id);
                         if (members.size() >= tabManager.count()) {
                             host.closeDialog(activeGroupDialog);
@@ -673,13 +719,17 @@ final class TabGroupBarController {
     void showGroupTabQuickActions(Tab member) {
         final TabManager tabManager = host.getTabManager();
         if (!host.isAlive() || member == null || tabManager == null) return;
+        if (member.isPrivate && host.hasLockedPrivateTabs()) return;
         host.closeDialog(activeGroupDialog);
+        activeGroupDialogIsPrivate = member.isPrivate;
         activeGroupDialog = TabGroupDialogs.showTabCardGroupActions(
                 activity,
                 member,
                 tabManager,
                 new TabGroupDialogs.TabGroupActionCallbacks() {
                     @Override public void onCreateNewGroupWithTab() {
+                        if (!host.isAlive() || !tabManager.getTabs().contains(member)) return;
+                        if (member.isPrivate && host.hasLockedPrivateTabs()) return;
                         final List<Tab> one = new ArrayList<>();
                         one.add(member);
                         host.closeDialog(activeGroupDialog);
@@ -690,6 +740,8 @@ final class TabGroupBarController {
                                 tabManager.nextSuggestedColorIndex(),
                                 activity.getString(R.string.action_ok),
                                 (title, colorIdx) -> {
+                                    if (!host.isAlive() || !tabManager.getTabs().contains(member)) return;
+                                    if (member.isPrivate && host.hasLockedPrivateTabs()) return;
                                     tabManager.createGroup(title, colorIdx, one);
                                     host.persistAllTabs();
                                 },
@@ -697,6 +749,8 @@ final class TabGroupBarController {
                     }
 
                     @Override public void onPickExistingGroup() {
+                        if (!host.isAlive() || !tabManager.getTabs().contains(member)) return;
+                        if (member.isPrivate && host.hasLockedPrivateTabs()) return;
                         host.closeDialog(activeGroupDialog);
                         activeGroupDialog = TabGroupDialogs.showGroupPicker(
                                 activity,
@@ -704,6 +758,9 @@ final class TabGroupBarController {
                                 tabManager,
                                 member.groupId,
                                 picked -> {
+                                    if (!host.isAlive() || !tabManager.getTabs().contains(member)) return;
+                                    if (picked == null || tabManager.getGroup(picked.id) == null) return;
+                                    if (member.isPrivate && host.hasLockedPrivateTabs()) return;
                                     tabManager.addTabToGroup(member, picked.id);
                                     host.persistAllTabs();
                                 },
@@ -712,11 +769,15 @@ final class TabGroupBarController {
                     }
 
                     @Override public void onRemoveFromGroup() {
+                        if (!host.isAlive() || !tabManager.getTabs().contains(member)) return;
+                        if (member.isPrivate && host.hasLockedPrivateTabs()) return;
                         tabManager.removeTabFromGroup(member);
                         host.persistAllTabs();
                     }
 
                     @Override public void onToggleKeepWarm() {
+                        if (!host.isAlive() || !tabManager.getTabs().contains(member)) return;
+                        if (member.isPrivate && host.hasLockedPrivateTabs()) return;
                         member.keepWarm = !member.keepWarm;
                         invalidateSignature();
                         update();

@@ -195,6 +195,7 @@ public class TabManager {
         final String closedGroupId = t.groupId;
         t.groupId = null;
         t.thumbnail = null;
+        t.thumbnailUrl = null;
         t.favicon = null;
         t.faviconOrigin = null;
 
@@ -261,6 +262,7 @@ public class TabManager {
             t.opener = null;
             t.backReturnsToOpener = false;
             t.thumbnail = null;
+            t.thumbnailUrl = null;
             t.favicon = null;
             t.faviconOrigin = null;
             closeSessionQuietly(t.session);
@@ -270,6 +272,98 @@ public class TabManager {
         activeIndex = -1;
         notifyChanged();
         notifyActive();
+    }
+
+    /**
+     * Closes multiple tabs in one batch, switching away from the active tab (preferring an opener
+     * or neighbor outside the closing set) and firing {@link Listener#onTabsChanged()} and
+     * {@link Listener#onActiveTabChanged(Tab)} once before closing the underlying sessions.
+     */
+    public int closeTabs(List<Tab> targets) {
+        if (targets == null || targets.isEmpty()) return 0;
+        final List<Tab> closing = new ArrayList<>();
+        for (Tab candidate : targets) {
+            if (candidate != null && tabs.contains(candidate) && !closing.contains(candidate)) {
+                closing.add(candidate);
+            }
+        }
+        if (closing.isEmpty()) return 0;
+        if (closing.size() == 1) {
+            final int idx = tabs.indexOf(closing.get(0));
+            if (idx >= 0) {
+                closeTab(idx);
+                return 1;
+            }
+            return 0;
+        }
+        final Tab active = getActiveTab();
+        final boolean closingActive = active != null && closing.contains(active);
+        Tab replacement = null;
+        if (closingActive) {
+            if (active.opener != null && tabs.contains(active.opener) && !closing.contains(active.opener)) {
+                replacement = active.opener;
+            }
+            if (replacement == null && active.groupId != null) {
+                for (Tab candidate : tabs) {
+                    if (active.groupId.equals(candidate.groupId) && !closing.contains(candidate)) {
+                        replacement = candidate;
+                        break;
+                    }
+                }
+            }
+            if (replacement == null) {
+                final int activeIdx = tabs.indexOf(active);
+                for (int i = activeIdx + 1; i < tabs.size(); i++) {
+                    if (!closing.contains(tabs.get(i))) {
+                        replacement = tabs.get(i);
+                        break;
+                    }
+                }
+            }
+            if (replacement == null) {
+                final int activeIdx = tabs.indexOf(active);
+                for (int i = activeIdx - 1; i >= 0; i--) {
+                    if (!closing.contains(tabs.get(i))) {
+                        replacement = tabs.get(i);
+                        break;
+                    }
+                }
+            }
+        }
+        final List<GeckoSession> toClose = new ArrayList<>(closing.size());
+        for (Tab t : closing) {
+            tabs.remove(t);
+            t.groupId = null;
+            t.thumbnail = null;
+            t.thumbnailUrl = null;
+            t.favicon = null;
+            t.faviconOrigin = null;
+            detachOpenerReferences(t);
+            if (t.session != null) toClose.add(t.session);
+        }
+        if (tabs.isEmpty()) {
+            activeIndex = -1;
+        } else if (replacement != null) {
+            activeIndex = tabs.indexOf(replacement);
+            if (replacement.groupId != null) {
+                final TabGroup rg = groups.get(replacement.groupId);
+                if (rg != null) rg.collapsed = false;
+            }
+        } else if (active != null) {
+            activeIndex = tabs.indexOf(active);
+        }
+        if (!tabs.isEmpty() && (activeIndex < 0 || activeIndex >= tabs.size())) {
+            activeIndex = tabs.size() - 1;
+        }
+        pruneEmptyGroups();
+        notifyChanged();
+        if (closingActive || activeIndex < 0) {
+            notifyActive();
+        }
+        for (GeckoSession s : toClose) {
+            closeSessionQuietly(s);
+        }
+        return closing.size();
     }
 
     // ------------------------------------------------------------------
@@ -355,13 +449,8 @@ public class TabManager {
         }
         if (anchorIdx < 0 || anchorIdx == Integer.MAX_VALUE) anchorIdx = 0;
 
-        int removedBeforeAnchor = 0;
-        for (Tab m : valid) {
-            final int idx = tabs.indexOf(m);
-            if (idx >= 0 && idx < anchorIdx) removedBeforeAnchor++;
-        }
         tabs.removeAll(valid);
-        final int insertAt = Math.max(0, Math.min(anchorIdx - removedBeforeAnchor, tabs.size()));
+        final int insertAt = Math.max(0, Math.min(anchorIdx, tabs.size()));
         tabs.addAll(insertAt, valid);
 
         if (active != null) {
@@ -505,6 +594,7 @@ public class TabManager {
             tabs.remove(t);
             t.groupId = null;
             t.thumbnail = null;
+            t.thumbnailUrl = null;
             t.favicon = null;
             t.faviconOrigin = null;
             detachOpenerReferences(t);
@@ -659,6 +749,7 @@ public class TabManager {
      */
     public boolean reorderTab(Tab dragged, Tab target) {
         if (dragged == null || target == null || dragged == target) return false;
+        if (!tabs.contains(dragged) || !tabs.contains(target)) return false;
         if (dragged.groupId != null && dragged.groupId.equals(target.groupId)) {
             return reorderTabInGroup(dragged, target);
         }

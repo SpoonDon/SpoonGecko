@@ -689,6 +689,11 @@ public class MainActivity extends Activity
             @Override public void reopenTabsInMode(List<Tab> tabs, boolean targetPrivate, boolean closeOriginals) {
                 reopenTabsInModeInternal(tabs, targetPrivate, closeOriginals);
             }
+            @Override public void onPendingUndoOnDismiss(TabManager.ClosedGroupUndo undo) {
+                if (tabGroupBarController != null && !destroying && !isFinishing()) {
+                    tabGroupBarController.showUndoBanner(undo);
+                }
+            }
         });
 
         historyDialog = new HistoryDialog(this, history);   // [HISTORY]
@@ -3349,6 +3354,7 @@ public class MainActivity extends Activity
     // So these tabs are created unopened, handed back, and only shown once they are open.
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final List<SessionAdoption.Handle> activeAdoptions = new ArrayList<>();
 
     /** Creates a tab whose session is NOT opened (and not attached to the view) yet. */
     private Tab createUnopenedTab(boolean privateMode) {
@@ -3402,17 +3408,21 @@ public class MainActivity extends Activity
      *                      does, the empty tab is dropped.
      */
     private void showWhenOpened(final Tab t, final boolean mayOpenItself, final boolean activateOnOpen) {
-        SessionAdoption.await(new SessionAdoption.Scheduler() {
+        final SessionAdoption.Handle[] holder = new SessionAdoption.Handle[1];
+        holder[0] = SessionAdoption.await(new SessionAdoption.Scheduler() {
             @Override public void post(Runnable r) { uiHandler.post(r); }
             @Override public void postDelayed(Runnable r, long delayMs) { uiHandler.postDelayed(r, delayMs); }
         }, new SessionAdoption.Target() {
             @Override public boolean isGone() {
-                return destroying || !tabManager.getTabs().contains(t);
+                final boolean gone = destroying || !tabManager.getTabs().contains(t);
+                if (gone && holder[0] != null) activeAdoptions.remove(holder[0]);
+                return gone;
             }
             @Override public boolean isOpen() {
                 return t.session.isOpen();
             }
             @Override public void adopted() {
+                if (holder[0] != null) activeAdoptions.remove(holder[0]);
                 t.awaitingOpen = false;            // GeckoView opened it (and loads the address itself)
                 final String queued = t.reloadOnOpen;
                 if (!TextUtils.isEmpty(queued)) {
@@ -3427,6 +3437,7 @@ public class MainActivity extends Activity
                 else refreshWindowTabPriorities();
             }
             @Override public void openItself() {
+                if (holder[0] != null) activeAdoptions.remove(holder[0]);
                 t.awaitingOpen = false;
                 t.session.open(sRuntime);
                 final String urlToLoad = !TextUtils.isEmpty(t.reloadOnOpen)
@@ -3443,11 +3454,13 @@ public class MainActivity extends Activity
                 else refreshWindowTabPriorities();
             }
             @Override public void dropped() {
+                if (holder[0] != null) activeAdoptions.remove(holder[0]);
                 t.awaitingOpen = false;            // GeckoView never took the window
                 final int idx = tabManager.getTabs().indexOf(t);
                 if (idx >= 0) tabManager.closeTab(idx);
             }
         }, mayOpenItself);
+        if (holder[0] != null) activeAdoptions.add(holder[0]);
     }
 
     @Override public void requestAndroidPermissions(
@@ -5276,6 +5289,10 @@ public class MainActivity extends Activity
             }
             backInvokedCallback = null;
         }
+        for (SessionAdoption.Handle h : activeAdoptions) {
+            if (h != null) h.cancel();
+        }
+        activeAdoptions.clear();
         if (tabGroupBarController != null) tabGroupBarController.destroy();
         // [TRANSLATE] [WINDOW] Taken down only if it is set up for THIS window; another window
         // that is still open keeps (or, once in front, takes over) its own.
@@ -5883,6 +5900,11 @@ public class MainActivity extends Activity
         if (incognitoLockOverlay == null || geckoView == null || tabManager == null) return;
         final boolean locked = isActiveTabPrivacyLocked();
         final Tab active = tabManager.getActiveTab();
+        final boolean hasLockedPrivate = windowHasPrivateTab() && IncognitoLockController.isLocked(this);
+        if (hasLockedPrivate) {
+            if (tabSwitcher != null) tabSwitcher.onPrivacyLocked();
+            if (tabGroupBarController != null) tabGroupBarController.onPrivacyLocked();
+        }
         if (locked) {
             if (incognitoLockOverlay.getVisibility() != View.VISIBLE) {
                 incognitoLockOverlay.setVisibility(View.VISIBLE);

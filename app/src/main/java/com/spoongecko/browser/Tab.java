@@ -77,6 +77,8 @@ public class Tab {
      * switcher is opened. Null until then, or for a tab that shows the home page.
      */
     public android.graphics.Bitmap thumbnail;
+    /** Exact URL captured by {@link #thumbnail}, used to hide stale previews after navigation. */
+    public String thumbnailUrl;
     /** Cached decoded favicon for the tab's current origin (in-memory only; cleared on origin change/close). */
     public android.graphics.Bitmap favicon;
     public String faviconOrigin;

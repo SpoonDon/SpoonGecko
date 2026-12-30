@@ -374,9 +374,12 @@ final class TabGroupDialogs {
             return null;
         }
         final LinearLayout content = BrowserDialogs.glassContent(activity);
-        final String rawTitle = !TextUtils.isEmpty(tab.title) ? tab.title
+        final boolean lockedPrivate = tab.isPrivate && IncognitoLockController.isLocked(activity);
+        final String rawTitle = lockedPrivate
+                ? "Incognito tab"
+                : (!TextUtils.isEmpty(tab.title) ? tab.title
                 : (!TextUtils.isEmpty(tab.url) ? tab.url
-                : activity.getString(R.string.tab_switcher_new_tab));
+                : activity.getString(R.string.tab_switcher_new_tab)));
         final TextView titleView = BrowserDialogs.glassTitle(activity, rawTitle);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);

@@ -46,7 +46,12 @@ public final class TabGroup {
     public static String sanitizeTitle(String raw) {
         if (raw == null) return "";
         final String trimmed = raw.trim();
-        return trimmed.length() > 48 ? trimmed.substring(0, 48).trim() : trimmed;
+        if (trimmed.length() <= 48) return trimmed;
+        int end = 48;
+        if (Character.isHighSurrogate(trimmed.charAt(end - 1))) {
+            end--;
+        }
+        return trimmed.substring(0, end).trim();
     }
 
     public int accentColor() {

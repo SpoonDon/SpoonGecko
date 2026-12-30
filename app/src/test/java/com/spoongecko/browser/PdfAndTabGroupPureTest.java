@@ -105,4 +105,37 @@ public class PdfAndTabGroupPureTest {
         assertEquals(Long.MIN_VALUE, BrowserPrompts.parseDateBoundsMs("not-a-date"));
         assertEquals(Long.MIN_VALUE, BrowserPrompts.parseDateBoundsMs("2024-02-30"));
     }
+
+    @Test
+    public void tabGroup_sanitizeTitlePreservesSurrogatePairs() {
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 47; i++) sb.append('a');
+        sb.append("\uD83D\uDE00"); // 49 UTF-16 chars, high surrogate at index 47
+        final String sanitized = TabGroup.sanitizeTitle(sb.toString());
+        assertEquals(47, sanitized.length());
+        assertFalse(Character.isHighSurrogate(sanitized.charAt(sanitized.length() - 1)));
+    }
+
+    @Test
+    public void sessionAdoption_cancelStopsPollingAndSkipsCallbacks() {
+        final java.util.List<Runnable> queue = new java.util.ArrayList<>();
+        final int[] callbacks = {0};
+        final SessionAdoption.Scheduler scheduler = new SessionAdoption.Scheduler() {
+            @Override public void post(Runnable r) { queue.add(r); }
+            @Override public void postDelayed(Runnable r, long delayMs) { queue.add(r); }
+        };
+        final SessionAdoption.Handle handle = SessionAdoption.await(scheduler, new SessionAdoption.Target() {
+            @Override public boolean isGone() { return false; }
+            @Override public boolean isOpen() { return true; }
+            @Override public void adopted() { callbacks[0]++; }
+            @Override public void openItself() { callbacks[0]++; }
+            @Override public void dropped() { callbacks[0]++; }
+        }, false);
+        handle.cancel();
+        while (!queue.isEmpty()) {
+            queue.remove(0).run();
+        }
+        assertEquals(0, callbacks[0]);
+        assertTrue(handle.isCancelled());
+    }
 }

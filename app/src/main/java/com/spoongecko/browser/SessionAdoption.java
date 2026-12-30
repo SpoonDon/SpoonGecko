@@ -44,26 +44,60 @@ final class SessionAdoption {
         void dropped();
     }
 
+    static final class Handle {
+        private volatile Target target;
+        private volatile boolean cancelled;
+
+        Handle(Target target) {
+            this.target = target;
+        }
+
+        void cancel() {
+            cancelled = true;
+            target = null;
+        }
+
+        boolean isCancelled() {
+            return cancelled;
+        }
+
+        Target getTarget() {
+            return cancelled ? null : target;
+        }
+    }
+
     /**
      * @param mayOpenItself true when the APP asked for this tab (so GeckoView is not
      *                      involved and will never open it); false when GeckoView is
      *                      expected to adopt it (a page's new window, an extension's tabs.create).
      */
-    static void await(Scheduler scheduler, Target target, boolean mayOpenItself) {
-        scheduler.post(() -> scheduler.post(() -> poll(scheduler, target, mayOpenItself, 0)));
+    static Handle await(Scheduler scheduler, Target target, boolean mayOpenItself) {
+        final Handle handle = new Handle(target);
+        scheduler.post(() -> {
+            if (!handle.isCancelled()) {
+                scheduler.post(() -> poll(scheduler, handle, mayOpenItself, 0));
+            }
+        });
+        return handle;
     }
 
-    private static void poll(Scheduler scheduler, Target target, boolean mayOpenItself, int attempt) {
-        if (target.isGone()) return;
+    private static void poll(Scheduler scheduler, Handle handle, boolean mayOpenItself, int attempt) {
+        final Target target = handle.getTarget();
+        if (target == null || target.isGone()) {
+            handle.cancel();
+            return;
+        }
         if (target.isOpen()) {
+            handle.cancel();
             target.adopted();
             return;
         }
         final int limit = mayOpenItself ? ATTEMPTS_BEFORE_OPENING_ITSELF : ATTEMPTS_WHEN_GECKOVIEW_ADOPTS;
         if (attempt < limit) {
-            scheduler.postDelayed(() -> poll(scheduler, target, mayOpenItself, attempt + 1), POLL_MS);
+            scheduler.postDelayed(() -> poll(scheduler, handle, mayOpenItself, attempt + 1), POLL_MS);
             return;
         }
+        handle.cancel();
         if (mayOpenItself) target.openItself();
         else target.dropped();
     }

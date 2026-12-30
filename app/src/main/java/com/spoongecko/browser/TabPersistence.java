@@ -69,6 +69,7 @@ public final class TabPersistence {
     private static final String LEGACY_PREFS_NAME = "spoongecko_prefs";
     private static final String PREF_TABS = "tabs_json";
     private static final String PREF_SECONDARY_WINDOWS = "secondary_windows_json";
+    private static final String PREF_SECONDARY_WINDOWS_CORRUPT = "secondary_windows_json_corrupt";
     private static final String PREF_MERGED_SECONDARY_KEYS = "merged_secondary_keys";
     private static final int MAX_MERGED_SECONDARY_KEYS = 32;
     private static final long SYNC_SAVE_TIMEOUT_MS = 1500L;
@@ -530,7 +531,14 @@ public final class TabPersistence {
             String text = null;
             if (s != null) {
                 text = previous.get(s);
-                if (text == null) text = s.toString();
+                if (text == null) {
+                    try {
+                        text = s.toString();
+                    } catch (Exception | OutOfMemoryError e) {
+                        Log.w(TAG, "SessionState.toString failed for tab " + i, e);
+                        text = null;
+                    }
+                }
                 if (text != null) current.put(s, text);
             }
             obj.put("s", text);
@@ -611,11 +619,14 @@ public final class TabPersistence {
             final SharedPreferences prefs =
                     appContext.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
             JSONObject all;
+            String corruptBackup = null;
             final String existing = prefs.getString(PREF_SECONDARY_WINDOWS, null);
             if (existing != null && !existing.isEmpty()) {
                 try {
                     all = new JSONObject(existing);
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    Log.w(TAG, "Corrupt secondary_windows_json quarantined before save", e);
+                    corruptBackup = existing;
                     all = new JSONObject();
                 }
             } else {
@@ -625,7 +636,11 @@ public final class TabPersistence {
                 if (gen != secondarySubmitGeneration.getOrDefault(windowKey, 0L)) return;
             }
             all.put(windowKey, entry);
-            final boolean committed = prefs.edit()
+            final SharedPreferences.Editor ed = prefs.edit();
+            if (corruptBackup != null) {
+                ed.putString(PREF_SECONDARY_WINDOWS_CORRUPT, corruptBackup);
+            }
+            final boolean committed = ed
                     .putString(PREF_SECONDARY_WINDOWS, all.toString())
                     .commit();
             if (committed) {
@@ -654,21 +669,44 @@ public final class TabPersistence {
 
     private void removeSecondaryKeysSync(List<String> keys, boolean recordMerged) {
         if (keys == null || keys.isEmpty()) return;
+        synchronized (SERIALIZE_LOCK) {
+            for (String key : keys) {
+                if (key == null || key.isEmpty()) continue;
+                lastSecondarySubmitted.remove(key);
+                secondarySerialized.remove(key);
+                secondarySubmitGeneration.remove(key);
+            }
+        }
         try {
             final SharedPreferences prefs =
                     appContext.getSharedPreferences(PREFS_TABS_NAME, Context.MODE_PRIVATE);
             final String existing = prefs.getString(PREF_SECONDARY_WINDOWS, null);
-            final JSONObject all = (existing != null && !existing.isEmpty())
-                    ? new JSONObject(existing) : new JSONObject();
+            JSONObject all;
+            String corruptBackup = null;
             boolean changed = false;
+            if (existing != null && !existing.isEmpty()) {
+                try {
+                    all = new JSONObject(existing);
+                } catch (Exception e) {
+                    Log.w(TAG, "Corrupt secondary_windows_json quarantined during cleanup", e);
+                    corruptBackup = existing;
+                    all = new JSONObject();
+                    changed = true;
+                }
+            } else {
+                all = new JSONObject();
+            }
             for (String key : keys) {
                 if (key != null && all.has(key)) {
                     all.remove(key);
                     changed = true;
                 }
             }
-            if (!changed && !recordMerged) return;
+            if (!changed && !recordMerged && corruptBackup == null) return;
             final SharedPreferences.Editor ed = prefs.edit();
+            if (corruptBackup != null) {
+                ed.putString(PREF_SECONDARY_WINDOWS_CORRUPT, corruptBackup);
+            }
             if (changed) {
                 if (all.length() == 0) {
                     ed.remove(PREF_SECONDARY_WINDOWS);
@@ -744,6 +782,7 @@ public final class TabPersistence {
             groupIds.add(o.optString("g", ""));
         }
         activeIndex = root.optInt("active", 0);
+        activeIndex = out.isEmpty() ? 0 : Math.max(0, Math.min(activeIndex, out.size() - 1));
         return new Restored(out, urls, titles, activeIndex, desktop, groupIds, keepWarm, groups);
     }
 

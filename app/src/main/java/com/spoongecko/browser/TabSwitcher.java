@@ -87,6 +87,7 @@ public final class TabSwitcher {
         void restoreClosedGroup(TabManager.ClosedGroupUndo undo);
         default boolean hasLockedPrivateTabs() { return false; }
         default void reopenTabsInMode(List<Tab> tabs, boolean targetPrivate, boolean closeOriginals) {}
+        default void onPendingUndoOnDismiss(TabManager.ClosedGroupUndo undo) {}
     }
 
     private final Activity activity;
@@ -132,7 +133,9 @@ public final class TabSwitcher {
     private View activeCardView;
     private int lastLayoutContentWidth = -1;
     private boolean opening;
+    private int openRequestGeneration = 0;
     private boolean pendingInitialScroll = false;
+    private Runnable pendingScrollRunnable = null;
 
     private FilterMode filterMode = FilterMode.ALL;
     private boolean selectionMode = false;
@@ -199,10 +202,11 @@ public final class TabSwitcher {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (opening || (dialog != null && dialog.isShowing())) return;
         opening = true;
-        final OpenOnce once = new OpenOnce();
+        final int gen = ++openRequestGeneration;
+        final OpenOnce once = new OpenOnce(gen);
         boolean started = false;
         try {
-            started = startCapture(tabManager.getActiveTab(), once);
+            started = startCapture(tabManager.getActiveTab(), once, gen);
         } catch (RuntimeException e) {
             Log.w(TAG, "tab preview could not start", e);
         }
@@ -211,24 +215,31 @@ public final class TabSwitcher {
     }
 
     private final class OpenOnce implements Runnable {
+        private final int gen;
         private boolean done;
 
+        OpenOnce(int gen) {
+            this.gen = gen;
+        }
+
         @Override public void run() {
-            if (done) return;
+            if (done || gen != openRequestGeneration) return;
             done = true;
             opening = false;
             show();
         }
     }
 
-    private boolean startCapture(final Tab tab, final Runnable onDone) {
+    private boolean startCapture(final Tab tab, final Runnable onDone, final int gen) {
         if (tab == null || tab.awaitingOpen) return false;
         if (tab.isPrivate) {
             tab.thumbnail = null;
+            tab.thumbnailUrl = null;
             return false;
         }
         if (tab.url == null || tab.url.isEmpty() || host.isHomePanelShown()) {
             tab.thumbnail = null;
+            tab.thumbnailUrl = null;
             return false;
         }
         if (!tab.session.isOpen() || geckoView.getSession() != tab.session) return false;
@@ -237,7 +248,9 @@ public final class TabSwitcher {
         geckoView.capturePixels()
                 .accept(bitmap -> activity.runOnUiThread(() -> {
                     final boolean alive = !activity.isFinishing() && !activity.isDestroyed();
-                    final boolean alreadyOpen = alive && !opening && dialog != null && dialog.isShowing();
+                    final boolean staleOpen = gen != openRequestGeneration;
+                    final boolean alreadyOpen = alive && !staleOpen && !opening
+                            && dialog != null && dialog.isShowing();
                     final boolean stillValid = alive
                             && !tab.isPrivate
                             && tab.session == capturedSession
@@ -250,6 +263,7 @@ public final class TabSwitcher {
                                 final Bitmap small = makeThumbnail(bitmap);
                                 if (small != null) {
                                     tab.thumbnail = small;
+                                    tab.thumbnailUrl = capturedUrl;
                                     if (alreadyOpen) {
                                         pendingFadeThumbnails.add(small);
                                     }
@@ -259,20 +273,39 @@ public final class TabSwitcher {
                             if (!bitmap.isRecycled()) bitmap.recycle();
                         }
                     }
-                    if (!alive) return;
+                    if (!alive || staleOpen) return;
                     onDone.run();
-                    if (alreadyOpen && stillValid) refresh();
+                    if (alreadyOpen && stillValid) {
+                        applyCapturedThumbnailInPlace(tab);
+                    }
                 }))
                 .exceptionally(e -> {
                     Log.w(TAG, "tab preview failed", e);
                     activity.runOnUiThread(() -> {
-                        if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        if (!activity.isFinishing() && !activity.isDestroyed()
+                                && gen == openRequestGeneration) {
                             onDone.run();
                         }
                     });
                     return null;
                 });
         return true;
+    }
+
+    private void applyCapturedThumbnailInPlace(Tab tab) {
+        if (tab == null || tab.isPrivate || tab.thumbnail == null) return;
+        final String url = tab.url == null ? "" : tab.url;
+        if (!url.equals(tab.thumbnailUrl)) return;
+        final View card = renderedCardViews.get(tab);
+        if (card == null || !card.isAttachedToWindow()) return;
+        final ImageView thumb = card.findViewById(R.id.card_thumb);
+        final TextView placeholder = card.findViewById(R.id.card_placeholder);
+        if (thumb == null) return;
+        final boolean shouldFade = pendingFadeThumbnails.remove(tab.thumbnail);
+        thumb.setImageBitmap(tab.thumbnail);
+        thumb.setVisibility(View.VISIBLE);
+        MotionPolish.fadeInThumbnail(thumb, shouldFade);
+        if (placeholder != null) placeholder.setVisibility(View.GONE);
     }
 
     private static Bitmap makeThumbnail(Bitmap src) {
@@ -516,13 +549,23 @@ public final class TabSwitcher {
                 dropSlotView = null;
                 dragSettling = false;
                 pendingDragRefresh = false;
+                final TabManager.ClosedGroupUndo carryUndo = pendingUndo;
                 pendingUndo = null;
+                if (scrollView != null && pendingScrollRunnable != null) {
+                    scrollView.removeCallbacks(pendingScrollRunnable);
+                }
+                pendingScrollRunnable = null;
+                pendingInitialScroll = false;
                 selectedTabs.clear();
                 renderedCardViews.clear();
                 liveDragCardCache.clear();
                 renderedGroupViews.clear();
                 renderedGroupBgs.clear();
                 cardParentGroupMap.clear();
+                if (carryUndo != null
+                        && !(carryUndo.group != null && carryUndo.group.isPrivate && host.hasLockedPrivateTabs())) {
+                    host.onPendingUndoOnDismiss(carryUndo);
+                }
             }
         });
 
@@ -575,6 +618,7 @@ public final class TabSwitcher {
     }
 
     public void dismiss() {
+        openRequestGeneration++;
         handler.removeCallbacksAndMessages(null);
         endLiveDragImmediate();
         opening = false;
@@ -583,6 +627,16 @@ public final class TabSwitcher {
         dialog = null;
         if (d != null) {
             try { d.dismiss(); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    void onPrivacyLocked() {
+        if (pendingUndo != null && pendingUndo.group != null && pendingUndo.group.isPrivate) {
+            hideUndoBanner();
+        }
+        if (opening || (dialog != null && dialog.isShowing())) {
+            pendingUndo = null;
+            dismiss();
         }
     }
 
@@ -605,6 +659,10 @@ public final class TabSwitcher {
 
     public void refresh() {
         if (dialog == null || !dialog.isShowing() || contentContainer == null) return;
+        final Window w = dialog.getWindow();
+        if (w != null && privateTabCount() > 0) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
         if (draggingTab != null || dragSettling) {
             pendingDragRefresh = true;
             return;
@@ -1009,27 +1067,13 @@ public final class TabSwitcher {
         if (selectedTabs.isEmpty()) return;
         final List<Tab> all = tabManager.getTabs();
         if (selectedTabs.size() >= all.size()) {
-            closeEverythingAndExit();
+            confirmCloseAll();
             return;
         }
         final List<Tab> targets = new ArrayList<>(selectedTabs);
         selectedTabs.clear();
         selectionMode = false;
-
-        final Tab active = tabManager.getActiveTab();
-        if (active != null && targets.contains(active)) {
-            for (Tab candidate : all) {
-                if (!targets.contains(candidate)) {
-                    final int keepIdx = tabManager.getTabs().indexOf(candidate);
-                    if (keepIdx >= 0) tabManager.switchTo(keepIdx);
-                    break;
-                }
-            }
-        }
-        for (Tab t : targets) {
-            final int idx = tabManager.getTabs().indexOf(t);
-            if (idx >= 0) tabManager.closeTab(idx);
-        }
+        tabManager.closeTabs(targets);
         host.tabsEdited();
         refresh();
     }
@@ -1137,19 +1181,26 @@ public final class TabSwitcher {
 
     private void finishScrollAfterRebuild(int savedScrollY) {
         if (scrollView == null) return;
+        if (pendingScrollRunnable != null) {
+            scrollView.removeCallbacks(pendingScrollRunnable);
+            pendingScrollRunnable = null;
+        }
         if (pendingInitialScroll) {
+            pendingInitialScroll = false;
             final View target = activeCardView;
-            scrollView.post(() -> {
-                pendingInitialScroll = false;
+            pendingScrollRunnable = () -> {
+                pendingScrollRunnable = null;
                 if (scrollView != null && target != null) {
                     scrollCardIntoView(target);
                 }
-            });
+            };
         } else {
-            scrollView.post(() -> {
+            pendingScrollRunnable = () -> {
+                pendingScrollRunnable = null;
                 if (scrollView != null) scrollView.scrollTo(0, savedScrollY);
-            });
+            };
         }
+        scrollView.post(pendingScrollRunnable);
     }
 
     private void renderFlatChunk(LinearLayout parent, List<Tab> tabs, int availW, boolean appendAddCard) {
@@ -1365,9 +1416,12 @@ public final class TabSwitcher {
                 }
             });
 
+            final boolean lockedPrivate = t.isPrivate && host.hasLockedPrivateTabs();
             final String site = SuggestionRanker.hostOf(t.url);
-            final String label = !isBlank(t.title) ? t.title
-                    : (!site.isEmpty() ? site : (t.isPrivate ? "Incognito" : "New tab"));
+            final String label = lockedPrivate
+                    ? "Incognito tab"
+                    : (!isBlank(t.title) ? t.title
+                    : (!site.isEmpty() ? site : (t.isPrivate ? "Incognito" : "New tab")));
 
             final TextView tv = new TextView(activity);
             tv.setText(label);
@@ -1375,6 +1429,7 @@ public final class TabSwitcher {
             tv.setTextSize(11.5f);
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
+            chip.setContentDescription(label);
             chip.addView(tv);
 
             final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -1389,12 +1444,14 @@ public final class TabSwitcher {
             more.setTextColor(0xB3FFFFFF);
             more.setTextSize(11.5f);
             more.setTypeface(null, Typeface.BOLD);
+            more.setMinWidth(dp(48));
             more.setMinHeight(dp(48));
             more.setGravity(Gravity.CENTER);
             more.setPadding(dp(10), dp(6), dp(10), dp(6));
             more.setBackgroundResource(R.drawable.bg_chip);
             more.setClickable(true);
             more.setFocusable(true);
+            more.setContentDescription(activity.getString(R.string.cd_tab_group_toggle_collapse));
             more.setOnClickListener(v -> {
                 tabManager.toggleGroupCollapsed(group.id);
                 host.tabsEdited();
@@ -1468,13 +1525,16 @@ public final class TabSwitcher {
                     ? 0x247C3AED : (isActive ? 0x220A84FF : 0x14FFFFFF));
         }
 
-        final String site = SuggestionRanker.hostOf(t.url);
+        final boolean lockedPrivate = t.isPrivate && host.hasLockedPrivateTabs();
+        final String site = lockedPrivate ? "" : SuggestionRanker.hostOf(t.url);
         final boolean blank = t.url == null || t.url.isEmpty();
 
-        final String baseTitle = blank ? (t.isPrivate ? "Incognito tab" : "New tab")
+        final String baseTitle = lockedPrivate
+                ? "Incognito tab"
+                : (blank ? (t.isPrivate ? "Incognito tab" : "New tab")
                 : !isBlank(t.title) ? t.title
-                : !site.isEmpty() ? site : t.url;
-        if (t.keepWarm) {
+                : !site.isEmpty() ? site : t.url);
+        if (t.keepWarm && !lockedPrivate) {
             final android.text.SpannableString ss =
                     new android.text.SpannableString("\u25CF " + baseTitle);
             ss.setSpan(new android.text.style.ForegroundColorSpan(0xFF93C5FD),
@@ -1520,13 +1580,17 @@ public final class TabSwitcher {
             thumb.setVisibility(View.GONE);
             placeholder.setText("Incognito");
             placeholder.setVisibility(View.VISIBLE);
-        } else if (t.thumbnail != null && !blank) {
+        } else if (t.thumbnail != null && !blank && t.url.equals(t.thumbnailUrl)) {
             final boolean shouldFade = pendingFadeThumbnails.remove(t.thumbnail);
             thumb.setImageBitmap(t.thumbnail);
             thumb.setVisibility(View.VISIBLE);
             MotionPolish.fadeInThumbnail(thumb, shouldFade);
             placeholder.setVisibility(View.GONE);
         } else {
+            if (t.thumbnail != null && !t.url.equals(t.thumbnailUrl)) {
+                t.thumbnail = null;
+                t.thumbnailUrl = null;
+            }
             MotionPolish.fadeInThumbnail(thumb, false);
             thumb.setImageDrawable(null);
             thumb.setVisibility(View.GONE);
@@ -1690,22 +1754,7 @@ public final class TabSwitcher {
             closeEverythingAndExit();
             return;
         }
-        if (all.size() > 1 && t == tabManager.getActiveTab()) {
-            // Prefer staying within same group when possible (handled in closeTab, but also detach first cleanly).
-            int nextIdx = -1;
-            if (t.groupId != null) {
-                for (int i = 0; i < all.size(); i++) {
-                    if (i != at && t.groupId.equals(all.get(i).groupId)) {
-                        nextIdx = i;
-                        break;
-                    }
-                }
-            }
-            if (nextIdx < 0) nextIdx = at + 1 < all.size() ? at + 1 : at - 1;
-            tabManager.switchTo(nextIdx);
-        }
-        final int now = tabManager.getTabs().indexOf(t);
-        if (now >= 0) tabManager.closeTab(now);
+        tabManager.closeTab(at);
         host.tabsEdited();
         refresh();
     }
@@ -1714,6 +1763,7 @@ public final class TabSwitcher {
         final boolean groupsEnabled = isGroupsEnabled();
         final boolean canRearrange = tabManager.count() > 1;
         if (selectionMode || rearrangeMode || t == null) return;
+        if (t.isPrivate && host.hasLockedPrivateTabs()) return;
         showSubDialog(TabGroupDialogs.showTabCardGroupActions(
                 activity,
                 t,
@@ -1722,10 +1772,13 @@ public final class TabSwitcher {
                 canRearrange,
                 new TabGroupDialogs.TabGroupActionCallbacks() {
                     @Override public void onRearrangeTabs() {
+                        if (dialog == null || !dialog.isShowing()) return;
                         enterRearrangeMode();
                     }
 
                     @Override public void onToggleKeepWarm() {
+                        if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
+                        if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                         t.keepWarm = !t.keepWarm;
                         host.tabsEdited();
                         refresh();
@@ -1736,6 +1789,8 @@ public final class TabSwitcher {
                     }
 
                     @Override public void onCreateNewGroupWithTab() {
+                        if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
+                        if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                         final List<Tab> one = new ArrayList<>();
                         one.add(t);
                         showSubDialog(TabGroupDialogs.showGroupEditor(
@@ -1745,6 +1800,8 @@ public final class TabSwitcher {
                                 tabManager.nextSuggestedColorIndex(),
                                 activity.getString(R.string.action_ok),
                                 (title, colorIdx) -> {
+                                    if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
+                                    if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                                     tabManager.createGroup(title, colorIdx, one);
                                     host.tabsEdited();
                                     refresh();
@@ -1753,12 +1810,17 @@ public final class TabSwitcher {
                     }
 
                     @Override public void onPickExistingGroup() {
+                        if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
+                        if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                         showSubDialog(TabGroupDialogs.showGroupPicker(
                                 activity,
                                 tabManager.getGroups(t.isPrivate),
                                 tabManager,
                                 t.groupId,
                                 picked -> {
+                                    if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
+                                    if (picked == null || tabManager.getGroup(picked.id) == null) return;
+                                    if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                                     tabManager.addTabToGroup(t, picked.id);
                                     host.tabsEdited();
                                     refresh();
@@ -1768,12 +1830,15 @@ public final class TabSwitcher {
                     }
 
                     @Override public void onRemoveFromGroup() {
+                        if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
+                        if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                         tabManager.removeTabFromGroup(t);
                         host.tabsEdited();
                         refresh();
                     }
 
                     @Override public void onReopenInOtherMode() {
+                        if (dialog == null || !dialog.isShowing() || !tabManager.getTabs().contains(t)) return;
                         if (MainActivity.safeWebUrl(t.url) == null) return;
                         if (t.isPrivate && host.hasLockedPrivateTabs()) return;
                         final List<Tab> one = new ArrayList<>();
@@ -1786,12 +1851,15 @@ public final class TabSwitcher {
 
     private void openGroupMenu(TabGroup group) {
         if (group == null) return;
+        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
         showSubDialog(TabGroupDialogs.showGroupOptionsMenu(
                 activity,
                 group,
                 false,
                 new TabGroupDialogs.GroupMenuActions() {
                     @Override public void onRenameAndColor() {
+                        if (dialog == null || !dialog.isShowing() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         showSubDialog(TabGroupDialogs.showGroupEditor(
                                 activity,
                                 activity.getString(R.string.tab_group_rename_color),
@@ -1799,6 +1867,8 @@ public final class TabSwitcher {
                                 group.colorIndex,
                                 activity.getString(R.string.action_ok),
                                 (title, colorIdx) -> {
+                                    if (dialog == null || !dialog.isShowing() || tabManager.getGroup(group.id) == null) return;
+                                    if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                                     tabManager.renameGroup(group.id, title);
                                     tabManager.setGroupColor(group.id, colorIdx);
                                     host.tabsEdited();
@@ -1808,22 +1878,29 @@ public final class TabSwitcher {
                     }
 
                     @Override public void onAddTabToGroup() {
+                        if (dialog == null || !dialog.isShowing() || tabManager.getGroup(group.id) == null) return;
                         final Dialog d = dialog;
                         if (d != null) d.dismiss();
                         host.openNewTabInGroup(group.id);
                     }
 
                     @Override public void onBookmarkGroup() {
+                        if (dialog == null || !dialog.isShowing() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         host.bookmarkTabGroup(group);
                     }
 
                     @Override public void onUngroup() {
+                        if (dialog == null || !dialog.isShowing() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         tabManager.ungroup(group.id);
                         host.tabsEdited();
                         refresh();
                     }
 
                     @Override public void onCloseGroup() {
+                        if (dialog == null || !dialog.isShowing() || tabManager.getGroup(group.id) == null) return;
+                        if (group.isPrivate && host.hasLockedPrivateTabs()) return;
                         final List<Tab> members = tabManager.getGroupTabs(group.id);
                         if (members.size() >= tabManager.count()) {
                             confirmCloseGroupExit(group);
@@ -1959,6 +2036,16 @@ public final class TabSwitcher {
         final TabManager.ClosedGroupUndo undo = pendingUndo;
         hideUndoBanner();
         if (undo == null) return;
+        if (undo.group != null && undo.group.isPrivate && host.hasLockedPrivateTabs()) {
+            dismiss();
+            host.restoreClosedGroup(undo);
+            return;
+        }
+        if (undo.group != null
+                && ((filterMode == FilterMode.NORMAL && undo.group.isPrivate)
+                || (filterMode == FilterMode.INCOGNITO && !undo.group.isPrivate))) {
+            filterMode = FilterMode.ALL;
+        }
         host.restoreClosedGroup(undo);
         refresh();
     }
@@ -2529,6 +2616,7 @@ public final class TabSwitcher {
         boolean didChange = changedOrder;
         if (dropUngroup) {
             tabManager.removeTabFromGroup(finishedTab);
+            host.tabsEdited();
             didChange = true;
             relayoutDuringDragWithFlip();
         }
@@ -2701,17 +2789,23 @@ public final class TabSwitcher {
     }
 
     private void closeEverythingAndExit() {
+        pendingUndo = null;
         final Dialog d = dialog;
         if (d != null) d.dismiss();
         host.closeAllTabsAndExit();
     }
 
     private void closeWithAnimation(final View card, final Tab t) {
+        final Dialog expectedDialog = dialog;
         card.animate().cancel();
         card.setEnabled(false);
         card.setOnTouchListener(null);
         card.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(120)
-                .withEndAction(() -> closeTab(t)).start();
+                .withEndAction(() -> {
+                    if (dialog == expectedDialog && expectedDialog != null && expectedDialog.isShowing()) {
+                        closeTab(t);
+                    }
+                }).start();
     }
 
     private boolean startCardDrag(View cardView, Tab tab) {
@@ -2944,11 +3038,16 @@ public final class TabSwitcher {
         }
 
         private void flingAway(View v, boolean toRight) {
+            final Dialog expectedDialog = dialog;
             v.setEnabled(false);
             v.setOnTouchListener(null);
             final float off = v.getWidth() * (toRight ? 1.2f : -1.2f);
             v.animate().translationX(off).alpha(0f).setDuration(140)
-                    .withEndAction(() -> closeTab(tab)).start();
+                    .withEndAction(() -> {
+                        if (dialog == expectedDialog && expectedDialog != null && expectedDialog.isShowing()) {
+                            closeTab(tab);
+                        }
+                    }).start();
         }
 
         private void settle(View v) {
