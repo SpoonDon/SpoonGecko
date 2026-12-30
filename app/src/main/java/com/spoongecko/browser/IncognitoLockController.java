@@ -120,6 +120,7 @@ final class IncognitoLockController {
         if (BrowserSettings.isLockIncognitoEnabled(ctx)) {
             unlockedThisSession = false;
             MediaPlaybackController.get().stallPrivateMedia();
+            FilePicker.clearPrivateUploads(ctx);
         }
     }
 

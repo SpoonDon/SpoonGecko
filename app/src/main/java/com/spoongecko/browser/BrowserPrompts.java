@@ -116,6 +116,11 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         filePicker.onPause();
     }
 
+    /** [UPLOAD] Delivers any private upload queued while incognito was locked. */
+    public void onIncognitoUnlocked() {
+        filePicker.onIncognitoUnlocked();
+    }
+
     /** [M8] Called from MainActivity.onDestroy() so no dialog window leaks. */
     public void dismissAll() {
         for (Dialog d : new ArrayList<>(activeDialogs)) {
@@ -125,7 +130,7 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
             }
         }
         activeDialogs.clear();
-        filePicker.dismissPending();
+        filePicker.destroy();
     }
 
     private int dp(int px) {
@@ -542,7 +547,9 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     @Override
     public GeckoResult<PromptResponse> onFilePrompt(
             GeckoSession session, final FilePrompt prompt) {
-        return filePicker.onFilePrompt(prompt);
+        final boolean isPrivate = session != null && session.getSettings() != null
+                && session.getSettings().getUsePrivateMode();
+        return filePicker.onFilePrompt(prompt, isPrivate);
     }
 
     public boolean handleActivityResult(int requestCode, int resultCode, Intent data) {

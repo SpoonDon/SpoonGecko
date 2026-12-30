@@ -61,6 +61,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -91,6 +92,7 @@ final class FilePicker {
     private static final int REQ_CAPTURE_PERM = 0x7120;
 
     private static final String UPLOAD_DIR = "uploads";
+    private static final String PRIVATE_SUBDIR = "private";
     private static final long KEEP_COPIES_MS = 24L * 60 * 60 * 1000;
     private static final long CLEANUP_INTERVAL_MS = 60L * 60 * 1000;
     static final long BIG_FILE_BYTES = 8L * 1024 * 1024;
@@ -125,6 +127,7 @@ final class FilePicker {
     private GeckoResult<PromptResponse> pendingResult;
     private String[] pendingTypes;
     private boolean pendingMultiple;
+    private boolean pendingIsPrivate;
     private PickerMode pendingPickerMode;
     private int pendingSlot;
     private int nextSlot;
@@ -141,16 +144,18 @@ final class FilePicker {
         final GeckoResult<PromptResponse> result;
         final String[] types;
         final boolean multiple;
+        final boolean isPrivate;
         final boolean directCapture;
         final int captureCategory;
 
         PendingPermissionRequest(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                 String[] types, boolean multiple,
+                                 String[] types, boolean multiple, boolean isPrivate,
                                  boolean directCapture, int captureCategory) {
             this.prompt = prompt;
             this.result = result;
             this.types = types;
             this.multiple = multiple;
+            this.isPrivate = isPrivate;
             this.directCapture = directCapture;
             this.captureCategory = captureCategory;
         }
@@ -161,6 +166,7 @@ final class FilePicker {
         final GeckoResult<PromptResponse> result;
         final String[] types;
         final boolean multiple;
+        final boolean isPrivate;
         final PickerMode pickerMode;
         final int intentFlags;
         final Uri folderUri;
@@ -169,13 +175,14 @@ final class FilePicker {
         final AttachmentDiagnostic diagnostic;
 
         PendingDelivery(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                        String[] types, boolean multiple, PickerMode pickerMode,
+                        String[] types, boolean multiple, boolean isPrivate, PickerMode pickerMode,
                         int intentFlags, Uri folderUri, List<Uri> localUris, int failed,
                         AttachmentDiagnostic diagnostic) {
             this.prompt = prompt;
             this.result = result;
             this.types = types;
             this.multiple = multiple;
+            this.isPrivate = isPrivate;
             this.pickerMode = pickerMode;
             this.intentFlags = intentFlags;
             this.folderUri = folderUri;
@@ -320,18 +327,29 @@ final class FilePicker {
 
     void onResume() {
         activityResumed = true;
+        flushPendingDeliveryIfReady();
+    }
+
+    void onIncognitoUnlocked() {
+        flushPendingDeliveryIfReady();
+    }
+
+    private void flushPendingDeliveryIfReady() {
+        if (!activityResumed) return;
         final PendingDelivery delivery = pendingDelivery;
-        if (delivery != null) {
-            pendingDelivery = null;
-            if (delivery.folderUri != null) {
-                deliverFolder(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
-                        delivery.pickerMode, delivery.intentFlags, delivery.folderUri,
-                        delivery.localUris, delivery.failed, delivery.diagnostic);
-            } else {
-                deliver(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
-                        delivery.pickerMode, delivery.intentFlags, delivery.localUris,
-                        delivery.failed, delivery.diagnostic);
-            }
+        if (delivery == null) return;
+        if (delivery.isPrivate && IncognitoLockController.isLocked(activity)) {
+            return;
+        }
+        pendingDelivery = null;
+        if (delivery.folderUri != null) {
+            deliverFolder(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
+                    delivery.isPrivate, delivery.pickerMode, delivery.intentFlags,
+                    delivery.folderUri, delivery.localUris, delivery.failed, delivery.diagnostic);
+        } else {
+            deliver(delivery.prompt, delivery.result, delivery.types, delivery.multiple,
+                    delivery.isPrivate, delivery.pickerMode, delivery.intentFlags,
+                    delivery.localUris, delivery.failed, delivery.diagnostic);
         }
     }
 
@@ -343,12 +361,17 @@ final class FilePicker {
         return pendingPrompt != null && pendingResult != null && !pendingPrompt.isComplete();
     }
 
+    boolean isPendingPrivate() {
+        return hasPendingPrompt() && pendingIsPrivate;
+    }
+
     boolean deliverExternalFiles(List<Uri> localUris, int failed, AttachmentDiagnostic diagnostic) {
         if (!hasPendingPrompt()) return false;
         final FilePrompt prompt = pendingPrompt;
         final GeckoResult<PromptResponse> result = pendingResult;
         final String[] types = pendingTypes;
         final boolean multiple = pendingMultiple;
+        final boolean isPrivate = pendingIsPrivate;
         if (activeDialogHandedOff != null) {
             activeDialogHandedOff[0] = true;
             activeDialogHandedOff = null;
@@ -363,7 +386,7 @@ final class FilePicker {
         deleteQuietly(pendingImageFile);
         deleteQuietly(pendingVideoFile);
         clearPendingRefs();
-        deliverOrQueue(prompt, result, types, multiple, PickerMode.DRAG_DROP, 0,
+        deliverOrQueue(prompt, result, types, multiple, isPrivate, PickerMode.DRAG_DROP, 0,
                 localUris, failed, diagnostic);
         return true;
     }
@@ -390,9 +413,14 @@ final class FilePicker {
     // ------------------------------------------------------------------
 
     GeckoResult<PromptResponse> onFilePrompt(final FilePrompt prompt) {
+        return onFilePrompt(prompt, false);
+    }
+
+    GeckoResult<PromptResponse> onFilePrompt(final FilePrompt prompt, final boolean isPrivate) {
         final GeckoResult<PromptResponse> result = new GeckoResult<>();
         Log.i(TAG, "file prompt: type=" + prompt.type
                 + " capture=" + prompt.capture
+                + " private=" + isPrivate
                 + " accept=" + Arrays.toString(prompt.mimeTypes));
         if (activity.isFinishing() || activity.isDestroyed()) {
             completeDismissed(prompt, result);
@@ -402,11 +430,14 @@ final class FilePicker {
         final long nowMs = SystemClock.elapsedRealtime();
         if (nowMs - lastCleanupMs >= CLEANUP_INTERVAL_MS) {
             lastCleanupMs = nowMs;
-            worker.execute(this::deleteOldUploads);
+            try {
+                worker.execute(this::deleteOldUploads);
+            } catch (RejectedExecutionException ignored) {
+            }
         }
 
         if (prompt.type == FilePrompt.Type.FOLDER) {
-            if (!launchFolderPicker(prompt, result)) {
+            if (!launchFolderPicker(prompt, result, isPrivate)) {
                 toast("No folder picker available on this device");
                 completeDismissed(prompt, result);
             }
@@ -421,16 +452,16 @@ final class FilePicker {
             final String neededPerm = permissionForCapture(category);
             if (neededPerm != null && !hasPermission(neededPerm)) {
                 pendingPermissionRequest = new PendingPermissionRequest(
-                        prompt, result, types, multiple, true, category);
+                        prompt, result, types, multiple, isPrivate, true, category);
                 activity.requestPermissions(new String[]{neededPerm}, REQ_CAPTURE_PERM);
                 return result;
             }
-            if (launchDirectCapture(prompt, result, types, multiple, category)) {
+            if (launchDirectCapture(prompt, result, types, multiple, isPrivate, category)) {
                 return result;
             }
         }
 
-        launchInitialPickerOrMenu(prompt, result, types, multiple);
+        launchInitialPickerOrMenu(prompt, result, types, multiple, isPrivate);
         return result;
     }
 
@@ -445,13 +476,14 @@ final class FilePicker {
         }
         final boolean granted = grantResults != null && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (granted && launchDirectCapture(req.prompt, req.result, req.types, req.multiple, req.captureCategory)) {
+        if (granted && launchDirectCapture(req.prompt, req.result, req.types, req.multiple,
+                req.isPrivate, req.captureCategory)) {
             return true;
         }
         if (!granted) {
             toast("Permission denied \u2014 choosing an existing file instead");
         }
-        launchPrimaryDocumentPicker(req.prompt, req.result, req.types, req.multiple);
+        launchPrimaryDocumentPicker(req.prompt, req.result, req.types, req.multiple, req.isPrivate);
         return true;
     }
 
@@ -465,31 +497,33 @@ final class FilePicker {
     }
 
     private void launchInitialPickerOrMenu(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                           String[] types, boolean multiple) {
-        if (showSourceChooserDialog(prompt, result, types, multiple)) {
+                                           String[] types, boolean multiple, boolean isPrivate) {
+        if (showSourceChooserDialog(prompt, result, types, multiple, isPrivate)) {
             return;
         }
-        launchPrimaryDocumentPicker(prompt, result, types, multiple);
+        launchPrimaryDocumentPicker(prompt, result, types, multiple, isPrivate);
     }
 
     private void launchPrimaryDocumentPicker(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                             String[] types, boolean multiple) {
-        if (launchOpenDocument(prompt, result, types, multiple, defaultInitialDocumentUri(types))) {
+                                             String[] types, boolean multiple, boolean isPrivate) {
+        if (launchOpenDocument(prompt, result, types, multiple, isPrivate,
+                defaultInitialDocumentUri(types))) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && UploadFiles.isVisualMediaOnly(types)
-                && launchPickerMode(prompt, result, types, multiple, PickerMode.PICK_IMAGES)) {
+                && launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.PICK_IMAGES)) {
             return;
         }
-        if (launchPickerMode(prompt, result, types, multiple, PickerMode.GET_CONTENT)) return;
-        if (launchPickerMode(prompt, result, types, multiple, PickerMode.SYSTEM_CHOOSER)) return;
+        if (launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.GET_CONTENT)) return;
+        if (launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.SYSTEM_CHOOSER)) return;
         toast("No app available to choose files");
         completeDismissed(prompt, result);
     }
 
     private boolean launchDirectCapture(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                        String[] types, boolean multiple, int category) {
+                                        String[] types, boolean multiple, boolean isPrivate,
+                                        int category) {
         final int slot = nextSlot();
         final Context appContext = activity.getApplicationContext();
         File imgFile = null;
@@ -504,7 +538,7 @@ final class FilePicker {
             mode = PickerMode.CAPTURE_AUDIO;
         } else if (category == UploadFiles.CAPTURE_VIDEO) {
             try {
-                vidFile = createCaptureFile(appContext, "video-" + UUID.randomUUID() + ".mp4");
+                vidFile = createCaptureFile(appContext, "video-" + UUID.randomUUID() + ".mp4", isPrivate);
                 vidUri = UploadFileProvider.uriForCaptureFile(appContext, vidFile);
             } catch (IOException | SecurityException e) {
                 Log.w(TAG, "could not prepare video capture file", e);
@@ -515,7 +549,7 @@ final class FilePicker {
             mode = PickerMode.CAPTURE_VIDEO;
         } else {
             try {
-                imgFile = createCaptureFile(appContext, "photo-" + UUID.randomUUID() + ".jpg");
+                imgFile = createCaptureFile(appContext, "photo-" + UUID.randomUUID() + ".jpg", isPrivate);
                 imgUri = UploadFileProvider.uriForCaptureFile(appContext, imgFile);
             } catch (IOException | SecurityException e) {
                 Log.w(TAG, "could not prepare image capture file", e);
@@ -531,35 +565,39 @@ final class FilePicker {
             deleteQuietly(vidFile);
             return false;
         }
-        setPendingPicker(prompt, result, types, multiple, mode, slot, imgFile, imgUri, vidFile, vidUri);
+        setPendingPicker(prompt, result, types, multiple, isPrivate, mode, slot,
+                imgFile, imgUri, vidFile, vidUri);
         return true;
     }
 
     private boolean launchOpenDocument(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                       String[] types, boolean multiple, Uri initialUri) {
+                                       String[] types, boolean multiple, boolean isPrivate,
+                                       Uri initialUri) {
         final int slot = nextSlot();
         final Intent intent = buildOpenDocumentIntent(types, multiple, initialUri);
         if (!launch(intent, slot)) {
             return false;
         }
-        setPendingPicker(prompt, result, types, multiple, PickerMode.OPEN_DOCUMENT, slot,
+        setPendingPicker(prompt, result, types, multiple, isPrivate, PickerMode.OPEN_DOCUMENT, slot,
                 null, null, null, null);
         return true;
     }
 
-    private boolean launchFolderPicker(FilePrompt prompt, GeckoResult<PromptResponse> result) {
+    private boolean launchFolderPicker(FilePrompt prompt, GeckoResult<PromptResponse> result,
+                                       boolean isPrivate) {
         final int slot = nextSlot();
         final Intent intent = buildOpenDocumentTreeIntent();
         if (!launch(intent, slot)) {
             return false;
         }
-        setPendingPicker(prompt, result, null, false, PickerMode.OPEN_DOCUMENT_TREE, slot,
+        setPendingPicker(prompt, result, null, false, isPrivate, PickerMode.OPEN_DOCUMENT_TREE, slot,
                 null, null, null, null);
         return true;
     }
 
     private boolean launchPickerMode(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                     String[] types, boolean multiple, PickerMode mode) {
+                                     String[] types, boolean multiple, boolean isPrivate,
+                                     PickerMode mode) {
         final int slot = nextSlot();
         final Intent intent;
         switch (mode) {
@@ -595,17 +633,20 @@ final class FilePicker {
         if (!launch(intent, slot)) {
             return false;
         }
-        setPendingPicker(prompt, result, types, multiple, mode, slot, null, null, null, null);
+        setPendingPicker(prompt, result, types, multiple, isPrivate, mode, slot,
+                null, null, null, null);
         return true;
     }
 
     private void setPendingPicker(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                  String[] types, boolean multiple, PickerMode mode, int slot,
+                                  String[] types, boolean multiple, boolean isPrivate,
+                                  PickerMode mode, int slot,
                                   File imgFile, Uri imgUri, File vidFile, Uri vidUri) {
         pendingPrompt = prompt;
         pendingResult = result;
         pendingTypes = types;
         pendingMultiple = multiple;
+        pendingIsPrivate = isPrivate;
         pendingPickerMode = mode;
         pendingSlot = slot;
         pendingImageFile = imgFile;
@@ -806,7 +847,8 @@ final class FilePicker {
     private boolean showSourceChooserDialog(final FilePrompt prompt,
                                             final GeckoResult<PromptResponse> result,
                                             final String[] types,
-                                            final boolean multiple) {
+                                            final boolean multiple,
+                                            final boolean isPrivate) {
         if (activity.isFinishing() || activity.isDestroyed()) return false;
 
         final List<SourceOption> options = new ArrayList<>();
@@ -821,8 +863,8 @@ final class FilePicker {
         final SourceOption photoPickerOption = canPhotoPicker
                 ? new SourceOption("Photos & videos (Photo Picker)", () -> {
                     handedOff[0] = true;
-                    if (!launchPickerMode(prompt, result, types, multiple, PickerMode.PICK_IMAGES)) {
-                        launchPrimaryDocumentPicker(prompt, result, types, multiple);
+                    if (!launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.PICK_IMAGES)) {
+                        launchPrimaryDocumentPicker(prompt, result, types, multiple, isPrivate);
                     }
                 })
                 : null;
@@ -831,7 +873,7 @@ final class FilePicker {
         final SourceOption systemFilesOption = canOpenDocument
                 ? new SourceOption("Browse files (System Files)", () -> {
                     handedOff[0] = true;
-                    launchPrimaryDocumentPicker(prompt, result, types, multiple);
+                    launchPrimaryDocumentPicker(prompt, result, types, multiple, isPrivate);
                 })
                 : null;
 
@@ -846,9 +888,9 @@ final class FilePicker {
         if (canResolve(buildGetContentIntent(types, multiple))) {
             options.add(new SourceOption("Other file apps (Gallery, File Manager)", () -> {
                 handedOff[0] = true;
-                if (!launchPickerMode(prompt, result, types, multiple, PickerMode.SYSTEM_CHOOSER)
-                        && !launchPickerMode(prompt, result, types, multiple, PickerMode.GET_CONTENT)) {
-                    launchPrimaryDocumentPicker(prompt, result, types, multiple);
+                if (!launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.SYSTEM_CHOOSER)
+                        && !launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.GET_CONTENT)) {
+                    launchPrimaryDocumentPicker(prompt, result, types, multiple, isPrivate);
                 }
             }));
         }
@@ -856,9 +898,9 @@ final class FilePicker {
         if (multiple && canResolve(buildOpenDocumentTreeIntent())) {
             options.add(new SourceOption("Browse folder (all files inside)", () -> {
                 handedOff[0] = true;
-                if (!launchFolderPicker(prompt, result)) {
+                if (!launchFolderPicker(prompt, result, isPrivate)) {
                     toast("Folder picker unavailable");
-                    launchPrimaryDocumentPicker(prompt, result, types, multiple);
+                    launchPrimaryDocumentPicker(prompt, result, types, multiple, isPrivate);
                 }
             }));
         }
@@ -867,7 +909,7 @@ final class FilePicker {
                 && canResolve(new Intent(MediaStore.ACTION_IMAGE_CAPTURE))) {
             options.add(new SourceOption("Take photo", () -> {
                 handedOff[0] = true;
-                startCaptureFromMenu(prompt, result, types, multiple, UploadFiles.CAPTURE_IMAGE);
+                startCaptureFromMenu(prompt, result, types, multiple, isPrivate, UploadFiles.CAPTURE_IMAGE);
             }));
         }
 
@@ -875,7 +917,7 @@ final class FilePicker {
                 && canResolve(new Intent(MediaStore.ACTION_VIDEO_CAPTURE))) {
             options.add(new SourceOption("Record video", () -> {
                 handedOff[0] = true;
-                startCaptureFromMenu(prompt, result, types, multiple, UploadFiles.CAPTURE_VIDEO);
+                startCaptureFromMenu(prompt, result, types, multiple, isPrivate, UploadFiles.CAPTURE_VIDEO);
             }));
         }
 
@@ -883,7 +925,7 @@ final class FilePicker {
                 && canResolve(new Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION))) {
             options.add(new SourceOption("Record audio", () -> {
                 handedOff[0] = true;
-                startCaptureFromMenu(prompt, result, types, multiple, UploadFiles.CAPTURE_AUDIO);
+                startCaptureFromMenu(prompt, result, types, multiple, isPrivate, UploadFiles.CAPTURE_AUDIO);
             }));
         }
 
@@ -900,6 +942,7 @@ final class FilePicker {
         pendingResult = result;
         pendingTypes = types;
         pendingMultiple = multiple;
+        pendingIsPrivate = isPrivate;
         activeDialogHandedOff = handedOff;
 
         for (int i = 0; i < options.size(); i++) {
@@ -936,17 +979,18 @@ final class FilePicker {
     }
 
     private void startCaptureFromMenu(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                      String[] types, boolean multiple, int category) {
+                                      String[] types, boolean multiple, boolean isPrivate,
+                                      int category) {
         final String perm = permissionForCapture(category);
         if (perm != null && !hasPermission(perm)) {
             pendingPermissionRequest = new PendingPermissionRequest(
-                    prompt, result, types, multiple, true, category);
+                    prompt, result, types, multiple, isPrivate, true, category);
             activity.requestPermissions(new String[]{perm}, REQ_CAPTURE_PERM);
             return;
         }
-        if (!launchDirectCapture(prompt, result, types, multiple, category)) {
+        if (!launchDirectCapture(prompt, result, types, multiple, isPrivate, category)) {
             toast("Capture app unavailable \u2014 choosing an existing file instead");
-            launchPrimaryDocumentPicker(prompt, result, types, multiple);
+            launchPrimaryDocumentPicker(prompt, result, types, multiple, isPrivate);
         }
     }
 
@@ -970,6 +1014,7 @@ final class FilePicker {
         final GeckoResult<PromptResponse> result = pendingResult;
         final String[] types = pendingTypes;
         final boolean multiple = pendingMultiple;
+        final boolean isPrivate = pendingIsPrivate;
         final PickerMode pickerMode = pendingPickerMode;
         final File imgFile = pendingImageFile;
         final Uri imgUri = pendingImageUri;
@@ -1035,16 +1080,14 @@ final class FilePicker {
         }
 
         final int intentFlags = data != null ? data.getFlags() : 0;
-        final boolean takePersistable =
-                (intentFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
         final ContentResolver activityCr = activity.getContentResolver();
         final ContentResolver appCr = appContext.getContentResolver();
         final List<OpenedSource> openedSources = new ArrayList<>(picked.size());
         final List<Uri> folderUris = new ArrayList<>();
-        boolean big = false;
+        boolean big = picked.size() >= 3;
 
         // Acquire source streams synchronously inside onActivityResult while transient Intent URI
-        // read grants are active, then copy bytes off the UI thread to cache/uploads/.
+        // read grants are active, avoiding slow metadata/directory IPC queries on the UI thread.
         for (Uri u : picked) {
             Log.i(TAG, "picked URI mode=" + pickerMode + " scheme=" + u.getScheme()
                     + " authority=" + u.getAuthority()
@@ -1063,15 +1106,7 @@ final class FilePicker {
                 continue;
             }
 
-            if (pickerMode == PickerMode.OPEN_DOCUMENT_TREE
-                    || isDirectoryUri(appContext, activityCr, appCr, u)) {
-                if (takePersistable && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())) {
-                    try {
-                        activityCr.takePersistableUriPermission(
-                                u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
+            if (pickerMode == PickerMode.OPEN_DOCUMENT_TREE || isFastDirectoryUri(u)) {
                 folderUris.add(u);
                 continue;
             }
@@ -1082,174 +1117,181 @@ final class FilePicker {
                 if (f != null && f.isFile() && f.length() >= BIG_FILE_BYTES) big = true;
                 openedSources.add(new OpenedSource(u, null, null, null, null, null, null, null));
             } else {
-                if (takePersistable && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())) {
-                    try {
-                        activityCr.takePersistableUriPermission(
-                                u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-                UriMeta meta = queryMeta(activityCr, u);
-                if (meta.name == null && meta.size < 0 && activityCr != appCr) {
-                    meta = queryMeta(appCr, u);
-                }
-                if (meta.size >= BIG_FILE_BYTES) big = true;
-
-                String mime = null;
-                try {
-                    mime = activityCr.getType(u);
-                } catch (RuntimeException ignored) {
-                }
-                if (mime == null && activityCr != appCr) {
-                    try {
-                        mime = appCr.getType(u);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-
                 final StreamError streamErr = new StreamError();
-                ResolvedStream stream = openBestStreamInternal(appContext, activityCr, u, streamErr);
+                ResolvedStream stream = openBestStreamInternal(
+                        appContext, activityCr, u, streamErr, false);
                 if (stream == null && activityCr != appCr) {
-                    stream = openBestStreamInternal(appContext, appCr, u, streamErr);
+                    stream = openBestStreamInternal(appContext, appCr, u, streamErr, false);
                 }
                 openedSources.add(new OpenedSource(
-                        u, null, stream, meta.name, mime,
+                        u, null, stream, null, null,
                         streamErr.stage, streamErr.summary, streamErr.cause));
             }
         }
 
         if (!folderUris.isEmpty()) {
             toast("Preparing folder\u2026");
-            worker.execute(() -> {
-                File primaryStagedDir = null;
-                final List<Uri> stagedFileUris = new ArrayList<>();
-                int failed = 0;
-                AttachmentDiagnostic lastDiag = null;
+        } else if (big) {
+            toast("Preparing file\u2026");
+        }
 
-                for (Uri dirUri : folderUris) {
-                    final StagedFolder staged = stageFolderFromUri(
-                            appContext, activityCr, appCr, dirUri,
-                            pickerMode, intentFlags, MAX_FOLDER_BYTES);
-                    if (primaryStagedDir == null && staged.rootDir != null) {
-                        primaryStagedDir = staged.rootDir;
-                    }
-                    stagedFileUris.addAll(staged.fileUris);
-                    failed += staged.failed;
-                    if (staged.diagnostic != null) {
-                        lastDiag = staged.diagnostic;
+        final Runnable copyTask = () -> {
+            final List<Uri> extraFolderUris = new ArrayList<>(folderUris);
+            final List<OpenedSource> fileSources = new ArrayList<>(openedSources.size());
+            final List<Uri> stagedFileUris = new ArrayList<>();
+            File primaryStagedDir = null;
+            int failed = 0;
+            AttachmentDiagnostic lastDiag = null;
+            boolean singleFolderRejected = false;
+
+            try {
+                // Finish deferred directory classification & metadata lookup off the UI thread.
+                for (OpenedSource src : openedSources) {
+                    if (src.readyLocalUri == null
+                            && src.stream == null
+                            && !ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())
+                            && isDirectoryUri(appContext, activityCr, appCr, src.source)) {
+                        extraFolderUris.add(src.source);
+                    } else {
+                        fileSources.add(src);
                     }
                 }
 
-                for (OpenedSource src : openedSources) {
+                if (!extraFolderUris.isEmpty()) {
+                    for (Uri dirUri : extraFolderUris) {
+                        final StagedFolder staged = stageFolderFromUri(
+                                appContext, activityCr, appCr, dirUri,
+                                pickerMode, intentFlags, MAX_FOLDER_BYTES, isPrivate);
+                        if (primaryStagedDir == null && staged.rootDir != null) {
+                            primaryStagedDir = staged.rootDir;
+                        }
+                        stagedFileUris.addAll(staged.fileUris);
+                        failed += staged.failed;
+                        if (staged.diagnostic != null) {
+                            lastDiag = staged.diagnostic;
+                        }
+                        if (prompt.type == FilePrompt.Type.SINGLE && stagedFileUris.size() > 1) {
+                            singleFolderRejected = true;
+                            break;
+                        }
+                    }
+
+                    if (singleFolderRejected) {
+                        final AttachmentDiagnostic singleErr = new AttachmentDiagnostic(
+                                "FilePicker.folderToSingleInput",
+                                pickerMode, extraFolderUris.get(0), intentFlags,
+                                "This upload field only accepts a single file, not a folder", null);
+                        stagedFileUris.clear();
+                        activity.runOnUiThread(() -> deliverOrQueue(
+                                prompt, result, types, multiple, isPrivate, pickerMode, intentFlags,
+                                stagedFileUris, 1, singleErr));
+                        return;
+                    }
+                }
+
+                for (OpenedSource src : fileSources) {
                     final StreamError err = new StreamError();
                     Uri copy = null;
                     if (src.readyLocalUri != null) {
                         copy = src.readyLocalUri;
                     } else if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())) {
-                        copy = copyLocalFileToCache(appContext, activityCr, appCr, src.source, err);
-                    } else if (src.stream != null) {
-                        copy = writeStreamToCache(appContext, src.stream, src.name, src.mime, err);
+                        copy = copyLocalFileToCache(
+                                appContext, activityCr, appCr, src.source, err, isPrivate);
+                    } else {
+                        ResolvedStream stream = src.stream;
+                        if (stream == null) {
+                            stream = openBestStreamInternal(appContext, activityCr, src.source, err, true);
+                            if (stream == null && activityCr != appCr) {
+                                stream = openBestStreamInternal(appContext, appCr, src.source, err, true);
+                            }
+                        }
+                        if (stream != null) {
+                            UriMeta meta = queryMeta(activityCr, src.source);
+                            if (meta.name == null && meta.size < 0 && activityCr != appCr) {
+                                meta = queryMeta(appCr, src.source);
+                            }
+                            String mime = null;
+                            try {
+                                mime = activityCr.getType(src.source);
+                            } catch (RuntimeException ignored) {
+                            }
+                            if (mime == null && activityCr != appCr) {
+                                try {
+                                    mime = appCr.getType(src.source);
+                                } catch (RuntimeException ignored) {
+                                }
+                            }
+                            copy = writeStreamToCache(
+                                    appContext, stream, meta.name, mime, err, isPrivate);
+                        }
                     }
                     if (copy != null) {
                         stagedFileUris.add(copy);
                     } else {
                         failed++;
                         lastDiag = new AttachmentDiagnostic(
-                                src.openStage != null ? src.openStage : err.stage,
+                                err.stage != null ? err.stage
+                                        : (src.openStage != null ? src.openStage : "openBestStream"),
                                 pickerMode, src.source, intentFlags,
-                                src.openError != null ? src.openError : err.summary,
-                                src.openCause != null ? src.openCause : err.cause);
+                                err.summary != null ? err.summary
+                                        : (src.openError != null ? src.openError : "could not open file"),
+                                err.cause != null ? err.cause : src.openCause);
                     }
                 }
-
-                final int failedCount = failed;
-                final AttachmentDiagnostic diag = lastDiag;
-                if (prompt.type == FilePrompt.Type.FOLDER) {
-                    final Uri folderFileUri = primaryStagedDir != null ? Uri.fromFile(primaryStagedDir) : null;
-                    activity.runOnUiThread(() -> deliverFolderOrQueue(
-                            prompt, result, types, multiple, pickerMode, intentFlags,
-                            folderFileUri, stagedFileUris, failedCount, diag));
-                } else {
-                    if (prompt.type == FilePrompt.Type.SINGLE && stagedFileUris.size() > 1) {
-                        final AttachmentDiagnostic singleErr = new AttachmentDiagnostic(
-                                "FilePicker.folderToSingleInput",
-                                pickerMode, folderUris.get(0), intentFlags,
-                                "This upload field only accepts a single file, not a folder", null);
-                        stagedFileUris.clear();
-                        activity.runOnUiThread(() -> deliverOrQueue(
-                                prompt, result, types, multiple, pickerMode, intentFlags,
-                                stagedFileUris, 1, singleErr));
-                    } else {
-                        activity.runOnUiThread(() -> deliverOrQueue(
-                                prompt, result, types, multiple, pickerMode, intentFlags,
-                                stagedFileUris, failedCount, diag));
-                    }
-                }
-            });
-            return true;
-        }
-
-        if (big) toast("Preparing file\u2026");
-
-        worker.execute(() -> {
-            final List<Uri> localUris = new ArrayList<>(openedSources.size());
-            int failed = 0;
-            AttachmentDiagnostic lastDiag = null;
-
-            for (OpenedSource src : openedSources) {
-                if (src.readyLocalUri != null) {
-                    localUris.add(src.readyLocalUri);
-                } else if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())) {
-                    final StreamError localErr = new StreamError();
-                    final Uri copy = copyLocalFileToCache(
-                            appContext, activityCr, appCr, src.source, localErr);
-                    if (copy != null) {
-                        localUris.add(copy);
-                    } else {
-                        failed++;
-                        lastDiag = new AttachmentDiagnostic(
-                                localErr.stage != null ? localErr.stage : "copyLocalFile",
-                                pickerMode, src.source, intentFlags,
-                                localErr.summary != null ? localErr.summary : "unreadable local file",
-                                localErr.cause);
-                    }
-                } else if (src.stream == null) {
-                    failed++;
-                    lastDiag = new AttachmentDiagnostic(
-                            src.openStage != null ? src.openStage : "openBestStream",
-                            pickerMode, src.source, intentFlags,
-                            src.openError != null ? src.openError : "could not open file",
-                            src.openCause);
-                } else {
-                    final StreamError writeErr = new StreamError();
-                    final Uri copy = writeStreamToCache(
-                            appContext, src.stream, src.name, src.mime, writeErr);
-                    if (copy != null) {
-                        localUris.add(copy);
-                    } else {
-                        failed++;
-                        lastDiag = new AttachmentDiagnostic(
-                                writeErr.stage != null ? writeErr.stage : "writeStreamToCache",
-                                pickerMode, src.source, intentFlags,
-                                writeErr.summary != null ? writeErr.summary : "could not copy file",
-                                writeErr.cause);
-                    }
-                }
+            } finally {
+                closeOpenedSources(openedSources);
             }
 
             final int failedCount = failed;
             final AttachmentDiagnostic diag = lastDiag;
-            activity.runOnUiThread(() -> deliverOrQueue(
-                    prompt, result, types, multiple, pickerMode, intentFlags,
-                    localUris, failedCount, diag));
-        });
+            if (!extraFolderUris.isEmpty() && prompt.type == FilePrompt.Type.FOLDER) {
+                final Uri folderFileUri = primaryStagedDir != null ? Uri.fromFile(primaryStagedDir) : null;
+                activity.runOnUiThread(() -> deliverFolderOrQueue(
+                        prompt, result, types, multiple, isPrivate, pickerMode, intentFlags,
+                        folderFileUri, stagedFileUris, failedCount, diag));
+            } else if (!extraFolderUris.isEmpty()
+                    && prompt.type == FilePrompt.Type.SINGLE
+                    && stagedFileUris.size() > 1) {
+                final AttachmentDiagnostic singleErr = new AttachmentDiagnostic(
+                        "FilePicker.folderToSingleInput",
+                        pickerMode, extraFolderUris.get(0), intentFlags,
+                        "This upload field only accepts a single file, not a folder", null);
+                stagedFileUris.clear();
+                activity.runOnUiThread(() -> deliverOrQueue(
+                        prompt, result, types, multiple, isPrivate, pickerMode, intentFlags,
+                        stagedFileUris, 1, singleErr));
+            } else {
+                activity.runOnUiThread(() -> deliverOrQueue(
+                        prompt, result, types, multiple, isPrivate, pickerMode, intentFlags,
+                        stagedFileUris, failedCount, diag));
+            }
+        };
+
+        try {
+            worker.execute(copyTask);
+        } catch (RejectedExecutionException e) {
+            closeOpenedSources(openedSources);
+            completeDismissed(prompt, result);
+        }
         return true;
     }
 
+    static void closeOpenedSources(List<OpenedSource> sources) {
+        if (sources == null) return;
+        for (OpenedSource src : sources) {
+            if (src != null && src.stream != null) {
+                try {
+                    src.stream.close();
+                } catch (IOException | RuntimeException ignored) {
+                }
+            }
+        }
+    }
+
     private void deliverOrQueue(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                String[] types, boolean multiple, PickerMode pickerMode,
-                                int intentFlags, List<Uri> localUris, int failed,
-                                AttachmentDiagnostic diagnostic) {
+                                String[] types, boolean multiple, boolean isPrivate,
+                                PickerMode pickerMode, int intentFlags, List<Uri> localUris,
+                                int failed, AttachmentDiagnostic diagnostic) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             completeDismissed(prompt, result);
             return;
@@ -1257,20 +1299,21 @@ final class FilePicker {
         if (prompt.isComplete()) {
             return;
         }
-        if (!activityResumed) {
+        if (!activityResumed || (isPrivate && IncognitoLockController.isLocked(activity))) {
             pendingDelivery = new PendingDelivery(
-                    prompt, result, types, multiple, pickerMode,
+                    prompt, result, types, multiple, isPrivate, pickerMode,
                     intentFlags, null, localUris, failed, diagnostic);
             return;
         }
-        deliver(prompt, result, types, multiple, pickerMode, intentFlags,
+        deliver(prompt, result, types, multiple, isPrivate, pickerMode, intentFlags,
                 localUris, failed, diagnostic);
     }
 
     private void deliverFolderOrQueue(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                                      String[] types, boolean multiple, PickerMode pickerMode,
-                                      int intentFlags, Uri folderUri, List<Uri> stagedFileUris,
-                                      int failed, AttachmentDiagnostic diagnostic) {
+                                      String[] types, boolean multiple, boolean isPrivate,
+                                      PickerMode pickerMode, int intentFlags, Uri folderUri,
+                                      List<Uri> stagedFileUris, int failed,
+                                      AttachmentDiagnostic diagnostic) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             completeDismissed(prompt, result);
             return;
@@ -1278,27 +1321,28 @@ final class FilePicker {
         if (prompt.isComplete()) {
             return;
         }
-        if (!activityResumed) {
+        if (!activityResumed || (isPrivate && IncognitoLockController.isLocked(activity))) {
             pendingDelivery = new PendingDelivery(
-                    prompt, result, types, multiple, pickerMode,
+                    prompt, result, types, multiple, isPrivate, pickerMode,
                     intentFlags, folderUri, stagedFileUris, failed, diagnostic);
             return;
         }
-        deliverFolder(prompt, result, types, multiple, pickerMode, intentFlags,
+        deliverFolder(prompt, result, types, multiple, isPrivate, pickerMode, intentFlags,
                 folderUri, stagedFileUris, failed, diagnostic);
     }
 
     private void deliverFolder(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                               String[] types, boolean multiple, PickerMode pickerMode,
-                               int intentFlags, Uri folderUri, List<Uri> stagedFileUris,
-                               int failed, AttachmentDiagnostic diagnostic) {
+                               String[] types, boolean multiple, boolean isPrivate,
+                               PickerMode pickerMode, int intentFlags, Uri folderUri,
+                               List<Uri> stagedFileUris, int failed,
+                               AttachmentDiagnostic diagnostic) {
         if (prompt.isComplete()) return;
         if (folderUri == null || (stagedFileUris.isEmpty() && failed > 0)) {
             final AttachmentDiagnostic report = diagnostic != null
                     ? diagnostic
                     : new AttachmentDiagnostic("attachFolder", pickerMode, folderUri, intentFlags,
                     "No readable folder returned", null);
-            showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+            showErrorAndFallbackDialog(prompt, result, types, multiple, isPrivate, report);
             return;
         }
 
@@ -1327,21 +1371,21 @@ final class FilePicker {
             final AttachmentDiagnostic report = new AttachmentDiagnostic(
                     "FilePrompt.confirm (folder)", pickerMode, folderUri, intentFlags,
                     primaryError.getClass().getSimpleName(), primaryError);
-            showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+            showErrorAndFallbackDialog(prompt, result, types, multiple, isPrivate, report);
         }
     }
 
     private void deliver(FilePrompt prompt, GeckoResult<PromptResponse> result,
-                         String[] types, boolean multiple, PickerMode pickerMode,
-                         int intentFlags, List<Uri> localUris, int failed,
-                         AttachmentDiagnostic diagnostic) {
+                         String[] types, boolean multiple, boolean isPrivate,
+                         PickerMode pickerMode, int intentFlags, List<Uri> localUris,
+                         int failed, AttachmentDiagnostic diagnostic) {
         if (prompt.isComplete()) return;
         if (localUris.isEmpty()) {
             final AttachmentDiagnostic report = diagnostic != null
                     ? diagnostic
                     : new AttachmentDiagnostic("attach", pickerMode, null, intentFlags,
                     "No readable file returned", null);
-            showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+            showErrorAndFallbackDialog(prompt, result, types, multiple, isPrivate, report);
             return;
         }
 
@@ -1369,14 +1413,14 @@ final class FilePicker {
                             "FilePrompt.confirm (file:// + content:// fallback)",
                             pickerMode, localUris.get(0), intentFlags,
                             fallbackError.getClass().getSimpleName(), fallbackError);
-                    showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+                    showErrorAndFallbackDialog(prompt, result, types, multiple, isPrivate, report);
                     return;
                 }
             }
             final AttachmentDiagnostic report = new AttachmentDiagnostic(
                     "FilePrompt.confirm", pickerMode, localUris.get(0), intentFlags,
                     primaryError.getClass().getSimpleName(), primaryError);
-            showErrorAndFallbackDialog(prompt, result, types, multiple, report);
+            showErrorAndFallbackDialog(prompt, result, types, multiple, isPrivate, report);
         }
     }
 
@@ -1417,8 +1461,13 @@ final class FilePicker {
                                             final GeckoResult<PromptResponse> result,
                                             final String[] types,
                                             final boolean multiple,
+                                            final boolean isPrivate,
                                             final AttachmentDiagnostic diagnostic) {
         if (activity.isFinishing() || activity.isDestroyed() || prompt.isComplete()) {
+            completeDismissed(prompt, result);
+            return;
+        }
+        if (isPrivate && IncognitoLockController.isLocked(activity)) {
             completeDismissed(prompt, result);
             return;
         }
@@ -1468,10 +1517,11 @@ final class FilePicker {
         pendingResult = result;
         pendingTypes = types;
         pendingMultiple = multiple;
+        pendingIsPrivate = isPrivate;
         activeDialogHandedOff = handedOff;
 
         final List<SourceOption> fallbacks = buildFallbackOptions(
-                prompt, result, types, multiple, diagnostic, handedOff);
+                prompt, result, types, multiple, isPrivate, diagnostic, handedOff);
         for (int i = 0; i < fallbacks.size(); i++) {
             final SourceOption opt = fallbacks.get(i);
             final TextView btn = chipButton(opt.label, i == 0 ? dp(2) : dp(8));
@@ -1679,6 +1729,7 @@ final class FilePicker {
                                                     final GeckoResult<PromptResponse> result,
                                                     final String[] types,
                                                     final boolean multiple,
+                                                    final boolean isPrivate,
                                                     final AttachmentDiagnostic diagnostic,
                                                     final boolean[] handedOff) {
         final List<SourceOption> out = new ArrayList<>();
@@ -1687,7 +1738,7 @@ final class FilePicker {
             if (canResolve(buildOpenDocumentTreeIntent())) {
                 out.add(new SourceOption("Choose another folder (System Files)", () -> {
                     handedOff[0] = true;
-                    if (!launchFolderPicker(prompt, result)) {
+                    if (!launchFolderPicker(prompt, result, isPrivate)) {
                         toast("Folder picker unavailable");
                         completeDismissed(prompt, result);
                     }
@@ -1707,7 +1758,7 @@ final class FilePicker {
                         : "Use Photo Picker (Photos & videos)",
                 () -> {
                     handedOff[0] = true;
-                    if (!launchPickerMode(prompt, result, types, multiple, PickerMode.PICK_IMAGES)) {
+                    if (!launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.PICK_IMAGES)) {
                         toast("Photo Picker unavailable");
                         completeDismissed(prompt, result);
                     }
@@ -1724,7 +1775,7 @@ final class FilePicker {
             if (diagnostic.causeMentionsImage() && UploadFiles.allowsImage(types)) {
                 out.add(new SourceOption("System Files \u2014 Images folder", () -> {
                     handedOff[0] = true;
-                    if (!launchOpenDocument(prompt, result, types, multiple,
+                    if (!launchOpenDocument(prompt, result, types, multiple, isPrivate,
                             mediaDocumentsRootUri("images_root"))) {
                         toast("System Files app unavailable");
                         completeDismissed(prompt, result);
@@ -1733,7 +1784,7 @@ final class FilePicker {
             } else if (diagnostic.causeMentionsVideo() && UploadFiles.allowsVideo(types)) {
                 out.add(new SourceOption("System Files \u2014 Videos folder", () -> {
                     handedOff[0] = true;
-                    if (!launchOpenDocument(prompt, result, types, multiple,
+                    if (!launchOpenDocument(prompt, result, types, multiple, isPrivate,
                             mediaDocumentsRootUri("videos_root"))) {
                         toast("System Files app unavailable");
                         completeDismissed(prompt, result);
@@ -1742,7 +1793,7 @@ final class FilePicker {
             }
             out.add(new SourceOption("System Files \u2014 Internal Storage (Download)", () -> {
                 handedOff[0] = true;
-                if (!launchOpenDocument(prompt, result, types, multiple,
+                if (!launchOpenDocument(prompt, result, types, multiple, isPrivate,
                         externalDownloadDocumentUri())) {
                     toast("System Files app unavailable");
                     completeDismissed(prompt, result);
@@ -1753,7 +1804,7 @@ final class FilePicker {
                     ? "Retry System Files (SAF)" : "Try System Files (SAF)";
             out.add(new SourceOption(label, () -> {
                 handedOff[0] = true;
-                if (!launchOpenDocument(prompt, result, types, multiple,
+                if (!launchOpenDocument(prompt, result, types, multiple, isPrivate,
                         defaultInitialDocumentUri(types))) {
                     toast("System Files app unavailable");
                     completeDismissed(prompt, result);
@@ -1768,7 +1819,7 @@ final class FilePicker {
         if (failedMode != PickerMode.GALLERY_PICK && canResolve(buildGalleryPickIntent(types, multiple))) {
             out.add(new SourceOption("Gallery / Media Picker", () -> {
                 handedOff[0] = true;
-                if (!launchPickerMode(prompt, result, types, multiple, PickerMode.GALLERY_PICK)) {
+                if (!launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.GALLERY_PICK)) {
                     toast("Gallery picker unavailable");
                     completeDismissed(prompt, result);
                 }
@@ -1778,7 +1829,7 @@ final class FilePicker {
         if (failedMode != PickerMode.SYSTEM_CHOOSER && canResolve(buildGetContentIntent(types, multiple))) {
             out.add(new SourceOption("Choose another app (Gallery, File Manager)", () -> {
                 handedOff[0] = true;
-                if (!launchPickerMode(prompt, result, types, multiple, PickerMode.SYSTEM_CHOOSER)) {
+                if (!launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.SYSTEM_CHOOSER)) {
                     toast("No file chooser available");
                     completeDismissed(prompt, result);
                 }
@@ -1788,7 +1839,7 @@ final class FilePicker {
         if (failedMode != PickerMode.GET_CONTENT && canResolve(buildGetContentIntent(types, multiple))) {
             out.add(new SourceOption("Try File Chooser (Direct)", () -> {
                 handedOff[0] = true;
-                if (!launchPickerMode(prompt, result, types, multiple, PickerMode.GET_CONTENT)) {
+                if (!launchPickerMode(prompt, result, types, multiple, isPrivate, PickerMode.GET_CONTENT)) {
                     toast("No file chooser available");
                     completeDismissed(prompt, result);
                 }
@@ -1798,7 +1849,7 @@ final class FilePicker {
         if (multiple && canResolve(buildOpenDocumentTreeIntent())) {
             out.add(new SourceOption("Browse folder (all files inside)", () -> {
                 handedOff[0] = true;
-                if (!launchFolderPicker(prompt, result)) {
+                if (!launchFolderPicker(prompt, result, isPrivate)) {
                     toast("Folder picker unavailable");
                     completeDismissed(prompt, result);
                 }
@@ -1941,11 +1992,17 @@ final class FilePicker {
         pendingResult = null;
         pendingTypes = null;
         pendingMultiple = false;
+        pendingIsPrivate = false;
         pendingPickerMode = null;
         pendingImageFile = null;
         pendingImageUri = null;
         pendingVideoFile = null;
         pendingVideoUri = null;
+    }
+
+    void destroy() {
+        dismissPending();
+        worker.shutdownNow();
     }
 
     void dismissPending() {
@@ -1980,6 +2037,32 @@ final class FilePicker {
 
     private static File uploadRoot(Context context) {
         return new File(context.getCacheDir(), UPLOAD_DIR);
+    }
+
+    static File uploadRoot(Context context, boolean isPrivate) {
+        final File base = uploadRoot(context);
+        return isPrivate ? new File(base, PRIVATE_SUBDIR) : base;
+    }
+
+    private static File privateCaptureRoot(Context context) {
+        return new File(UploadFileProvider.captureRoot(context), PRIVATE_SUBDIR);
+    }
+
+    static void clearPrivateUploads(Context context) {
+        if (context == null) return;
+        final Context appContext = context.getApplicationContext();
+        final File privUploads = uploadRoot(appContext, true);
+        final File privCaptures = privateCaptureRoot(appContext);
+        try {
+            if (privUploads.exists()) deleteRecursively(privUploads);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not clear private uploads", e);
+        }
+        try {
+            if (privCaptures.exists()) deleteRecursively(privCaptures);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not clear private captures", e);
+        }
     }
 
     static boolean isRestrictedLocalFile(Context context, File file) {
@@ -2030,6 +2113,12 @@ final class FilePicker {
     static Uri copyLocalFileToCache(Context context, ContentResolver activityCr,
                                     ContentResolver appCr, Uri source,
                                     StreamError errOut) {
+        return copyLocalFileToCache(context, activityCr, appCr, source, errOut, false);
+    }
+
+    static Uri copyLocalFileToCache(Context context, ContentResolver activityCr,
+                                    ContentResolver appCr, Uri source,
+                                    StreamError errOut, boolean isPrivate) {
         File dir = null;
         try {
             final String path = source.getPath();
@@ -2043,7 +2132,7 @@ final class FilePicker {
                 return null;
             }
             final File canonical = existing.getCanonicalFile();
-            final File root = uploadRoot(context).getCanonicalFile();
+            final File root = uploadRoot(context, isPrivate).getCanonicalFile();
             if (canonical.isFile() && canonical.canRead()) {
                 dir = new File(root, UUID.randomUUID().toString());
                 if (!dir.mkdirs() && !dir.isDirectory()) return null;
@@ -2055,12 +2144,12 @@ final class FilePicker {
                 return Uri.fromFile(out);
             }
             // Fallback via ContentResolver if direct POSIX read fails
-            ResolvedStream stream = openBestStreamInternal(context, activityCr, source, errOut);
+            ResolvedStream stream = openBestStreamInternal(context, activityCr, source, errOut, true);
             if (stream == null && activityCr != appCr) {
-                stream = openBestStreamInternal(context, appCr, source, errOut);
+                stream = openBestStreamInternal(context, appCr, source, errOut, true);
             }
             if (stream != null) {
-                return writeStreamToCache(context, stream, existing.getName(), null, errOut);
+                return writeStreamToCache(context, stream, existing.getName(), null, errOut, isPrivate);
             }
             return null;
         } catch (Exception | OutOfMemoryError e) {
@@ -2075,6 +2164,12 @@ final class FilePicker {
     static Uri writeStreamToCache(Context context, ResolvedStream resolved,
                                   String rawName, String fallbackMime,
                                   StreamError errOut) {
+        return writeStreamToCache(context, resolved, rawName, fallbackMime, errOut, false);
+    }
+
+    static Uri writeStreamToCache(Context context, ResolvedStream resolved,
+                                  String rawName, String fallbackMime,
+                                  StreamError errOut, boolean isPrivate) {
         File dir = null;
         try (ResolvedStream stream = resolved) {
             String name = UploadFiles.safeFileName(rawName);
@@ -2083,7 +2178,7 @@ final class FilePicker {
                 name = UploadFiles.withExtension(name,
                         MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime));
             }
-            dir = new File(uploadRoot(context), UUID.randomUUID().toString());
+            dir = new File(uploadRoot(context, isPrivate), UUID.randomUUID().toString());
             if (!dir.mkdirs() && !dir.isDirectory()) {
                 if (errOut != null) {
                     errOut.stage = "writeStreamToCache";
@@ -2139,7 +2234,7 @@ final class FilePicker {
         }
     }
 
-    static boolean isDirectoryUri(Context context, ContentResolver cr1, ContentResolver cr2, Uri u) {
+    static boolean isFastDirectoryUri(Uri u) {
         if (u == null) return false;
         if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(u.getScheme())) {
             final String path = u.getPath();
@@ -2149,8 +2244,17 @@ final class FilePicker {
             return false;
         }
         try {
-            if (DocumentsContract.isTreeUri(u)) return true;
+            return DocumentsContract.isTreeUri(u);
         } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static boolean isDirectoryUri(Context context, ContentResolver cr1, ContentResolver cr2, Uri u) {
+        if (u == null) return false;
+        if (isFastDirectoryUri(u)) return true;
+        if (!ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(u.getScheme())) {
+            return false;
         }
         String mime = null;
         if (cr1 != null) {
@@ -2177,6 +2281,14 @@ final class FilePicker {
                                            ContentResolver appCr, Uri sourceUri,
                                            PickerMode mode, int intentFlags,
                                            long maxTotalBytes) {
+        return stageFolderFromUri(appContext, activityCr, appCr, sourceUri, mode, intentFlags,
+                maxTotalBytes, false);
+    }
+
+    static StagedFolder stageFolderFromUri(Context appContext, ContentResolver activityCr,
+                                           ContentResolver appCr, Uri sourceUri,
+                                           PickerMode mode, int intentFlags,
+                                           long maxTotalBytes, boolean isPrivate) {
         final List<Uri> fileUris = new ArrayList<>();
         final List<String> fileMimes = new ArrayList<>();
         final StreamError err = new StreamError();
@@ -2195,7 +2307,7 @@ final class FilePicker {
                         new AttachmentDiagnostic("stageLocalDirectory", mode, sourceUri, intentFlags,
                                 "restricted or unreadable folder", null));
             }
-            final File batchDir = new File(uploadRoot(appContext), UUID.randomUUID().toString());
+            final File batchDir = new File(uploadRoot(appContext, isPrivate), UUID.randomUUID().toString());
             final File stagedDir = new File(batchDir, UploadFiles.safeFileName(srcDir.getName()));
             if (!stagedDir.mkdirs() && !stagedDir.isDirectory()) {
                 return new StagedFolder(null, fileUris, fileMimes, 1,
@@ -2240,7 +2352,7 @@ final class FilePicker {
             if (folderName == null || folderName.trim().isEmpty()) {
                 folderName = "folder";
             }
-            final File batchDir = new File(uploadRoot(appContext), UUID.randomUUID().toString());
+            final File batchDir = new File(uploadRoot(appContext, isPrivate), UUID.randomUUID().toString());
             final File stagedDir = new File(batchDir, UploadFiles.safeFileName(folderName));
             if (!stagedDir.mkdirs() && !stagedDir.isDirectory()) {
                 return new StagedFolder(null, fileUris, fileMimes, 1,
@@ -2294,7 +2406,7 @@ final class FilePicker {
                             err.cause));
         }
 
-        final File batchDir = new File(uploadRoot(appContext), UUID.randomUUID().toString());
+        final File batchDir = new File(uploadRoot(appContext, isPrivate), UUID.randomUUID().toString());
         final File stagedDir = new File(batchDir, UploadFiles.safeFileName(folderName));
         if (!stagedDir.mkdirs() && !stagedDir.isDirectory()) {
             return new StagedFolder(null, fileUris, fileMimes, 1,
@@ -2635,6 +2747,11 @@ final class FilePicker {
 
     static ResolvedStream openBestStreamInternal(Context context, ContentResolver cr, Uri source,
                                                  StreamError errOut) {
+        return openBestStreamInternal(context, cr, source, errOut, true);
+    }
+
+    static ResolvedStream openBestStreamInternal(Context context, ContentResolver cr, Uri source,
+                                                 StreamError errOut, boolean allowDataQuery) {
         if (source == null || cr == null) return null;
         if (context != null && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(source.getScheme())
                 && UploadFileProvider.authority(context).equalsIgnoreCase(source.getAuthority())) {
@@ -2708,9 +2825,11 @@ final class FilePicker {
             Log.w(TAG, "openFileDescriptor failed: " + e.getClass().getSimpleName());
         }
 
-        final ResolvedStream localFallback = tryReadableLocalPathFallback(context, cr, source);
-        if (localFallback != null) {
-            return localFallback;
+        if (allowDataQuery) {
+            final ResolvedStream localFallback = tryReadableLocalPathFallback(context, cr, source);
+            if (localFallback != null) {
+                return localFallback;
+            }
         }
 
         return null;
@@ -2782,8 +2901,12 @@ final class FilePicker {
     // Temporary capture & upload cleanup
     // ------------------------------------------------------------------
 
-    private static File createCaptureFile(Context context, String fileName) throws IOException {
-        final File dir = new File(UploadFileProvider.captureRoot(context), UUID.randomUUID().toString());
+    private static File createCaptureFile(Context context, String fileName, boolean isPrivate)
+            throws IOException {
+        final File root = isPrivate
+                ? privateCaptureRoot(context)
+                : UploadFileProvider.captureRoot(context);
+        final File dir = new File(root, UUID.randomUUID().toString());
         if (!dir.mkdirs() && !dir.isDirectory()) {
             throw new IOException("Could not create capture directory: " + dir);
         }
@@ -2798,16 +2921,20 @@ final class FilePicker {
     private void deleteOldUploads() {
         final Context appContext = activity.getApplicationContext();
         final long cutoff = System.currentTimeMillis() - KEEP_COPIES_MS;
-        deleteExpiredChildren(uploadRoot(appContext), "capture", cutoff);
-        deleteExpiredChildren(UploadFileProvider.captureRoot(appContext), null, cutoff);
+        deleteExpiredChildren(uploadRoot(appContext), "capture", PRIVATE_SUBDIR, cutoff);
+        deleteExpiredChildren(uploadRoot(appContext, true), null, null, cutoff);
+        deleteExpiredChildren(UploadFileProvider.captureRoot(appContext), PRIVATE_SUBDIR, null, cutoff);
+        deleteExpiredChildren(privateCaptureRoot(appContext), null, null, cutoff);
     }
 
-    private static void deleteExpiredChildren(File dir, String skipName, long cutoff) {
+    private static void deleteExpiredChildren(File dir, String skipName1, String skipName2, long cutoff) {
         try {
             final File[] children = dir.listFiles();
             if (children == null) return;
             for (File f : children) {
-                if (skipName != null && skipName.equals(f.getName())) continue;
+                final String name = f.getName();
+                if (skipName1 != null && skipName1.equals(name)) continue;
+                if (skipName2 != null && skipName2.equals(name)) continue;
                 if (f.lastModified() < cutoff) deleteRecursively(f);
             }
         } catch (RuntimeException e) {

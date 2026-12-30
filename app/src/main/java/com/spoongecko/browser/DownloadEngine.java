@@ -970,6 +970,20 @@ final class DownloadEngine {
         e.contentUri = uri != null ? uri.toString() : null;
         e.localPath = localPath;
         e.updatedAt = System.currentTimeMillis();
+        if (e.isPrivate) {
+            notifyObserver(e);
+            store.deletePartFile(e.id);
+            entries.remove(e.id);
+            observers.remove(e.id);
+            if (nm != null) {
+                nm.cancel(PROGRESS_BASE + (int) (e.id & ID_MASK));
+                nm.cancel(DONE_BASE + (int) (e.id & ID_MASK));
+            }
+            notifyListeners();
+            toast("Downloaded " + shown);
+            pumpQueue();
+            return;
+        }
         persistNow();
         notifyObserver(e);
         notifyListeners();

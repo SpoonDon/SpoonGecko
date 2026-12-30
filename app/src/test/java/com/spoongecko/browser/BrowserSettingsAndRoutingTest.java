@@ -246,4 +246,52 @@ public class BrowserSettingsAndRoutingTest {
         BrowserSettings.setAutoDownloadLinks(ctx, false);
         assertFalse(DownloadPolicy.shouldInterceptNavigation(ctx, "https://example.com/a.mp3", true));
     }
+
+    @Test
+    public void specializedCacheKey_usesNormalizedFullPathCappedAt120() {
+        assertEquals("https://example.com/watch/abc",
+                ExternalAppOpener.specializedCacheKey(Uri.parse("HTTPS://Example.COM/watch/abc/")));
+        assertEquals("https://example.com/watch/xyz",
+                ExternalAppOpener.specializedCacheKey(Uri.parse("https://example.com/watch/xyz")));
+        assertEquals("https://example.com",
+                ExternalAppOpener.specializedCacheKey(Uri.parse("https://example.com/")));
+        final StringBuilder longPath = new StringBuilder("/");
+        for (int i = 0; i < 160; i++) longPath.append('a');
+        final String key = ExternalAppOpener.specializedCacheKey(
+                Uri.parse("https://example.com" + longPath));
+        assertNotNull(key);
+        assertEquals("https://example.com".length() + 120, key.length());
+        assertNull(ExternalAppOpener.specializedCacheKey(Uri.parse("javascript:alert(1)")));
+    }
+
+    @Test
+    public void filePicker_clearPrivateUploads_preservesPublicUploadsAndStagedApks() throws Exception {
+        final java.io.File pubDir = UploadFileProvider.stagedRoot(ctx);
+        final java.io.File privDir = new java.io.File(pubDir, "private");
+        final java.io.File pubCaptureDir = UploadFileProvider.captureRoot(ctx);
+        final java.io.File privCaptureDir = new java.io.File(pubCaptureDir, "private");
+        assertTrue(pubDir.mkdirs() || pubDir.isDirectory());
+        assertTrue(privDir.mkdirs() || privDir.isDirectory());
+        assertTrue(pubCaptureDir.mkdirs() || pubCaptureDir.isDirectory());
+        assertTrue(privCaptureDir.mkdirs() || privCaptureDir.isDirectory());
+
+        final java.io.File stagedApk = new java.io.File(pubDir, "update.apk");
+        final java.io.File pubCapture = new java.io.File(pubCaptureDir, "photo.jpg");
+        final java.io.File privUpload = new java.io.File(privDir, "secret.pdf");
+        final java.io.File privCapture = new java.io.File(privCaptureDir, "secret.jpg");
+        assertTrue(stagedApk.createNewFile() || stagedApk.exists());
+        assertTrue(pubCapture.createNewFile() || pubCapture.exists());
+        assertTrue(privUpload.createNewFile() || privUpload.exists());
+        assertTrue(privCapture.createNewFile() || privCapture.exists());
+
+        FilePicker.clearPrivateUploads(ctx);
+
+        assertTrue(stagedApk.exists());
+        assertTrue(pubCapture.exists());
+        assertFalse(privUpload.exists());
+        assertFalse(privCapture.exists());
+
+        stagedApk.delete();
+        pubCapture.delete();
+    }
 }

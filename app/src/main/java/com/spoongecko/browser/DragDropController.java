@@ -44,6 +44,7 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -375,10 +376,15 @@ final class DragDropController {
 
     private static boolean isPlainTextOnlyDrag(ClipDescription desc) {
         final int count = desc.getMimeTypeCount();
-        if (count != 1) return false;
-        final String mime = desc.getMimeType(0);
-        return ClipDescription.MIMETYPE_TEXT_PLAIN.equalsIgnoreCase(mime)
-                || ClipDescription.MIMETYPE_TEXT_HTML.equalsIgnoreCase(mime);
+        if (count <= 0) return false;
+        for (int i = 0; i < count; i++) {
+            final String mime = desc.getMimeType(i);
+            if (!ClipDescription.MIMETYPE_TEXT_PLAIN.equalsIgnoreCase(mime)
+                    && !ClipDescription.MIMETYPE_TEXT_HTML.equalsIgnoreCase(mime)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean handleDrop(View targetView, DragEvent event) {
@@ -422,11 +428,19 @@ final class DragDropController {
         }
         final DragAndDropPermissions finalPerms = dropPerms;
 
+        final Tab targetTab = tabManager != null ? tabManager.getActiveTab() : null;
+        final GeckoSession targetSession = targetTab != null ? targetTab.session : null;
+        final String targetOrigin = originOf(targetTab != null ? targetTab.url : null);
+        final boolean hadPendingPrompt = filePicker != null && filePicker.hasPendingPrompt();
+        final boolean isPrivate = hadPendingPrompt
+                ? filePicker.isPendingPrivate()
+                : (targetTab != null && targetTab.isPrivate);
+
         final Context appContext = activity.getApplicationContext();
         final ContentResolver activityCr = activity.getContentResolver();
         final ContentResolver appCr = appContext.getContentResolver();
         final List<FilePicker.OpenedSource> openedSources = new ArrayList<>(uris.size());
-        boolean big = false;
+        boolean big = uris.size() >= 3;
 
         final String ownUploadAuthority = UploadFileProvider.authority(appContext);
         final List<Uri> folderUris = new ArrayList<>();
@@ -439,7 +453,7 @@ final class DragDropController {
                         "dragDrop", "internal upload URI blocked", null));
                 continue;
             }
-            if (FilePicker.isDirectoryUri(appContext, activityCr, appCr, u)) {
+            if (FilePicker.isFastDirectoryUri(u)) {
                 folderUris.add(u);
                 big = true;
                 continue;
@@ -454,146 +468,223 @@ final class DragDropController {
                 openedSources.add(new FilePicker.OpenedSource(
                         u, null, null, null, guessMimeFromUri(u), null, null, null));
             } else {
-                FilePicker.UriMeta meta = FilePicker.queryMeta(activityCr, u);
-                if (meta.name == null && meta.size < 0 && activityCr != appCr) {
-                    meta = FilePicker.queryMeta(appCr, u);
-                }
-                if (meta.size >= FilePicker.BIG_FILE_BYTES) big = true;
-
-                String mime = null;
-                try {
-                    mime = activityCr.getType(u);
-                } catch (RuntimeException ignored) {
-                }
-                if (mime == null && activityCr != appCr) {
-                    try {
-                        mime = appCr.getType(u);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-                if (mime == null) {
-                    mime = guessMimeFromName(meta.name);
-                }
-
                 final FilePicker.StreamError streamErr = new FilePicker.StreamError();
                 FilePicker.ResolvedStream stream =
-                        FilePicker.openBestStreamInternal(appContext, activityCr, u, streamErr);
+                        FilePicker.openBestStreamInternal(appContext, activityCr, u, streamErr, false);
                 if (stream == null && activityCr != appCr) {
-                    stream = FilePicker.openBestStreamInternal(appContext, appCr, u, streamErr);
+                    stream = FilePicker.openBestStreamInternal(appContext, appCr, u, streamErr, false);
                 }
                 openedSources.add(new FilePicker.OpenedSource(
-                        u, null, stream, meta.name, mime,
+                        u, null, stream, null, null,
                         streamErr.stage, streamErr.summary, streamErr.cause));
             }
         }
 
         if (big) toast("Preparing dropped file\u2026");
 
-        final Tab activeTab = tabManager != null ? tabManager.getActiveTab() : null;
-        final GeckoSession targetSession = activeTab != null ? activeTab.session : null;
+        try {
+            worker.execute(() -> {
+                final List<Uri> localUris = new ArrayList<>(openedSources.size());
+                final List<String> localMimes = new ArrayList<>(openedSources.size());
+                final List<Uri> extraFolderUris = new ArrayList<>();
+                final List<FilePicker.OpenedSource> fileSources = new ArrayList<>(openedSources.size());
+                int failed = 0;
+                FilePicker.AttachmentDiagnostic lastDiag = null;
 
-        worker.execute(() -> {
-            final List<Uri> localUris = new ArrayList<>(openedSources.size());
-            final List<String> localMimes = new ArrayList<>(openedSources.size());
-            int failed = 0;
-            FilePicker.AttachmentDiagnostic lastDiag = null;
-
-            try {
-                for (Uri dirUri : folderUris) {
-                    final FilePicker.StagedFolder staged = FilePicker.stageFolderFromUri(
-                            appContext, activityCr, appCr, dirUri,
-                            FilePicker.PickerMode.DRAG_DROP, 0, MAX_IPC_DROP_BYTES);
-                    localUris.addAll(staged.fileUris);
-                    localMimes.addAll(staged.fileMimes);
-                    failed += staged.failed;
-                    if (staged.diagnostic != null) {
-                        lastDiag = staged.diagnostic;
-                    }
-                }
-                for (FilePicker.OpenedSource src : openedSources) {
-                    if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())) {
-                        final FilePicker.StreamError localErr = new FilePicker.StreamError();
-                        final Uri copy = FilePicker.copyLocalFileToCache(
-                                appContext, activityCr, appCr, src.source, localErr);
-                        if (copy != null) {
-                            localUris.add(copy);
-                            localMimes.add(src.mime != null ? src.mime : guessMimeFromUri(copy));
-                        } else {
-                            failed++;
-                            lastDiag = new FilePicker.AttachmentDiagnostic(
-                                    localErr.stage != null ? localErr.stage : "copyLocalFile",
-                                    FilePicker.PickerMode.DRAG_DROP, src.source, 0,
-                                    localErr.summary != null ? localErr.summary : "unreadable local file",
-                                    localErr.cause);
+                try {
+                    for (FilePicker.OpenedSource src : openedSources) {
+                        if (src.stream == null
+                                && !ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())
+                                && !(ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(src.source.getScheme())
+                                        && ownUploadAuthority.equalsIgnoreCase(src.source.getAuthority()))
+                                && FilePicker.isDirectoryUri(appContext, activityCr, appCr, src.source)) {
+                            extraFolderUris.add(src.source);
+                            continue;
                         }
-                    } else if (src.stream == null) {
-                        failed++;
-                        lastDiag = new FilePicker.AttachmentDiagnostic(
-                                src.openStage != null ? src.openStage : "openBestStream",
-                                FilePicker.PickerMode.DRAG_DROP, src.source, 0,
-                                src.openError != null ? src.openError : "could not open dropped file",
-                                src.openCause);
-                    } else {
-                        final FilePicker.StreamError writeErr = new FilePicker.StreamError();
-                        final Uri copy = FilePicker.writeStreamToCache(
-                                appContext, src.stream, src.name, src.mime, writeErr);
-                        if (copy != null) {
-                            localUris.add(copy);
-                            final String mime = src.mime != null ? src.mime : guessMimeFromUri(copy);
-                            localMimes.add(mime != null ? mime : "application/octet-stream");
-                        } else {
-                            failed++;
-                            lastDiag = new FilePicker.AttachmentDiagnostic(
-                                    writeErr.stage != null ? writeErr.stage : "writeStreamToCache",
-                                    FilePicker.PickerMode.DRAG_DROP, src.source, 0,
-                                    writeErr.summary != null ? writeErr.summary : "could not copy dropped file",
-                                    writeErr.cause);
+                        fileSources.add(src);
+                    }
+
+                    final List<Uri> allFolderUris = new ArrayList<>(folderUris.size() + extraFolderUris.size());
+                    allFolderUris.addAll(folderUris);
+                    allFolderUris.addAll(extraFolderUris);
+                    for (Uri dirUri : allFolderUris) {
+                        final FilePicker.StagedFolder staged = FilePicker.stageFolderFromUri(
+                                appContext, activityCr, appCr, dirUri,
+                                FilePicker.PickerMode.DRAG_DROP, 0, MAX_IPC_DROP_BYTES, isPrivate);
+                        localUris.addAll(staged.fileUris);
+                        localMimes.addAll(staged.fileMimes);
+                        failed += staged.failed;
+                        if (staged.diagnostic != null) {
+                            lastDiag = staged.diagnostic;
                         }
                     }
+
+                    for (FilePicker.OpenedSource src : fileSources) {
+                        if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(src.source.getScheme())) {
+                            final FilePicker.StreamError localErr = new FilePicker.StreamError();
+                            final Uri copy = FilePicker.copyLocalFileToCache(
+                                    appContext, activityCr, appCr, src.source, localErr, isPrivate);
+                            if (copy != null) {
+                                localUris.add(copy);
+                                localMimes.add(src.mime != null ? src.mime : guessMimeFromUri(copy));
+                            } else {
+                                failed++;
+                                lastDiag = new FilePicker.AttachmentDiagnostic(
+                                        localErr.stage != null ? localErr.stage : "copyLocalFile",
+                                        FilePicker.PickerMode.DRAG_DROP, src.source, 0,
+                                        localErr.summary != null ? localErr.summary : "unreadable local file",
+                                        localErr.cause);
+                            }
+                        } else {
+                            FilePicker.ResolvedStream stream = src.stream;
+                            String stage = src.openStage;
+                            String error = src.openError;
+                            Throwable cause = src.openCause;
+                            if (stream == null
+                                    && !(ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(src.source.getScheme())
+                                            && ownUploadAuthority.equalsIgnoreCase(src.source.getAuthority()))) {
+                                final FilePicker.StreamError fallbackErr = new FilePicker.StreamError();
+                                stream = FilePicker.openBestStreamInternal(
+                                        appContext, activityCr, src.source, fallbackErr, true);
+                                if (stream == null && activityCr != appCr) {
+                                    stream = FilePicker.openBestStreamInternal(
+                                            appContext, appCr, src.source, fallbackErr, true);
+                                }
+                                if (stream == null) {
+                                    stage = fallbackErr.stage != null ? fallbackErr.stage : stage;
+                                    error = fallbackErr.summary != null ? fallbackErr.summary : error;
+                                    cause = fallbackErr.cause != null ? fallbackErr.cause : cause;
+                                }
+                            }
+                            if (stream == null) {
+                                failed++;
+                                lastDiag = new FilePicker.AttachmentDiagnostic(
+                                        stage != null ? stage : "openBestStream",
+                                        FilePicker.PickerMode.DRAG_DROP, src.source, 0,
+                                        error != null ? error : "could not open dropped file",
+                                        cause);
+                            } else {
+                                FilePicker.UriMeta meta = FilePicker.queryMeta(activityCr, src.source);
+                                if (meta.name == null && meta.size < 0 && activityCr != appCr) {
+                                    meta = FilePicker.queryMeta(appCr, src.source);
+                                }
+                                String mime = null;
+                                try {
+                                    mime = activityCr.getType(src.source);
+                                } catch (RuntimeException ignored) {
+                                }
+                                if (mime == null && activityCr != appCr) {
+                                    try {
+                                        mime = appCr.getType(src.source);
+                                    } catch (RuntimeException ignored) {
+                                    }
+                                }
+                                if (mime == null) {
+                                    mime = guessMimeFromName(meta.name);
+                                }
+
+                                final FilePicker.StreamError writeErr = new FilePicker.StreamError();
+                                final Uri copy = FilePicker.writeStreamToCache(
+                                        appContext, stream, meta.name, mime, writeErr, isPrivate);
+                                if (copy != null) {
+                                    localUris.add(copy);
+                                    final String resolvedMime = mime != null ? mime : guessMimeFromUri(copy);
+                                    localMimes.add(resolvedMime != null ? resolvedMime : "application/octet-stream");
+                                } else {
+                                    failed++;
+                                    lastDiag = new FilePicker.AttachmentDiagnostic(
+                                            writeErr.stage != null ? writeErr.stage : "writeStreamToCache",
+                                            FilePicker.PickerMode.DRAG_DROP, src.source, 0,
+                                            writeErr.summary != null ? writeErr.summary : "could not copy dropped file",
+                                            writeErr.cause);
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    FilePicker.closeOpenedSources(openedSources);
+                    releaseDropPermissions(finalPerms);
                 }
-            } finally {
-                if (finalPerms != null) {
+
+                final int failedCount = failed;
+                final FilePicker.AttachmentDiagnostic diag = lastDiag;
+
+                if (hadPendingPrompt) {
                     main.post(() -> {
-                        try {
-                            finalPerms.release();
-                        } catch (RuntimeException ignored) {
+                        if (destroyed) return;
+                        if (filePicker != null) {
+                            filePicker.deliverExternalFiles(localUris, failedCount, diag);
                         }
                     });
+                    return;
                 }
-            }
 
-            final int failedCount = failed;
-            final FilePicker.AttachmentDiagnostic diag = lastDiag;
+                if (localUris.isEmpty()) {
+                    main.post(() -> {
+                        if (destroyed || activity.isFinishing() || activity.isDestroyed()) return;
+                        if (filePicker != null && diag != null) {
+                            filePicker.showStandaloneDropError(diag);
+                        } else {
+                            toast("Couldn't read the dropped file");
+                        }
+                    });
+                    return;
+                }
 
-            // Check if a <input type=file> prompt is currently open and waiting
-            if (filePicker != null && filePicker.hasPendingPrompt()) {
                 main.post(() -> {
                     if (destroyed) return;
-                    if (!filePicker.deliverExternalFiles(localUris, failedCount, diag)) {
-                        dispatchStagedFilesToPage(targetSession, xRatio, yRatio,
-                                localUris, localMimes, failedCount, diag, 0);
+                    final Tab currentTab = tabManager != null ? tabManager.getActiveTab() : null;
+                    if (currentTab == null
+                            || currentTab != targetTab
+                            || currentTab.session != targetSession
+                            || !sameOrigin(targetOrigin, currentTab.url)) {
+                        toast("Tab changed before dropped file was ready");
+                        return;
+                    }
+                    try {
+                        worker.execute(() -> dispatchStagedFilesToPage(targetSession, xRatio, yRatio,
+                                localUris, localMimes, failedCount, diag, 0));
+                    } catch (RejectedExecutionException ignored) {
                     }
                 });
-                return;
-            }
-
-            if (localUris.isEmpty()) {
-                main.post(() -> {
-                    if (destroyed || activity.isFinishing() || activity.isDestroyed()) return;
-                    if (filePicker != null && diag != null) {
-                        filePicker.showStandaloneDropError(diag);
-                    } else {
-                        toast("Couldn't read the dropped file");
-                    }
-                });
-                return;
-            }
-
-            dispatchStagedFilesToPage(targetSession, xRatio, yRatio,
-                    localUris, localMimes, failedCount, diag, 0);
-        });
+            });
+        } catch (RejectedExecutionException e) {
+            FilePicker.closeOpenedSources(openedSources);
+            releaseDropPermissions(finalPerms);
+            return false;
+        }
 
         return true;
+    }
+
+    private void releaseDropPermissions(DragAndDropPermissions perms) {
+        if (perms == null) return;
+        main.post(() -> {
+            try {
+                perms.release();
+            } catch (RuntimeException ignored) {
+            }
+        });
+    }
+
+    private static String originOf(String url) {
+        if (url == null || url.trim().isEmpty()) return "";
+        try {
+            final Uri u = Uri.parse(url.trim());
+            final String scheme = u.getScheme();
+            final String host = u.getHost();
+            if (scheme == null || host == null) return "";
+            final int port = u.getPort();
+            return scheme.toLowerCase(Locale.ROOT) + "://" + host.toLowerCase(Locale.ROOT)
+                    + (port > 0 ? ":" + port : "");
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private static boolean sameOrigin(String expectedOrigin, String currentUrl) {
+        if (expectedOrigin == null || expectedOrigin.isEmpty()) return false;
+        return expectedOrigin.equals(originOf(currentUrl));
     }
 
     private void dispatchStagedFilesToPage(GeckoSession session,
@@ -608,9 +699,14 @@ final class DragDropController {
         final WebExtension.Port port = session != null ? portsBySession.get(session) : null;
         if (port == null) {
             if (session != null && attempt < 1) {
-                main.postDelayed(() -> worker.execute(() -> dispatchStagedFilesToPage(
-                        session, xRatio, yRatio, localUris, localMimes, failedCount, diag, attempt + 1)),
-                        500L);
+                main.postDelayed(() -> {
+                    if (destroyed) return;
+                    try {
+                        worker.execute(() -> dispatchStagedFilesToPage(
+                                session, xRatio, yRatio, localUris, localMimes, failedCount, diag, attempt + 1));
+                    } catch (RejectedExecutionException ignored) {
+                    }
+                }, 500L);
                 return;
             }
             main.post(() -> {
@@ -652,18 +748,6 @@ final class DragDropController {
                 ? staged.get(0).file.getName()
                 : staged.size() + " files";
 
-        main.post(() -> {
-            if (destroyed) return;
-            final Runnable timeout = () -> {
-                final PendingDropOutcome expired = pendingOutcomes.remove(dropId);
-                if (expired != null && !destroyed) {
-                    toast("Page didn't accept the dropped file \u2014 try tapping the upload button");
-                }
-            };
-            pendingOutcomes.put(dropId, new PendingDropOutcome(label, timeout));
-            main.postDelayed(timeout, DROP_RESULT_TIMEOUT_MS);
-        });
-
         try {
             final JSONArray filesJson = new JSONArray();
             final byte[] buf = new byte[CHUNK_BYTES];
@@ -703,7 +787,22 @@ final class DragDropController {
             commitMsg.put("xRatio", xRatio);
             commitMsg.put("yRatio", yRatio);
             commitMsg.put("files", filesJson);
-            postOnMain(port, commitMsg);
+            main.post(() -> {
+                if (destroyed) return;
+                final Runnable timeout = () -> {
+                    final PendingDropOutcome expired = pendingOutcomes.remove(dropId);
+                    if (expired != null && !destroyed) {
+                        toast("Page didn't accept the dropped file \u2014 try tapping the upload button");
+                    }
+                };
+                pendingOutcomes.put(dropId, new PendingDropOutcome(label, timeout));
+                main.postDelayed(timeout, DROP_RESULT_TIMEOUT_MS);
+                try {
+                    port.postMessage(commitMsg);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "port.postMessage failed", e);
+                }
+            });
 
             if (failedCount > 0) {
                 main.post(() -> toast(failedCount == 1

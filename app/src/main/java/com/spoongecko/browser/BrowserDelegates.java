@@ -605,8 +605,13 @@ public final class BrowserDelegates {
                                     host.handleExternalAppNavigation(tab, uri, cachedApps, decision);
                                     return decision;
                                 }
+                                final String expectedUrl = tab.url;
                                 final GeckoResult<AllowOrDeny> decision = new GeckoResult<>();
                                 ExternalAppOpener.querySpecializedAppsAsync(activity, parsedWebUri, specializedApps -> {
+                                    if (!TextUtils.equals(expectedUrl, tab.url)) {
+                                        decision.complete(AllowOrDeny.ALLOW);
+                                        return;
+                                    }
                                     if (specializedApps != null && !specializedApps.isEmpty()) {
                                         host.handleExternalAppNavigation(tab, uri, specializedApps, decision);
                                     } else {
@@ -618,6 +623,9 @@ public final class BrowserDelegates {
                         }
                     }
                     return null;   // null == ALLOW (unhandled)
+                }
+                if (request.isRedirect && !request.hasUserGesture) {
+                    return GeckoResult.deny();
                 }
                 tab.pendingLoadUrl = null;
                 tab.isLoading = false;

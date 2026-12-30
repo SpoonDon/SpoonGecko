@@ -912,6 +912,8 @@ public class MainActivity extends Activity
         if (data == null || data.getScheme() == null) return null;
         final String scheme = data.getScheme().toLowerCase(java.util.Locale.ROOT);
         if (!scheme.equals("http") && !scheme.equals("https")) return null;
+        final String host = data.getHost();
+        if (host == null || host.trim().isEmpty()) return null;
         final String url = data.toString();
         return url.isEmpty() ? null : url;
     }
@@ -1976,6 +1978,7 @@ public class MainActivity extends Activity
         updateTabButtonAppearance();
         if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateFinishedEntries();
+            FilePicker.clearPrivateUploads(this);
             HttpsOnlyController.clearPrivateSessionExceptions();
             SitePermissionsStore.clearPrivateSessionOverrides();
         }
@@ -5292,6 +5295,7 @@ public class MainActivity extends Activity
         syncIncognitoNotification(this);
         if (!hasPrivateTabAcrossWindows()) {
             DownloadEngine.get(this).clearPrivateEntries();
+            FilePicker.clearPrivateUploads(this);
             HttpsOnlyController.clearPrivateSessionExceptions();
             SitePermissionsStore.clearPrivateSessionOverrides();
         }
@@ -5933,6 +5937,7 @@ public class MainActivity extends Activity
         if (destroying || isFinishing()) return;
         autoPromptedForCurrentLock = false;
         updateIncognitoLockUi();
+        if (prompts != null) prompts.onIncognitoUnlocked();
         if (pendingSwitcherAfterUnlock) {
             pendingSwitcherAfterUnlock = false;
             if (tabSwitcher != null) tabSwitcher.open();
@@ -5978,6 +5983,7 @@ public class MainActivity extends Activity
             SitePermissionsStore.clearPrivateSessionOverrides();
             if (appCtx != null) {
                 DownloadEngine.get(appCtx).clearPrivateEntries();
+                FilePicker.clearPrivateUploads(appCtx);
                 syncIncognitoNotification(appCtx);
             }
         });

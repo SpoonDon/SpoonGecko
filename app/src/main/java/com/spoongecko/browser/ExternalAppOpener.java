@@ -299,20 +299,24 @@ final class ExternalAppOpener {
         }
     }
 
-    private static String specializedCacheKey(Uri uri) {
+    static String specializedCacheKey(Uri uri) {
         if (uri == null || !isHttpOrHttps(uri.getScheme())) return null;
         final String host = uri.getHost();
         if (host == null || host.trim().isEmpty()) return null;
         final String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
         final String normHost = host.trim().toLowerCase(Locale.ROOT);
-        final String path = uri.getPath();
-        String bucket = "";
-        if (path != null && !path.isEmpty() && !"/".equals(path)) {
-            final int start = path.charAt(0) == '/' ? 1 : 0;
-            final int slash = path.indexOf('/', start);
-            bucket = slash > start ? path.substring(0, slash) : path;
+        final String rawPath = uri.getPath();
+        String normPath = "";
+        if (rawPath != null && !rawPath.isEmpty() && !"/".equals(rawPath)) {
+            normPath = rawPath.charAt(0) == '/' ? rawPath : "/" + rawPath;
+            if (normPath.length() > 1 && normPath.endsWith("/")) {
+                normPath = normPath.substring(0, normPath.length() - 1);
+            }
+            if (normPath.length() > 120) {
+                normPath = normPath.substring(0, 120);
+            }
         }
-        return scheme + "://" + normHost + bucket;
+        return scheme + "://" + normHost + normPath;
     }
 
     static List<TargetApp> getCachedSpecializedApps(Uri uri) {

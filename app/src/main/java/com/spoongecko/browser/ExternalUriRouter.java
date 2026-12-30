@@ -13,7 +13,9 @@ import android.widget.Toast;
 import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.GeckoResult;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Handles external app handoffs for web URLs, custom schemes (including magnet:),
@@ -141,6 +143,12 @@ final class ExternalUriRouter {
                 intent.setClipData(null);
                 intent.setSourceBounds(null);
                 intent.replaceExtras((Bundle) null);
+                final Set<String> categories = intent.getCategories();
+                if (categories != null && !categories.isEmpty()) {
+                    for (String c : new ArrayList<>(categories)) {
+                        intent.removeCategory(c);
+                    }
+                }
                 intent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION

@@ -255,8 +255,11 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
         int pausedResumableCount = 0;
         int activePausableCount = 0;
         int finishedCount = 0;
+        int visibleCount = 0;
 
         for (DownloadEntry e : all) {
+            if (e.isPrivate && !e.status.isInProgressOrPaused()) continue;
+            visibleCount++;
             if (e.status.isActive()) activeCount++;
             if (e.canPause()) activePausableCount++;
             if (e.canResume()) pausedResumableCount++;
@@ -275,12 +278,12 @@ public class DownloadsActivity extends Activity implements DownloadEngine.Listen
             }
         }
 
-        if (all.isEmpty()) {
+        if (visibleCount == 0) {
             summaryView.setText("No downloads");
         } else if (activeCount > 0) {
-            summaryView.setText(activeCount + " active \u00b7 " + all.size() + " total");
+            summaryView.setText(activeCount + " active \u00b7 " + visibleCount + " total");
         } else {
-            summaryView.setText(all.size() + (all.size() == 1 ? " file" : " files"));
+            summaryView.setText(visibleCount + (visibleCount == 1 ? " file" : " files"));
         }
 
         styleFilterChip(filterAll, currentFilter == Filter.ALL);
