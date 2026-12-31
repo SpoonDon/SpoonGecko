@@ -210,6 +210,7 @@ public final class ExtensionManager {
             em.runtime = GeckoRuntime.create(app, settings);
             BrowserSettings.applyDnsPrefs(app);
             BrowserSettings.applyAutoplayPrefs(app);
+            BrowserSettings.applyRamPersistencePrefs(app);
         }
         return em.runtime;
     }
@@ -253,7 +254,12 @@ public final class ExtensionManager {
                 blockUntilForeground = true;
                 break;
         }
-        final String yamlSig = "v4_" + autoplayPolicy.key;
+        final BrowserSettings.RamPersistenceMode ramMode =
+                BrowserSettings.getRamPersistenceMode(context);
+        final boolean unloadOnLowMem = ramMode != BrowserSettings.RamPersistenceMode.AGGRESSIVE;
+        final int maxTotalViewers = ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER ? 2 : -1;
+        final int maxEntries = ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER ? 25 : 50;
+        final String yamlSig = "v5_" + autoplayPolicy.key + "_" + ramMode.key;
         final SharedPreferences yamlPrefs = context.getApplicationContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (yaml.isFile() && yaml.length() > 0L
@@ -265,6 +271,9 @@ public final class ExtensionManager {
                     + "  browser.disable_pickers_background_tabs: false\n"
                     + "  browser.zoom.siteSpecific: false\n"
                     + "  browser.zoom.updateBackgroundTabs: false\n"
+                    + "  browser.tabs.unloadOnLowMemory: " + unloadOnLowMem + "\n"
+                    + "  browser.sessionhistory.max_total_viewers: " + maxTotalViewers + "\n"
+                    + "  browser.sessionhistory.max_entries: " + maxEntries + "\n"
                     + "  media.suspend-background-video.enabled: true\n"
                     + "  media.suspend-background-video.delay-ms: 3000\n"
                     + "  media.autoplay.default: " + autoplayDefault + "\n"

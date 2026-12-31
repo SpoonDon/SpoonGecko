@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -91,6 +92,7 @@ public final class TabPersistence {
     /** What the most recent write was built from; used to skip identical writes. */
     private static Snapshot lastSubmitted;
     private static long submitGeneration = 0L;
+    private static Future<?> lastSubmittedFuture;
 
     /**
      * [PERF] The strings produced by the previous write, keyed by the exact
@@ -110,6 +112,7 @@ public final class TabPersistence {
     /** Per-secondary-window caches guarded by SERIALIZE_LOCK. */
     private static final Map<String, Snapshot> lastSecondarySubmitted = new HashMap<>();
     private static final Map<String, Long> secondarySubmitGeneration = new HashMap<>();
+    private static final Map<String, Future<?>> lastSecondarySubmittedFuture = new HashMap<>();
     private static final Map<String, IdentityHashMap<GeckoSession.SessionState, String>> secondarySerialized =
             new HashMap<>();
 
@@ -266,6 +269,28 @@ public final class TabPersistence {
         if (p != null) p.cancelPending();
     }
 
+    /** Releases cached serialized SessionState JSON strings under memory pressure. */
+    public static void trimMemory() {
+        synchronized (SERIALIZE_LOCK) {
+            serialized = new IdentityHashMap<>();
+            secondarySerialized.clear();
+        }
+    }
+
+    /** Returns a cached serialized string for {@code state} if already written, avoiding UI-thread re-serialization. */
+    public static String getCachedStateString(GeckoSession.SessionState state) {
+        if (state == null) return null;
+        synchronized (SERIALIZE_LOCK) {
+            final String mainHit = serialized.get(state);
+            if (mainHit != null) return mainHit;
+            for (IdentityHashMap<GeckoSession.SessionState, String> map : secondarySerialized.values()) {
+                final String hit = map.get(state);
+                if (hit != null) return hit;
+            }
+            return null;
+        }
+    }
+
     /** Immediate save for a secondary window (BrowserWindowActivity). */
     public static void saveSecondary(Context ctx, String windowKey, TabManager tabManager) {
         if (windowKey == null || windowKey.isEmpty()) return;
@@ -387,18 +412,30 @@ public final class TabPersistence {
                 ? null : new ArrayList<>(keysToClear);
         final long gen;
         final boolean shouldWrite;
+        final Future<?> existingFuture;
         synchronized (SERIALIZE_LOCK) {
             if (snap.sameAs(lastSubmitted)) {
                 shouldWrite = false;
                 gen = submitGeneration;
+                existingFuture = lastSubmittedFuture;
             } else {
                 lastSubmitted = snap;
                 gen = ++submitGeneration;
                 shouldWrite = true;
+                existingFuture = null;
             }
         }
-        if (!shouldWrite && clearCopy == null) return;
-        final java.util.concurrent.Future<?> future = IO.submit(() -> {
+        if (!shouldWrite && clearCopy == null) {
+            if (waitForCommit && existingFuture != null) {
+                try {
+                    existingFuture.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                } catch (Exception e) {
+                    Log.w(TAG, "persistNowSync waiting for in-flight save failed", e);
+                }
+            }
+            return;
+        }
+        final Future<?> future = IO.submit(() -> {
             boolean ok = true;
             if (shouldWrite) {
                 ok = write(snap, gen);
@@ -407,6 +444,13 @@ public final class TabPersistence {
                 removeSecondaryKeysSync(clearCopy, true);
             }
         });
+        if (shouldWrite) {
+            synchronized (SERIALIZE_LOCK) {
+                if (submitGeneration == gen) {
+                    lastSubmittedFuture = future;
+                }
+            }
+        }
         if (waitForCommit) {
             try {
                 future.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -435,14 +479,34 @@ public final class TabPersistence {
             return;
         }
         final long gen;
+        final Future<?> existingFuture;
         synchronized (SERIALIZE_LOCK) {
-            if (snap.sameAs(lastSecondarySubmitted.get(windowKey))) return;
-            lastSecondarySubmitted.put(windowKey, snap);
-            gen = secondarySubmitGeneration.getOrDefault(windowKey, 0L) + 1L;
-            secondarySubmitGeneration.put(windowKey, gen);
+            if (snap.sameAs(lastSecondarySubmitted.get(windowKey))) {
+                existingFuture = lastSecondarySubmittedFuture.get(windowKey);
+                gen = -1L;
+            } else {
+                lastSecondarySubmitted.put(windowKey, snap);
+                gen = secondarySubmitGeneration.getOrDefault(windowKey, 0L) + 1L;
+                secondarySubmitGeneration.put(windowKey, gen);
+                existingFuture = null;
+            }
         }
-        final java.util.concurrent.Future<?> future =
-                IO.submit(() -> writeSecondary(windowKey, snap, gen));
+        if (gen < 0L) {
+            if (waitForCommit && existingFuture != null) {
+                try {
+                    existingFuture.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                } catch (Exception e) {
+                    Log.w(TAG, "persistSecondaryNowSync waiting for in-flight save failed", e);
+                }
+            }
+            return;
+        }
+        final Future<?> future = IO.submit(() -> writeSecondary(windowKey, snap, gen));
+        synchronized (SERIALIZE_LOCK) {
+            if (secondarySubmitGeneration.getOrDefault(windowKey, 0L) == gen) {
+                lastSecondarySubmittedFuture.put(windowKey, future);
+            }
+        }
         if (waitForCommit) {
             try {
                 future.get(SYNC_SAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -460,6 +524,7 @@ public final class TabPersistence {
         cancelPendingSecondary(windowKey);
         synchronized (SERIALIZE_LOCK) {
             lastSecondarySubmitted.remove(windowKey);
+            lastSecondarySubmittedFuture.remove(windowKey);
             secondarySerialized.remove(windowKey);
             final long gen = secondarySubmitGeneration.getOrDefault(windowKey, 0L) + 1L;
             secondarySubmitGeneration.put(windowKey, gen);

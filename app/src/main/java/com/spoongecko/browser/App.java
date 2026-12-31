@@ -56,11 +56,27 @@ public class App extends Application {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             FaviconStore.get(this).trimMemory();
         }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            TabPersistence.trimMemory();
+        }
     }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        FaviconStore.get(this).trimMemory();
+        TabPersistence.trimMemory();
+    }
+
+    private static final int MAX_CRASH_REPORT_BYTES = 128 * 1024;
 
     private static void writeCrash(Context c, Thread thread, Throwable throwable) {
         StringWriter sw = new StringWriter();
         throwable.printStackTrace(new PrintWriter(sw));
+        String trace = sw.toString();
+        if (trace.length() > MAX_CRASH_REPORT_BYTES) {
+            trace = trace.substring(0, MAX_CRASH_REPORT_BYTES) + "\n... [truncated]\n";
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("SpoonGecko crash report\n");
         sb.append("time:   ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
@@ -71,7 +87,7 @@ public class App extends Application {
                 .append(", API ").append(Build.VERSION.SDK_INT).append(")\n");
         sb.append("abis:   ").append(Build.SUPPORTED_ABIS == null ? "?"
                 : String.join(",", Build.SUPPORTED_ABIS)).append('\n');
-        sb.append("\n----- stack trace -----\n").append(sw);
+        sb.append("\n----- stack trace -----\n").append(trace);
         File f = new File(c.getFilesDir(), CRASH_FILE);
         try (OutputStreamWriter w = new OutputStreamWriter(
                 new FileOutputStream(f, false), StandardCharsets.UTF_8)) {
@@ -85,8 +101,7 @@ public class App extends Application {
         try {
             File f = new File(c.getFilesDir(), CRASH_FILE);
             if (!f.exists()) return null;
-            final int maxBytes = 512 * 1024;
-            final int capacity = (int) Math.min(Math.max(f.length(), 0L), maxBytes);
+            final int capacity = (int) Math.min(Math.max(f.length(), 0L), MAX_CRASH_REPORT_BYTES);
             byte[] buf = new byte[capacity];
             int read = 0;
             try (FileInputStream in = new FileInputStream(f)) {
@@ -160,6 +175,7 @@ public class App extends Application {
                 } catch (Exception ignored) {}
             });
             copyBtn.setOnClickListener(v -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
                 ClipboardManager cm = (ClipboardManager)
                         activity.getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {

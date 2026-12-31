@@ -262,10 +262,18 @@
     <string name="settings_auto_group_links_title">Auto-group opened links</string>
     <string name="settings_auto_group_links_summary">Keep new tabs opened from a grouped page inside the same group</string>
     <string name="settings_ram_persistence_title">Keep tabs in RAM</string>
+    <string name="settings_ram_keep_alive_title">Keep-alive background service</string>
+    <string name="settings_ram_keep_alive_summary">Silent notification that stops Android and OEMs from freezing or killing open tabs</string>
     <string name="settings_oem_ram_title">OEM background &amp; battery limits</string>
     <string name="settings_oem_ram_dialog_title">OEM RAM persistence</string>
+    <string name="settings_oem_request_unrestricted_btn">Allow unrestricted</string>
     <string name="settings_oem_battery_settings_btn">Battery settings</string>
     <string name="settings_oem_app_info_btn">App info</string>
+    <string name="ram_keep_alive_channel_name">Tab keep-alive</string>
+    <string name="ram_keep_alive_channel_desc">Silent notification that keeps SpoonGecko tabs alive in memory</string>
+    <string name="ram_keep_alive_notif_title">Keeping browser tabs warm</string>
+    <string name="ram_keep_alive_notif_text">Tap to return to SpoonGecko</string>
+    <string name="ram_keep_alive_notif_stop">Turn off</string>
 
     <!-- Incognito notification & lock -->
     <string name="incognito_notif_channel_name">Private browsing</string>

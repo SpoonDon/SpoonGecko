@@ -243,7 +243,10 @@ final class DialogFit {
             }
         });
         final Window w = dialog.getWindow();
-        if (w == null) return;
+        if (w == null) {
+            stop.run();
+            return;
+        }
         w.getDecorView().addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View v) { }
 

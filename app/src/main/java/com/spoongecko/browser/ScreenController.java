@@ -549,8 +549,12 @@ public final class ScreenController {
         InputMethodManager imm = (InputMethodManager)
                 activity.getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) {
-            imm.hideSoftInputFromWindow(urlBar.getWindowToken(), 0);
-            imm.hideSoftInputFromWindow(searchBar.getWindowToken(), 0);
+            if (urlBar != null && urlBar.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(urlBar.getWindowToken(), 0);
+            }
+            if (searchBar != null && searchBar.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(searchBar.getWindowToken(), 0);
+            }
         }
     }
 }

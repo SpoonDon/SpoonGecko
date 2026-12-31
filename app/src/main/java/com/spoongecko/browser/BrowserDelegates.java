@@ -161,7 +161,7 @@ public final class BrowserDelegates {
             @Override
             public void onSessionStateChange(GeckoSession sess, GeckoSession.SessionState st) {
                 tab.latestState = st;
-                if (tab == host.getTabManager().getActiveTab()) host.persistAllTabs();
+                if (!tab.isPrivate) host.persistAllTabs();
             }
 
             @Override
@@ -195,7 +195,7 @@ public final class BrowserDelegates {
 
             @Override
             public void onPageStop(GeckoSession sess, boolean success) {
-                if (tab == host.getTabManager().getActiveTab()) host.persistAllTabs();
+                if (!tab.isPrivate) host.persistAllTabs();
                 // Record completed non-private, non-error page loads with URL and timestamp.
                 if (success
                         && !tab.isPrivate

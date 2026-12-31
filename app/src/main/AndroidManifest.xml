@@ -30,6 +30,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Downloads: keeps a transfer running while the app is in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Optional tab keep-alive service and direct unrestricted-battery prompt. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <queries>
         <intent>
@@ -216,21 +219,21 @@
             android:name=".ExtensionsActivity"
             android:exported="false"
             android:label="@string/extensions_title"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <!-- In-app Downloads Manager -->
         <activity
             android:name=".DownloadsActivity"
             android:exported="false"
             android:label="@string/downloads_title"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <!-- Consolidated Browser Settings -->
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="@string/settings_title"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <!-- [UPLOAD] Serves temporary capture output URIs for web <input type=file capture>. -->
         <provider
@@ -259,6 +262,21 @@
         <!-- Handles the "Close all private tabs" action from the incognito notification. -->
         <receiver
             android:name=".IncognitoActionReceiver"
+            android:exported="false" />
+
+        <!-- Optional silent keep-alive service to prevent Android/OEMs from killing background tabs. -->
+        <service
+            android:name=".RamKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keep_browser_tabs_alive" />
+        </service>
+
+        <!-- Handles the "Turn off" action from the tab keep-alive notification. -->
+        <receiver
+            android:name=".RamKeepAliveService$ActionReceiver"
             android:exported="false" />
 
         <!-- Receives Android PackageInstaller session callbacks for self-updates. -->

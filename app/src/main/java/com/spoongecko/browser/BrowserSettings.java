@@ -36,6 +36,7 @@ final class BrowserSettings {
     private static final String KEY_AUTO_GROUP_LINKS = "pref_auto_group_links";
     private static final String KEY_EXTERNAL_LINKS_MODE = "pref_external_links_mode";
     private static final String KEY_RAM_PERSISTENCE_MODE = "pref_ram_persistence_mode";
+    private static final String KEY_RAM_KEEP_ALIVE_SERVICE = "pref_ram_keep_alive_service";
     private static final String KEY_AUTO_DOWNLOAD_LINKS = "pref_auto_download_links";
     private static final String KEY_PDF_VIEWER = "pref_pdf_viewer";
     private static final String KEY_PDF_HEADERS_FOOTERS = "pref_pdf_headers_footers";
@@ -356,6 +357,29 @@ final class BrowserSettings {
     static void setRamPersistenceMode(Context ctx, RamPersistenceMode mode) {
         if (mode == null) return;
         prefs(ctx).edit().putString(KEY_RAM_PERSISTENCE_MODE, mode.key).apply();
+        if (ExtensionManager.isRuntimeCreated()) {
+            applyRamPersistencePrefs(ctx);
+        }
+    }
+
+    static boolean isRamKeepAliveServiceEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_RAM_KEEP_ALIVE_SERVICE, false);
+    }
+
+    static void setRamKeepAliveServiceEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_RAM_KEEP_ALIVE_SERVICE, enabled).apply();
+        RamKeepAliveService.sync(ctx);
+    }
+
+    static void applyRamPersistencePrefs(Context ctx) {
+        if (ctx == null) return;
+        final RamPersistenceMode mode = getRamPersistenceMode(ctx);
+        final boolean unloadOnLowMem = mode != RamPersistenceMode.AGGRESSIVE;
+        final int maxTotalViewers = mode == RamPersistenceMode.BATTERY_SAVER ? 2 : -1;
+        final int maxEntries = mode == RamPersistenceMode.BATTERY_SAVER ? 25 : 50;
+        setPrefQuietly("browser.tabs.unloadOnLowMemory", unloadOnLowMem);
+        setPrefQuietly("browser.sessionhistory.max_total_viewers", maxTotalViewers);
+        setPrefQuietly("browser.sessionhistory.max_entries", maxEntries);
     }
 
     static boolean isBackgroundRestricted(Context ctx) {

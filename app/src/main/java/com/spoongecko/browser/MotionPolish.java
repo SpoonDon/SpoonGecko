@@ -105,9 +105,11 @@ final class MotionPolish {
                             .setInterpolator(EMPHASIZED_DECELERATE)
                             .start();
                 }
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            } else if (action == MotionEvent.ACTION_UP
+                    || action == MotionEvent.ACTION_CANCEL
+                    || (action == MotionEvent.ACTION_POINTER_UP && ev.getPointerCount() <= 1)) {
                 v.animate().cancel();
-                if (animatorsEnabled()) {
+                if (animatorsEnabled() && v.isAttachedToWindow()) {
                     v.animate()
                             .scaleX(1f)
                             .scaleY(1f)
@@ -145,7 +147,8 @@ final class MotionPolish {
         view.setTag(TAG_CROSSFADE_GEN, gen);
         view.animate().cancel();
 
-        if (!animatorsEnabled() || view.getVisibility() != View.VISIBLE || view.getDrawable() == null) {
+        if (!animatorsEnabled() || !view.isAttachedToWindow()
+                || view.getVisibility() != View.VISIBLE || view.getDrawable() == null) {
             applyNewImage.run();
             view.setAlpha(1f);
             view.setScaleX(1f);
@@ -163,6 +166,12 @@ final class MotionPolish {
                     final Object curObj = view.getTag(TAG_CROSSFADE_GEN);
                     if (!(curObj instanceof Integer) || (Integer) curObj != gen) return;
                     applyNewImage.run();
+                    if (!view.isAttachedToWindow()) {
+                        view.setAlpha(1f);
+                        view.setScaleX(1f);
+                        view.setScaleY(1f);
+                        return;
+                    }
                     view.setAlpha(0f);
                     view.setScaleX(0.86f);
                     view.setScaleY(0.86f);

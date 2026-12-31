@@ -61,4 +61,13 @@ public class MultiWindowPriorityTest {
         assertFalse(MainActivity.isSystemMemoryTightBytes(4L * GB, 320L * MB, 200L * MB, false));
         assertTrue(MainActivity.isSystemMemoryTightBytes(4L * GB, 256L * MB, 200L * MB, false));
     }
+
+    @Test
+    public void systemMemoryTightCapsInflatedOemThreshold() {
+        // 12 GB device: tightFloor = 512 MB, capped threshold = 1024 MB.
+        // Even if OEM reports threshold = 2 GB, 1.5 GB free is not genuinely tight.
+        assertFalse(MainActivity.isSystemMemoryTightBytes(12L * GB, 1536L * MB, 2048L * MB, false));
+        // Below the capped 1024 MB threshold it does trigger tight.
+        assertTrue(MainActivity.isSystemMemoryTightBytes(12L * GB, 900L * MB, 2048L * MB, false));
+    }
 }

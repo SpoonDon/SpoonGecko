@@ -139,6 +139,12 @@ public final class UploadFileProvider extends ContentProvider {
         if (target.readOnly && !"r".equals(resolvedMode)) {
             throw new SecurityException("Staged upload files are read-only");
         }
+        final int pfdMode;
+        try {
+            pfdMode = ParcelFileDescriptor.parseMode(resolvedMode);
+        } catch (IllegalArgumentException e) {
+            throw new FileNotFoundException("Invalid open mode: " + resolvedMode);
+        }
         final File parent = file.getParentFile();
         if (!target.readOnly && parent != null && !parent.exists() && !parent.mkdirs()) {
             throw new FileNotFoundException("Could not create parent directory");
@@ -151,7 +157,6 @@ public final class UploadFileProvider extends ContentProvider {
                 throw new FileNotFoundException("Could not create capture file: " + e.getMessage());
             }
         }
-        final int pfdMode = ParcelFileDescriptor.parseMode(resolvedMode);
         return ParcelFileDescriptor.open(file, pfdMode);
     }
 

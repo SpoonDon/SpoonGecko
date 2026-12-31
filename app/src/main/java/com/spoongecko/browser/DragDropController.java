@@ -219,7 +219,11 @@ final class DragDropController {
             main.removeCallbacks(pts.timeoutTask);
         }
         pendingTextSelects.clear();
-        for (GeckoSession s : new ArrayList<>(portsBySession.keySet())) {
+        final List<GeckoSession> sessions;
+        synchronized (portsBySession) {
+            sessions = new ArrayList<>(portsBySession.keySet());
+        }
+        for (GeckoSession s : sessions) {
             ExtensionManager.get().detachDropHelper(s);
         }
         portsBySession.clear();
@@ -801,6 +805,8 @@ final class DragDropController {
                     port.postMessage(commitMsg);
                 } catch (RuntimeException e) {
                     Log.w(TAG, "port.postMessage failed", e);
+                    main.removeCallbacks(timeout);
+                    pendingOutcomes.remove(dropId);
                 }
             });
 

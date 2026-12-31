@@ -74,6 +74,7 @@ public class PullToRefreshLayout extends FrameLayout {
     private boolean pulling = false;
     private boolean refreshing = false;
     private boolean wasReady = false;
+    private Boolean lastStyledReady = null;
 
     private float downX;
     private float downY;
@@ -502,14 +503,18 @@ public class PullToRefreshLayout extends FrameLayout {
         }
         arrowIcon.setRotation(progress * 260f + (extraPull / triggerDistance) * 45f);
 
-        indicatorBg.setColor(ready ? 0xF5252529 : 0xEE18181A);
-        indicatorBg.setStroke(dp(1), ready ? 0xAAFFFFFF : 0x44FFFFFF);
-        arrowIcon.setImageTintList(ColorStateList.valueOf(ready ? Color.WHITE : 0xAAFFFFFF));
+        if (lastStyledReady == null || lastStyledReady != ready) {
+            lastStyledReady = ready;
+            indicatorBg.setColor(ready ? 0xF5252529 : 0xEE18181A);
+            indicatorBg.setStroke(dp(1), ready ? 0xAAFFFFFF : 0x44FFFFFF);
+            arrowIcon.setImageTintList(ColorStateList.valueOf(ready ? Color.WHITE : 0xAAFFFFFF));
+        }
     }
 
     private void startRefreshing() {
         refreshing = true;
         wasReady = false;
+        lastStyledReady = null;
         indicatorPill.animate().cancel();
         indicatorPill.setVisibility(VISIBLE);
         arrowIcon.setVisibility(GONE);
@@ -548,6 +553,15 @@ public class PullToRefreshLayout extends FrameLayout {
                     }
                 })
                 .start();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        main.removeCallbacks(refreshTimeoutTask);
+        if (indicatorPill != null) {
+            indicatorPill.animate().cancel();
+        }
+        super.onDetachedFromWindow();
     }
 
     private int dp(int v) {

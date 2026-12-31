@@ -28,13 +28,13 @@ final class GlassProgressDrawable extends Drawable {
 
     private final RectF trackRect = new RectF();
     private final RectF fillRect = new RectF();
+    private final Matrix fillMatrix = new Matrix();
     private final Matrix sparkMatrix = new Matrix();
 
+    private LinearGradient fillShader;
     private RadialGradient sparkShader;
     private float cachedSparkRadius = -1f;
-    private int cachedLeft = Integer.MIN_VALUE;
-    private int cachedFillW = -1;
-    private int cachedH = -1;
+    private boolean fillShaderDirty = true;
     private int startColor = 0xFF0A84FF;
     private int endColor = 0xFF64B5FF;
     private int glowColor = 0xB89ED4FF;
@@ -51,7 +51,7 @@ final class GlassProgressDrawable extends Drawable {
     }
 
     void setIncognito(boolean incognito) {
-        if (this.incognito == incognito && cachedFillW != -1) return;
+        if (this.incognito == incognito && !fillShaderDirty) return;
         this.incognito = incognito;
         if (incognito) {
             startColor = 0xFF7C3AED;
@@ -62,7 +62,7 @@ final class GlassProgressDrawable extends Drawable {
             endColor = 0xFF64B5FF;
             glowColor = 0xB89ED4FF;
         }
-        cachedFillW = -1;
+        fillShaderDirty = true;
         cachedSparkRadius = -1f;
         sparkShader = null;
         invalidateSelf();
@@ -93,19 +93,19 @@ final class GlassProgressDrawable extends Drawable {
         final float fillW = Math.max(h, w * fraction);
         final float right = Math.min(b.right, b.left + fillW);
 
-        final int intFillW = Math.round(right - b.left);
-        final int intH = Math.round(h);
-        if (b.left != cachedLeft || intFillW != cachedFillW || intH != cachedH) {
-            cachedLeft = b.left;
-            cachedFillW = intFillW;
-            cachedH = intH;
-            fillPaint.setShader(new LinearGradient(
-                    b.left, 0f,
-                    right, 0f,
+        final float actualFillW = Math.max(1f, right - b.left);
+        if (fillShader == null || fillShaderDirty) {
+            fillShaderDirty = false;
+            fillShader = new LinearGradient(
+                    0f, 0f, 1f, 0f,
                     new int[]{startColor, endColor},
                     new float[]{0f, 1f},
-                    Shader.TileMode.CLAMP));
+                    Shader.TileMode.CLAMP);
+            fillPaint.setShader(fillShader);
         }
+        fillMatrix.setScale(actualFillW, 1f);
+        fillMatrix.postTranslate(b.left, 0f);
+        fillShader.setLocalMatrix(fillMatrix);
 
         fillRect.set(b.left, b.top, right, b.bottom);
         canvas.drawRoundRect(fillRect, radius, radius, fillPaint);

@@ -92,6 +92,7 @@ public class SettingsActivity extends Activity {
     private TextView valGeckoView;
     private TextView valExternalLinks;
     private TextView valRamPersistence;
+    private Switch switchRamKeepAlive;
     private TextView valOemRamPersistence;
     private boolean checkingAppUpdate = false;
 
@@ -149,6 +150,7 @@ public class SettingsActivity extends Activity {
         switchAutoGroupLinks = findViewById(R.id.switch_auto_group_links);
         valExternalLinks = findViewById(R.id.val_external_links);
         valRamPersistence = findViewById(R.id.val_ram_persistence);
+        switchRamKeepAlive = findViewById(R.id.switch_ram_keep_alive);
         valTranslateTarget = findViewById(R.id.val_translate_target);
         switchTranslateOffers = findViewById(R.id.switch_translate_offers);
         valTranslateRules = findViewById(R.id.val_translate_rules);
@@ -194,6 +196,8 @@ public class SettingsActivity extends Activity {
                 BrowserSettings.setAutoGroupLinksEnabled(this, enabled));
         findViewById(R.id.row_external_links).setOnClickListener(v -> pickExternalLinksMode());
         findViewById(R.id.row_ram_persistence).setOnClickListener(v -> pickRamPersistenceMode());
+        wireSwitchRow(R.id.row_ram_keep_alive, switchRamKeepAlive, enabled ->
+                BrowserSettings.setRamKeepAliveServiceEnabled(this, enabled));
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
                 translateDialogs.showTargetLanguagePicker(this::refreshValues));
@@ -396,6 +400,11 @@ public class SettingsActivity extends Activity {
         }
         if (valRamPersistence != null) {
             valRamPersistence.setText(BrowserSettings.getRamPersistenceMode(this).displayName);
+        }
+        if (switchRamKeepAlive != null) {
+            setSwitchSilently(switchRamKeepAlive,
+                    BrowserSettings.isRamKeepAliveServiceEnabled(this),
+                    enabled -> BrowserSettings.setRamKeepAliveServiceEnabled(this, enabled));
         }
 
         final String targetCode = PageTranslator.get().targetLanguage();
@@ -704,15 +713,13 @@ public class SettingsActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(8);
             row.setOnClickListener(v -> {
-                final boolean geckoCacheModeChanged =
-                        (current == BrowserSettings.RamPersistenceMode.BATTERY_SAVER)
-                        != (mode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER);
                 BrowserSettings.setRamPersistenceMode(this, mode);
+                MainActivity.applyRamPersistenceModeAcrossWindows(this);
                 refreshValues();
                 dialogRef[0].dismiss();
-                if (geckoCacheModeChanged && ExtensionManager.isRuntimeCreated()) {
+                if (mode != current && ExtensionManager.isRuntimeCreated()) {
                     Toast.makeText(this,
-                            "Priority updated; restart SpoonGecko for Gecko cache policy",
+                            "RAM policy updated across open windows",
                             Toast.LENGTH_SHORT).show();
                 }
             });
@@ -804,7 +811,11 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         arLp.topMargin = dp(12);
 
-        final TextView batteryBtn = button(getString(R.string.settings_oem_battery_settings_btn), false);
+        final TextView batteryBtn = button(
+                ignoringOpt
+                        ? getString(R.string.settings_oem_battery_settings_btn)
+                        : getString(R.string.settings_oem_request_unrestricted_btn),
+                false);
         final LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(0, dp(48), 1f);
         bbLp.setMarginEnd(dp(4));
         actionsRow.addView(batteryBtn, bbLp);
@@ -821,7 +832,11 @@ public class SettingsActivity extends Activity {
         final Dialog dialog = glassDialog(content);
         batteryBtn.setOnClickListener(v -> {
             dialog.dismiss();
-            openBatteryOptimizationSettings();
+            if (ignoringOpt) {
+                openBatteryOptimizationSettings();
+            } else {
+                requestIgnoreBatteryOptimizations();
+            }
         });
         appInfoBtn.setOnClickListener(v -> {
             dialog.dismiss();
@@ -861,6 +876,16 @@ public class SettingsActivity extends Activity {
         return "To stop Android from killing open tabs when switching apps:\n"
                 + "\u2022 Open App info \u2192 App battery usage \u2192 choose Unrestricted.\n"
                 + "\u2022 Switch \"Keep tabs in RAM\" above to Keep tabs alive.";
+    }
+
+    private void requestIgnoreBatteryOptimizations() {
+        try {
+            final Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(direct);
+        } catch (Exception e) {
+            openBatteryOptimizationSettings();
+        }
     }
 
     private void openBatteryOptimizationSettings() {
@@ -1489,8 +1514,9 @@ public class SettingsActivity extends Activity {
         refreshRangeCounts.run();
 
         // Measure GeckoView cache & site-data disk footprint once per dialog open.
+        final android.content.Context appCtx = getApplicationContext();
         PICKER_BUILD_EXEC.execute(() -> {
-            final ClearDataScope.DiskUsage usage = ClearDataScope.measureGeckoDiskUsage(this);
+            final ClearDataScope.DiskUsage usage = ClearDataScope.measureGeckoDiskUsage(appCtx);
             runOnUiThread(() -> {
                 if (!dialogOpen[0] || isFinishing() || isDestroyed()) return;
                 est.cacheBytes = usage.cacheBytes;

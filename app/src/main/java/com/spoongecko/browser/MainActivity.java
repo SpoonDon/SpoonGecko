@@ -249,6 +249,10 @@ public class MainActivity extends Activity
     private int lastExtensionExpectedWidthPx = -1;
     private Runnable pendingToolbarTouchDelegateRunnable;
     private Runnable pendingUrlTouchDelegateRunnable;
+    private Runnable pendingFlashGuardRemoval;
+    private Runnable pendingUpdateAutoCheck;
+    private Runnable pendingIncognitoUnlockPrompt;
+    private boolean backgroundNotifiedSinceResume = false;
     private Object backInvokedCallback;
     private boolean skipNextUrlRevertOnBlur = false;
     private boolean lastTypedUrlEmpty = true;
@@ -271,12 +275,10 @@ public class MainActivity extends Activity
     /** [WINDOW] True between onStart and onStop so visible split-screen windows stay active. */
     private boolean started = false;
     /**
-     * [PERF] Retain PRIORITY_HIGH on the active tab across minimizing/Recents with no
-     * fixed timer, relying on setActive(false), device-tier cache bounds, background tab
-     * hibernation, and OS trim/low-memory signals to release priority only under pressure.
+     * [PERF] Retain PRIORITY_HIGH on backgrounded windows until OS memory pressure in
+     * AGGRESSIVE mode (no fixed drop timer), or for BACKGROUND_HOLD_BALANCED_MS in BALANCED.
      */
     private static final long BACKGROUND_HOLD_BALANCED_MS = 10L * 60_000L;
-    private static final long BACKGROUND_HOLD_AGGRESSIVE_MS = 30L * 60_000L;
     private static final long BALANCED_TRIM_GRACE_MS = 2L * 60_000L;
     private static Boolean sLowRamTier;
     private boolean backgroundPriorityRetained = false;
@@ -620,7 +622,12 @@ public class MainActivity extends Activity
         screen.setupWindowInsets();
         applyToolbarChrome();
         applyResponsiveToolbarLayout();
-        new Handler(Looper.getMainLooper()).postDelayed(screen::removeFlashGuard, 1500);
+        if (pendingFlashGuardRemoval != null) uiHandler.removeCallbacks(pendingFlashGuardRemoval);
+        pendingFlashGuardRemoval = () -> {
+            pendingFlashGuardRemoval = null;
+            if (!destroying && screen != null) screen.removeFlashGuard();
+        };
+        uiHandler.postDelayed(pendingFlashGuardRemoval, 1500L);
         refreshHomeBookmarks();
 
         if (pullRefresh != null) {
@@ -747,12 +754,16 @@ public class MainActivity extends Activity
         if (firstWindow) {
             DownloadEngine.get(this).clearStaleNotifications();
             ExternalAppOpener.warmBrowserCacheAsync(this);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (pendingUpdateAutoCheck != null) uiHandler.removeCallbacks(pendingUpdateAutoCheck);
+            pendingUpdateAutoCheck = () -> {
+                pendingUpdateAutoCheck = null;
                 if (!destroying && !isFinishing() && !isDestroyed()) {
                     AppUpdateManager.maybeAutoCheckIfDue(this);
                 }
-            }, 5000L);
+            };
+            uiHandler.postDelayed(pendingUpdateAutoCheck, 5000L);
         }
+        RamKeepAliveService.sync(this);
         // -------------------------------------------------------------------------
 
         restoreTabs(savedInstanceState);
@@ -2191,11 +2202,54 @@ public class MainActivity extends Activity
         });
     }
 
+    static boolean hasLiveWindows() {
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && !w.isFinishing()) return true;
+        }
+        return false;
+    }
+
+    private static boolean isPrimaryTrimCoordinator(MainActivity self) {
+        for (int i = 0; i < WINDOWS.size(); i++) {
+            final MainActivity w = WINDOWS.get(i);
+            if (w != null && !w.destroying && !w.isFinishing()) {
+                return w == self;
+            }
+        }
+        return true;
+    }
+
+    /** Applies updated RAM persistence settings immediately to all live windows and keep-alive service. */
+    static void applyRamPersistenceModeAcrossWindows(Context ctx) {
+        final Runnable apply = () -> {
+            final BrowserSettings.RamPersistenceMode mode =
+                    BrowserSettings.getRamPersistenceMode(ctx);
+            for (MainActivity window : new ArrayList<>(WINDOWS)) {
+                if (window == null || window.destroying || window.isFinishing() || window.tabManager == null) {
+                    continue;
+                }
+                if (mode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
+                    window.cancelBackgroundPriorityHold();
+                } else if (!window.isTabForegrounded()) {
+                    window.armBackgroundPriorityHold();
+                }
+                window.refreshWindowTabPriorities();
+            }
+            RamKeepAliveService.sync(ctx);
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(apply);
+        }
+    }
+
     /**
      * [WINDOW] Re-evaluates the process priority of every tab of every window. Media state is
      * shared by all windows, so a change in one has to reach the tabs of the others.
      */
-    private static void refreshAllPriorities() {
+    static void refreshAllPriorities() {
         for (MainActivity window : new ArrayList<>(WINDOWS)) {
             if (window.destroying || window.tabManager == null) continue;
             final Tab active = window.tabManager.getActiveTab();
@@ -2289,7 +2343,11 @@ public class MainActivity extends Activity
         if (availMem <= tightFloor) {
             return true;
         }
-        return threshold > 0L && availMem <= threshold;
+        // Cap OEM-inflated MemoryInfo.threshold so healthy devices with heavy page cache don't false-trip.
+        final long effectiveThreshold = threshold > 0L
+                ? Math.min(threshold, tightFloor * 2L)
+                : 0L;
+        return effectiveThreshold > 0L && availMem <= effectiveThreshold;
     }
 
     private int softKeepWarmBudget(MemorySnapshot snap, boolean tightOrLow) {
@@ -2365,17 +2423,17 @@ public class MainActivity extends Activity
         backgroundPriorityRetained = true;
         if (pendingBgPriorityRelease != null) {
             uiHandler.removeCallbacks(pendingBgPriorityRelease);
-        }
-        final long delayMs = (mode == BrowserSettings.RamPersistenceMode.AGGRESSIVE)
-                ? BACKGROUND_HOLD_AGGRESSIVE_MS
-                : BACKGROUND_HOLD_BALANCED_MS;
-        pendingBgPriorityRelease = () -> {
             pendingBgPriorityRelease = null;
-            if (!destroying && !isFinishing() && !isTabForegrounded()) {
-                releaseBackgroundPriorityNow();
-            }
-        };
-        uiHandler.postDelayed(pendingBgPriorityRelease, delayMs);
+        }
+        if (mode == BrowserSettings.RamPersistenceMode.BALANCED) {
+            pendingBgPriorityRelease = () -> {
+                pendingBgPriorityRelease = null;
+                if (!destroying && !isFinishing() && !isTabForegrounded()) {
+                    releaseBackgroundPriorityNow();
+                }
+            };
+            uiHandler.postDelayed(pendingBgPriorityRelease, BACKGROUND_HOLD_BALANCED_MS);
+        }
         refreshWindowTabPriorities();
     }
 
@@ -2403,14 +2461,9 @@ public class MainActivity extends Activity
                 if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER || snap.lowMemory) {
                     window.clearAllThumbnails();
                     window.hibernateIdleBackgroundTabs(0, snap.lowMemory, 0L);
-                } else if (ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE) {
-                    if (snap.systemTight) {
-                        window.clearAllThumbnails();
-                        window.hibernateIdleBackgroundTabs(softKeepWarmBudget(snap, true), false, 0L);
-                    }
-                } else if (snap.systemTight || snap.lowRamTier) {
+                } else if (ramMode == BrowserSettings.RamPersistenceMode.BALANCED && snap.systemTight) {
                     window.clearAllThumbnails();
-                    window.hibernateIdleBackgroundTabs(snap.systemTight ? 0 : 1, false, 0L);
+                    window.hibernateIdleBackgroundTabs(2, false, BALANCED_TRIM_GRACE_MS);
                 }
             }
         }
@@ -2458,17 +2511,31 @@ public class MainActivity extends Activity
                 final int maxHigh = computeMaxHighPriorityTabs(
                         mode, snap.lowMemory, snap.lowRamTier, snap.systemTight,
                         foreground, visibleWindows);
-                if (maxHigh > prioritized.size()) {
-                    final List<Tab> mru = new ArrayList<>();
-                    for (Tab candidate : tabs) {
-                        if (candidate != null
-                                && candidate != active
-                                && !candidate.awaitingOpen
-                                && candidate.session != null
-                                && candidate.session.isOpen()) {
-                            mru.add(candidate);
-                        }
+                // Always prioritize user-marked keepWarm tabs ahead of unpinned MRU tabs.
+                final List<Tab> pinned = new ArrayList<>();
+                final List<Tab> mru = new ArrayList<>();
+                for (Tab candidate : tabs) {
+                    if (candidate == null
+                            || candidate == active
+                            || candidate.awaitingOpen
+                            || candidate.session == null
+                            || !candidate.session.isOpen()) {
+                        continue;
                     }
+                    if (candidate.keepWarm) {
+                        pinned.add(candidate);
+                    } else {
+                        mru.add(candidate);
+                    }
+                }
+                pinned.sort((a, b) -> Long.compare(b.lastUsedAt, a.lastUsedAt));
+                final int pinnedLimit = (mode == BrowserSettings.RamPersistenceMode.AGGRESSIVE && !snap.lowMemory)
+                        ? pinned.size()
+                        : Math.max(0, maxHigh - prioritized.size());
+                for (int i = 0; i < Math.min(pinnedLimit, pinned.size()); i++) {
+                    prioritized.add(pinned.get(i));
+                }
+                if (maxHigh > prioritized.size()) {
                     mru.sort((a, b) -> Long.compare(b.lastUsedAt, a.lastUsedAt));
                     final int remaining = maxHigh - prioritized.size();
                     for (int i = 0; i < Math.min(remaining, mru.size()); i++) {
@@ -4572,53 +4639,54 @@ public class MainActivity extends Activity
         final boolean sysTight = snap.systemTight;
         final boolean tight = lowRam || sysTight;
         final boolean switcherOpen = tabSwitcher != null && tabSwitcher.isShowing();
-        final boolean api34Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+        final boolean trimSiblings = isTabForegrounded() || isPrimaryTrimCoordinator(this);
 
         if (lowMem || (isCriticalCompleteTrimLevel(level)
                 && ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER)) {
             clearAllThumbnails();
             clearInactiveFavicons();
-            FaviconStore.get(this).trimMemory();
-            hibernateIdleBackgroundTabs(0, true, 0L);
+            final int crisisKeep = ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE ? 1 : 0;
+            hibernateIdleBackgroundTabs(crisisKeep, true, 0L);
             if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
                 releaseBackgroundPriorityNow();
             } else {
-                // Keep PRIORITY_HIGH on the active tab (computeMaxHighPriorityTabs caps it to 1
-                // on lowMemory) so background hibernation shields it instead of sacrificing it.
                 refreshWindowTabPriorities();
             }
-            hibernateOtherBackgroundWindows(0, true, true);
+            if (trimSiblings) {
+                hibernateOtherBackgroundWindows(0, true, true);
+            }
         } else if (isCriticalCompleteTrimLevel(level)) {
             clearAllThumbnails();
             clearInactiveFavicons();
-            FaviconStore.get(this).trimMemory();
             if (ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE) {
-                final int keepWarm = (lowRam || sysTight) ? 3 : 6;
+                final int keepWarm = (lowRam || sysTight) ? 6 : 12;
                 hibernateIdleBackgroundTabs(keepWarm, false, 0L);
-                hibernateOtherBackgroundWindows(lowRam ? 0 : 1, false);
+                if (trimSiblings) {
+                    hibernateOtherBackgroundWindows(lowRam ? 1 : 2, false);
+                }
                 refreshWindowTabPriorities();
             } else {
                 final int keepWarm = sysTight ? 2 : 4;
                 hibernateIdleBackgroundTabs(keepWarm, false, 0L);
-                hibernateOtherBackgroundWindows(0, false);
+                if (trimSiblings) {
+                    hibernateOtherBackgroundWindows(0, false);
+                }
                 refreshWindowTabPriorities();
             }
         } else if (isModerateOrCriticalRunningTrimLevel(level)) {
             clearAllThumbnails();
             clearInactiveFavicons();
-            FaviconStore.get(this).trimMemory();
             if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
                 hibernateIdleBackgroundTabs(0, false, 0L);
                 releaseBackgroundPriorityNow();
-                if (isTabForegrounded()) {
+                if (trimSiblings) {
                     hibernateOtherBackgroundWindows(0, true);
                 }
             } else if (ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE) {
-                final int keepWarm = sysTight ? (lowRam ? 4 : 6) : (lowRam ? 6 : 10);
-                final long minIdleMs = sysTight ? 0L : BALANCED_TRIM_GRACE_MS;
-                hibernateIdleBackgroundTabs(keepWarm, false, minIdleMs);
-                if (isTabForegrounded()) {
-                    hibernateOtherBackgroundWindows(lowRam ? 1 : 2, false);
+                final int keepWarm = sysTight ? (lowRam ? 6 : 10) : (lowRam ? 10 : 18);
+                hibernateIdleBackgroundTabs(keepWarm, false, BALANCED_TRIM_GRACE_MS);
+                if (trimSiblings) {
+                    hibernateOtherBackgroundWindows(lowRam ? 2 : 4, false);
                 }
                 refreshWindowTabPriorities();
             } else {
@@ -4627,7 +4695,7 @@ public class MainActivity extends Activity
                         : (sysTight ? 3 : (lowRam ? 3 : 5));
                 final long minIdleMs = sysTight ? 0L : BALANCED_TRIM_GRACE_MS;
                 hibernateIdleBackgroundTabs(keepWarm, false, minIdleMs);
-                if (isTabForegrounded()) {
+                if (trimSiblings) {
                     hibernateOtherBackgroundWindows(0, false);
                 }
                 refreshWindowTabPriorities();
@@ -4639,33 +4707,23 @@ public class MainActivity extends Activity
             if (sysTight) {
                 clearInactiveFavicons();
             }
-            FaviconStore.get(this).trimMemory();
             if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
                 hibernateIdleBackgroundTabs(0, false, 0L);
-                if (isTabForegrounded()) {
+                if (trimSiblings) {
                     hibernateOtherBackgroundWindows(0, true);
                 }
                 if (!isTabForegrounded()) {
                     releaseBackgroundPriorityNow();
                 }
             } else if (ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE) {
-                if (sysTight) {
-                    hibernateIdleBackgroundTabs(
-                            softKeepWarmBudget(snap, true), false, BALANCED_TRIM_GRACE_MS);
-                    if (isTabForegrounded()) {
-                        hibernateOtherBackgroundWindows(lowRam ? 1 : 2, false);
-                    }
-                }
+                // Routine Android 14+ background trim: do not hibernate tabs unless OS reports lowMemory.
                 refreshWindowTabPriorities();
             } else {
-                // On API 34+, TRIM_MEMORY_BACKGROUND is the routine background trim level; keep
-                // the soft budget with a grace window instead of slashing live tabs to 2 immediately.
                 final int baseBudget = softKeepWarmBudget(snap, tight);
                 final int keepWarm = switcherOpen ? Math.max(baseBudget, 6) : baseBudget;
-                final long minIdleMs = lowMem ? 0L : BALANCED_TRIM_GRACE_MS;
-                hibernateIdleBackgroundTabs(keepWarm, false, minIdleMs);
-                if (isTabForegrounded()) {
-                    hibernateOtherBackgroundWindows(sysTight ? 0 : 1, false);
+                hibernateIdleBackgroundTabs(keepWarm, false, BALANCED_TRIM_GRACE_MS);
+                if (trimSiblings) {
+                    hibernateOtherBackgroundWindows(sysTight ? 1 : 2, false);
                 }
                 refreshWindowTabPriorities();
             }
@@ -4673,9 +4731,8 @@ public class MainActivity extends Activity
             if (!switcherOpen) {
                 clearInactiveThumbnails();
             }
-            if (api34Plus && sysTight) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && sysTight) {
                 clearInactiveFavicons();
-                FaviconStore.get(this).trimMemory();
             }
             if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
                 hibernateIdleBackgroundTabs(softKeepWarmBudget(snap, tight), false, 0L);
@@ -4688,12 +4745,12 @@ public class MainActivity extends Activity
             }
             if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
                 hibernateIdleBackgroundTabs(0, false, 0L);
-                if (isTabForegrounded()) {
+                if (trimSiblings) {
                     hibernateOtherBackgroundWindows(0, false);
                 }
             } else if (ramMode == BrowserSettings.RamPersistenceMode.BALANCED && !switcherOpen && sysTight) {
                 hibernateIdleBackgroundTabs(softKeepWarmBudget(snap, true), false, BALANCED_TRIM_GRACE_MS);
-                if (isTabForegrounded()) {
+                if (trimSiblings) {
                     hibernateOtherBackgroundWindows(1, false);
                 }
             }
@@ -4722,14 +4779,18 @@ public class MainActivity extends Activity
         persistAllTabsNow();
         clearAllThumbnails();
         clearInactiveFavicons();
-        FaviconStore.get(this).trimMemory();
-        hibernateIdleBackgroundTabs(0, true, 0L);
-        if (BrowserSettings.getRamPersistenceMode(this) == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
+        final BrowserSettings.RamPersistenceMode ramMode =
+                BrowserSettings.getRamPersistenceMode(this);
+        final int crisisKeep = ramMode == BrowserSettings.RamPersistenceMode.AGGRESSIVE ? 1 : 0;
+        hibernateIdleBackgroundTabs(crisisKeep, true, 0L);
+        if (ramMode == BrowserSettings.RamPersistenceMode.BATTERY_SAVER) {
             releaseBackgroundPriorityNow();
         } else {
             refreshWindowTabPriorities();
         }
-        hibernateOtherBackgroundWindows(0, true, true);
+        if (isTabForegrounded() || isPrimaryTrimCoordinator(this)) {
+            hibernateOtherBackgroundWindows(0, true, true);
+        }
     }
 
     private void clearInactiveThumbnails() {
@@ -4787,6 +4848,9 @@ public class MainActivity extends Activity
         candidates.sort((a, b) -> {
             if (a.keepWarm != b.keepWarm) {
                 return a.keepWarm ? 1 : -1; // Evict non-pinned tabs before keepWarm tabs even in crisis.
+            }
+            if (a.isLoading != b.isLoading) {
+                return a.isLoading ? 1 : -1; // Evict idle tabs before actively loading tabs even in crisis.
             }
             final boolean aSaved = a.latestState != null;
             final boolean bSaved = b.latestState != null;
@@ -4917,7 +4981,7 @@ public class MainActivity extends Activity
     @Override protected void onStart() {
         super.onStart();
         started = true;
-        syncVisibleWindowState(true);
+        syncVisibleWindowState(hasWindowBoundsChanged());
         refreshOtherWindowPriorities();
     }
 
@@ -4965,9 +5029,11 @@ public class MainActivity extends Activity
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        backgroundNotifiedSinceResume = false;
         syncTrackingProtectionToTabs();
         cancelBackgroundPriorityHold();
         releaseOtherBackgroundPriorityHolds();
+        RamKeepAliveService.sync(this);
         applyToolbarChrome();
         refreshHomeBookmarks();
         if (searchBar != null) {
@@ -5008,11 +5074,16 @@ public class MainActivity extends Activity
                 && !autoPromptedForCurrentLock
                 && !IncognitoLockController.isAuthInProgress()) {
             autoPromptedForCurrentLock = true;
-            new Handler(Looper.getMainLooper()).post(() -> {
+            if (pendingIncognitoUnlockPrompt != null) {
+                uiHandler.removeCallbacks(pendingIncognitoUnlockPrompt);
+            }
+            pendingIncognitoUnlockPrompt = () -> {
+                pendingIncognitoUnlockPrompt = null;
                 if (!destroying && !isFinishing() && resumed && isActiveTabPrivacyLocked()) {
                     IncognitoLockController.requestUnlock(this, this::onIncognitoUnlocked, null);
                 }
-            });
+            };
+            uiHandler.post(pendingIncognitoUnlockPrompt);
         }
         if (fullScreenTab != null && fullScreenTab == t && screen != null) {
             screen.setFullScreenMode(true);
@@ -5051,6 +5122,10 @@ public class MainActivity extends Activity
 
     @Override protected void onPause() {
         cancelSyntheticLongPress();
+        if (pendingIncognitoUnlockPrompt != null) {
+            uiHandler.removeCallbacks(pendingIncognitoUnlockPrompt);
+            pendingIncognitoUnlockPrompt = null;
+        }
         AppUpdateManager.onActivityPaused(this);
         if (prompts != null) prompts.onPause();
         resumed = false;
@@ -5064,6 +5139,7 @@ public class MainActivity extends Activity
             }
             refreshWindowTabPriorities();
             MediaPlaybackController.get().onAppBackgrounded();
+            backgroundNotifiedSinceResume = true;
         } else if (stayVisibleInMultiWindow) {
             // Keep visible split-screen windows active and avoid synchronous tab serialization
             // on every focus tap between windows; full deactivation/flush runs in onStop().
@@ -5075,6 +5151,7 @@ public class MainActivity extends Activity
             persistAllTabsNow();
             armBackgroundPriorityHold();
             MediaPlaybackController.get().onAppBackgrounded();   // [MEDIA] make sure the service is up
+            backgroundNotifiedSinceResume = true;
         }
         super.onPause();
     }
@@ -5117,7 +5194,7 @@ public class MainActivity extends Activity
             if (dropHold) {
                 cancelBackgroundPriorityHold();
                 refreshWindowTabPriorities();
-            } else {
+            } else if (!backgroundPriorityRetained) {
                 armBackgroundPriorityHold();
             }
         } else {
@@ -5127,7 +5204,10 @@ public class MainActivity extends Activity
             }
             refreshWindowTabPriorities();
         }
-        MediaPlaybackController.get().onAppBackgrounded();
+        if (!backgroundNotifiedSinceResume) {
+            MediaPlaybackController.get().onAppBackgrounded();
+            backgroundNotifiedSinceResume = true;
+        }
         refreshOtherWindowPriorities();
         super.onStop();
     }
@@ -5195,7 +5275,10 @@ public class MainActivity extends Activity
         for (Tab t : allTabs) {
             String s = null;
             if (t.latestState != null) {
-                try { s = t.latestState.toString(); } catch (Exception ignored) {}
+                s = TabPersistence.getCachedStateString(t.latestState);
+                if (s == null) {
+                    try { s = t.latestState.toString(); } catch (Exception | OutOfMemoryError ignored) {}
+                }
             }
             final TabGroup g = tabManager.getGroupForTab(t);
             final String gid = (g != null && !g.isPrivate) ? g.id : "";
@@ -5309,6 +5392,18 @@ public class MainActivity extends Activity
             urlInputContainer.removeCallbacks(pendingUrlTouchDelegateRunnable);
             pendingUrlTouchDelegateRunnable = null;
         }
+        if (pendingFlashGuardRemoval != null) {
+            uiHandler.removeCallbacks(pendingFlashGuardRemoval);
+            pendingFlashGuardRemoval = null;
+        }
+        if (pendingUpdateAutoCheck != null) {
+            uiHandler.removeCallbacks(pendingUpdateAutoCheck);
+            pendingUpdateAutoCheck = null;
+        }
+        if (pendingIncognitoUnlockPrompt != null) {
+            uiHandler.removeCallbacks(pendingIncognitoUnlockPrompt);
+            pendingIncognitoUnlockPrompt = null;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -5331,7 +5426,10 @@ public class MainActivity extends Activity
         if (suggestions != null) suggestions.dispose();
         // [MEDIA] The tabs are about to be closed: stop the playback service and focus with them.
         // [WINDOW] Only with the last window: another window may still be playing something.
-        if (lastWindow) MediaPlaybackController.get().shutdown();
+        if (lastWindow) {
+            MediaPlaybackController.get().shutdown();
+            RamKeepAliveService.stop(this);
+        }
         // Fix for the exit crash (C3): GeckoView.setSession() is @NonNull and
         // throws on null — the view is being torn down, nothing to detach.
         if (geckoView != null) geckoView.releaseSession();
@@ -5348,9 +5446,15 @@ public class MainActivity extends Activity
             SitePermissionsStore.clearPrivateSessionOverrides();
         }
         if (!lastWindow) {
-            // The listener may have been this window's: hand it to a window that is still open,
+            // The listener may have been this window's: hand it to a live window that is still open,
             // and forget the media of the tabs that were just closed.
-            WINDOWS.get(WINDOWS.size() - 1).registerMediaListener();
+            for (int i = WINDOWS.size() - 1; i >= 0; i--) {
+                final MainActivity candidate = WINDOWS.get(i);
+                if (candidate != null && !candidate.destroying && !candidate.isFinishing()) {
+                    candidate.registerMediaListener();
+                    break;
+                }
+            }
             MediaPlaybackController.get().prune();
         }
         if (history != null) history.close();
