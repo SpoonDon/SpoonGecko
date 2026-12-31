@@ -80,7 +80,15 @@ final class SitePermissionsStore {
 
     static String normalizeHost(String urlOrHost) {
         if (urlOrHost == null) return "";
-        String host = urlOrHost.contains("://") ? LocalAddress.hostOf(urlOrHost) : urlOrHost;
+        final String trimmed = urlOrHost.trim();
+        if (trimmed.isEmpty()) return "";
+        String host;
+        if (trimmed.contains("://")) {
+            host = LocalAddress.hostOf(trimmed);
+        } else {
+            final LocalAddress.Authority a = LocalAddress.parseAuthority(trimmed);
+            host = a != null ? a.host : trimmed;
+        }
         if (host == null) return "";
         host = host.trim().toLowerCase(Locale.ROOT);
         if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
@@ -283,13 +291,16 @@ final class SitePermissionsStore {
         return new ArrayList<>(hosts);
     }
 
-    /** Fast host count using the maintained host index plus active HTTPS-Only exceptions. */
+    /** Fast host count checking each indexed host's known keys plus active HTTPS-Only exceptions. */
     static int countConfiguredHostsFast(Context ctx) {
         final Set<String> hosts = new HashSet<>();
         if (ctx != null) {
-            final Set<String> stored = prefs(ctx).getStringSet(KEY_HOSTS, Collections.emptySet());
+            final SharedPreferences sp = prefs(ctx);
+            final Set<String> stored = sp.getStringSet(KEY_HOSTS, Collections.emptySet());
             for (String h : stored) {
-                if (h != null && !h.isEmpty()) hosts.add(h);
+                if (h != null && !h.isEmpty() && hasAnyPersistentSettingForHost(sp, h, null)) {
+                    hosts.add(h);
+                }
             }
         }
         for (String h : HttpsOnlyController.getAllowedHosts(false)) {
@@ -302,20 +313,57 @@ final class SitePermissionsStore {
         return getConfiguredHosts(ctx).size();
     }
 
+    static Map<String, String> summariesForHosts(Context ctx, List<String> hosts, boolean isPrivate) {
+        final Map<String, String> out = new HashMap<>();
+        if (ctx == null || hosts == null || hosts.isEmpty()) return out;
+        final Map<String, ?> all = isPrivate ? null : prefs(ctx).getAll();
+        final Set<String> httpsAllowed = new HashSet<>(HttpsOnlyController.getAllowedHosts(isPrivate));
+        for (String host : hosts) {
+            if (host == null || host.isEmpty()) continue;
+            out.put(host, formatSummaryForHost(ctx, all, httpsAllowed, host, isPrivate));
+        }
+        return out;
+    }
+
     static String summaryForHost(Context ctx, String host, boolean isPrivate) {
+        if (ctx == null || host == null || host.isEmpty()) return "";
+        final Map<String, ?> all = isPrivate ? null : prefs(ctx).getAll();
+        final Set<String> httpsAllowed = new HashSet<>(HttpsOnlyController.getAllowedHosts(isPrivate));
+        return formatSummaryForHost(ctx, all, httpsAllowed, host, isPrivate);
+    }
+
+    private static String formatSummaryForHost(Context ctx, Map<String, ?> all,
+                                                 Set<String> httpsAllowed, String host,
+                                                 boolean isPrivate) {
+        final String normHost = normalizeHost(host);
+        final String httpsKey = HttpsOnlyController.extractExceptionKey(host);
         final List<String> parts = new ArrayList<>();
-        final DesktopPref desk = getDesktopPref(ctx, host, isPrivate);
+        final DesktopPref desk;
+        if (isPrivate) {
+            desk = getDesktopPref(ctx, normHost, true);
+        } else {
+            desk = DesktopPref.fromCode(intValue(
+                    all != null ? all.get(prefKey(normHost, KEY_DESKTOP)) : null,
+                    DesktopPref.DEFAULT.code));
+        }
         if (desk == DesktopPref.DESKTOP) parts.add(ctx.getString(R.string.site_settings_desktop_desktop));
         else if (desk == DesktopPref.MOBILE) parts.add(ctx.getString(R.string.site_settings_desktop_mobile));
 
-        if (HttpsOnlyController.isHostAllowedForSession(host, isPrivate)) {
+        if (!httpsKey.isEmpty() && httpsAllowed.contains(httpsKey)) {
             parts.add(ctx.getString(R.string.site_settings_https_exception_short));
         }
 
         int allowed = 0;
         int blocked = 0;
         for (String k : managedPermissionKeys()) {
-            final Decision d = getDecision(ctx, host, k, isPrivate);
+            final Decision d;
+            if (isPrivate) {
+                d = getDecision(ctx, normHost, k, true);
+            } else {
+                d = Decision.fromCode(intValue(
+                        all != null ? all.get(prefKey(normHost, k)) : null,
+                        Decision.ASK.code));
+            }
             if (d == Decision.ALLOW) allowed++;
             else if (d == Decision.BLOCK) blocked++;
         }
@@ -379,8 +427,19 @@ final class SitePermissionsStore {
         return v instanceof Integer ? (Integer) v : fallback;
     }
 
-    private static boolean hasAnyPersistentSetting(SharedPreferences sp, String host, String excludeKey) {
-        return hasAnyPersistentSetting(sp.getAll(), host, excludeKey);
+    private static boolean hasAnyPersistentSettingForHost(SharedPreferences sp, String host, String excludeKey) {
+        if (!KEY_DESKTOP.equals(excludeKey)
+                && sp.getInt(prefKey(host, KEY_DESKTOP), DesktopPref.DEFAULT.code) != DesktopPref.DEFAULT.code) {
+            return true;
+        }
+        for (String k : managedPermissionKeys()) {
+            if (!k.equals(excludeKey)
+                    && sp.getInt(prefKey(host, k), Decision.ASK.code) != Decision.ASK.code) {
+                return true;
+            }
+        }
+        return !"tracking".equals(excludeKey)
+                && sp.getInt(prefKey(host, "tracking"), Decision.ASK.code) != Decision.ASK.code;
     }
 
     private static void updateHostIndex(SharedPreferences sp, SharedPreferences.Editor ed,
@@ -389,7 +448,7 @@ final class SitePermissionsStore {
         if (adding) {
             hosts.add(host);
             ed.putStringSet(KEY_HOSTS, hosts);
-        } else if (hosts.contains(host) && !hasAnyPersistentSetting(sp, host, key)) {
+        } else if (hosts.contains(host) && !hasAnyPersistentSettingForHost(sp, host, key)) {
             hosts.remove(host);
             ed.putStringSet(KEY_HOSTS, hosts);
         }

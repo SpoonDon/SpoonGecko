@@ -31,6 +31,10 @@ public class DataUriAndErrorPageTest {
         assertFalse(DataUri.isDataUri("https://example.com"));
         assertNull(DataUri.parse("data:text/plain;no-comma"));
         assertNull(DataUri.parse("data:text/plain;base64,!!!invalid!!!"));
+        assertNull(DataUri.parse("data:text/plain bad,hello"));
+        assertNull(DataUri.parse("data:text/plain\r\nX-Test:1,hello"));
+        assertNull(DataUri.parse("data:invalidmime,hello"));
+        assertNull(DataUri.parse("data:a/b/c,hello"));
     }
 
     @Test

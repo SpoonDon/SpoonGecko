@@ -43,7 +43,9 @@ public class SitePermissionsStoreTest {
     @Test
     public void normalizeHost_handlesUrlsPortsCaseAndIpv6Brackets() {
         assertEquals("example.com", SitePermissionsStore.normalizeHost("https://Example.COM:8443/path?q=1"));
+        assertEquals("example.com", SitePermissionsStore.normalizeHost("Example.COM:8080"));
         assertEquals("::1", SitePermissionsStore.normalizeHost("  [::1]  "));
+        assertEquals("::1", SitePermissionsStore.normalizeHost("[::1]:8080"));
         assertEquals("", SitePermissionsStore.normalizeHost(null));
         assertEquals("", SitePermissionsStore.normalizeHost("   "));
     }
@@ -204,5 +206,19 @@ public class SitePermissionsStoreTest {
         assertTrue(!HttpsOnlyController.isHostAllowedForSession("http://one.example:8080/", false));
         assertEquals(SitePermissionsStore.Decision.ALLOW,
                 SitePermissionsStore.getDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA, false));
+
+        // Stale index key with no actual settings must not inflate countConfiguredHostsFast.
+        final SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        final java.util.Set<String> stale = new java.util.HashSet<>(
+                sp.getStringSet("configured_hosts", Collections.emptySet()));
+        stale.add("ghost.example");
+        sp.edit().putStringSet("configured_hosts", stale).commit();
+        assertEquals(SitePermissionsStore.countConfiguredHosts(ctx),
+                SitePermissionsStore.countConfiguredHostsFast(ctx));
+
+        final java.util.Map<String, String> summaries = SitePermissionsStore.summariesForHosts(
+                ctx, Arrays.asList("one.example", "only-https.example"), false);
+        assertTrue(summaries.get("one.example").contains(ctx.getString(R.string.site_settings_summary_allowed, 1)));
+        assertTrue(summaries.get("only-https.example").contains(ctx.getString(R.string.site_settings_https_exception_short)));
     }
 }

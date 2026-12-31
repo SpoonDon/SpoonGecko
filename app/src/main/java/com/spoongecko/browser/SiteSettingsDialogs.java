@@ -10,6 +10,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -18,7 +19,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -38,6 +41,18 @@ final class SiteSettingsDialogs {
     private void track(Dialog d) {
         activeDialogs.add(d);
         d.setOnDismissListener(x -> activeDialogs.remove(d));
+    }
+
+    private boolean safeShow(Dialog d) {
+        if (d == null || activity.isFinishing() || activity.isDestroyed()) return false;
+        track(d);
+        try {
+            d.show();
+            return true;
+        } catch (WindowManager.BadTokenException | IllegalArgumentException e) {
+            activeDialogs.remove(d);
+            return false;
+        }
     }
 
     void dismissAll() {
@@ -81,6 +96,7 @@ final class SiteSettingsDialogs {
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, false, 0.90f);
 
         final List<String> hosts = new ArrayList<>();
+        final Map<String, String> summaries = new HashMap<>();
         final BaseAdapter adapter = new BaseAdapter() {
             @Override public int getCount() { return hosts.size(); }
             @Override public String getItem(int position) { return hosts.get(position); }
@@ -144,8 +160,8 @@ final class SiteSettingsDialogs {
 
                 final String host = hosts.get(position);
                 hostTv.setText(host);
-                final String summary = SitePermissionsStore.summaryForHost(activity, host, false);
-                if (summary.isEmpty()) {
+                final String summary = summaries.getOrDefault(host, "");
+                if (summary == null || summary.isEmpty()) {
                     subTv.setVisibility(View.GONE);
                 } else {
                     subTv.setVisibility(View.VISIBLE);
@@ -158,8 +174,11 @@ final class SiteSettingsDialogs {
 
         final Runnable[] render = new Runnable[1];
         render[0] = () -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
             hosts.clear();
             hosts.addAll(SitePermissionsStore.getConfiguredHosts(activity));
+            summaries.clear();
+            summaries.putAll(SitePermissionsStore.summariesForHosts(activity, hosts, false));
             adapter.notifyDataSetChanged();
             final boolean isEmpty = hosts.isEmpty();
             clearAllBtn.setEnabled(!isEmpty);
@@ -197,6 +216,7 @@ final class SiteSettingsDialogs {
                     activity.getString(R.string.site_settings_clear_all),
                     BrowserDialogs.BTN_DANGER,
                     () -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
                         SitePermissionsStore.clearAll(activity);
                         render[0].run();
                         if (onChanged != null) onChanged.run();
@@ -209,8 +229,7 @@ final class SiteSettingsDialogs {
         closeBtn.setOnClickListener(v -> d.dismiss());
 
         render[0].run();
-        track(d);
-        d.show();
+        safeShow(d);
     }
 
     void showSiteSettings(String rawHost,
@@ -218,10 +237,13 @@ final class SiteSettingsDialogs {
                           Consumer<SitePermissionsStore.DesktopPref> onDesktopChanged,
                           Runnable onChanged) {
         final String host = SitePermissionsStore.normalizeHost(rawHost);
+        final String httpsKeyRaw = HttpsOnlyController.extractExceptionKey(rawHost);
+        final String httpsKey = httpsKeyRaw.isEmpty() ? host : httpsKeyRaw;
+        final String displayHost = httpsKey;
         if (host.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
 
         final LinearLayout content = BrowserDialogs.glassContent(activity);
-        final TextView titleTv = BrowserDialogs.glassTitle(activity, host);
+        final TextView titleTv = BrowserDialogs.glassTitle(activity, displayHost);
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         content.addView(titleTv);
@@ -306,7 +328,7 @@ final class SiteSettingsDialogs {
         updateDeskChips.run();
 
         // Active HTTPS-Only session exception row
-        if (HttpsOnlyController.isHostAllowedForSession(host, isPrivate)) {
+        if (HttpsOnlyController.isHostAllowedForSession(httpsKey, isPrivate)) {
             final LinearLayout httpsRow = new LinearLayout(activity);
             httpsRow.setOrientation(LinearLayout.HORIZONTAL);
             httpsRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -334,7 +356,7 @@ final class SiteSettingsDialogs {
             revokeBtn.setSingleLine(true);
             revokeBtn.setEllipsize(TextUtils.TruncateAt.END);
             revokeBtn.setOnClickListener(v -> {
-                HttpsOnlyController.disallowHostForSession(host, isPrivate);
+                HttpsOnlyController.disallowHostForSession(httpsKey, isPrivate);
                 httpsRow.setVisibility(View.GONE);
                 if (onChanged != null) onChanged.run();
             });
@@ -453,18 +475,20 @@ final class SiteSettingsDialogs {
         resetBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             SitePermissionsStore.clearHost(activity, host, isPrivate);
+            if (!httpsKey.equals(host)) {
+                HttpsOnlyController.disallowHostForSession(httpsKey, isPrivate);
+            }
             updateDeskChips.run();
             for (Runnable r : permRefreshers) r.run();
             if (onDesktopChanged != null) onDesktopChanged.accept(SitePermissionsStore.DesktopPref.DEFAULT);
             if (onChanged != null) onChanged.run();
             Toast.makeText(activity,
-                    activity.getString(R.string.site_settings_reset_done, host),
+                    activity.getString(R.string.site_settings_reset_done, displayHost),
                     Toast.LENGTH_SHORT).show();
             d.dismiss();
         });
         doneBtn.setOnClickListener(v -> d.dismiss());
 
-        track(d);
-        d.show();
+        safeShow(d);
     }
 }

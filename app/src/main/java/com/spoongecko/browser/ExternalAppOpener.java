@@ -2,7 +2,6 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -23,6 +22,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -78,7 +79,7 @@ final class ExternalAppOpener {
     }
 
     private static volatile BrowserCacheSnapshot browserCacheSnapshot;
-    private static volatile boolean warmingBrowserCache = false;
+    private static final AtomicBoolean WARMING_BROWSER_CACHE = new AtomicBoolean(false);
     private static final Map<String, SpecializedCacheEntry> SPECIALIZED_CACHE =
             new LinkedHashMap<String, SpecializedCacheEntry>(64, 0.75f, true) {
                 @Override
@@ -133,17 +134,29 @@ final class ExternalAppOpener {
                 || "extension".equals(s)
                 || "resource".equals(s)
                 || "intent".equals(s)
-                || "vbscript".equals(s);
+                || "vbscript".equals(s)
+                || "jar".equals(s)
+                || "view-source".equals(s)
+                || "filesystem".equals(s)
+                || "chrome".equals(s);
     }
 
     static boolean isSupportedUrl(String rawUrl) {
         return parseSafeExternalUri(rawUrl) != null;
     }
 
+    private static boolean hasControlOrWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return true;
+        }
+        return false;
+    }
+
     static Uri parseSafeExternalUri(String rawUrl) {
         if (rawUrl == null) return null;
         final String trimmed = rawUrl.trim();
-        if (trimmed.isEmpty()) return null;
+        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return null;
         final Uri parsed;
         try {
             parsed = Uri.parse(trimmed);
@@ -155,6 +168,23 @@ final class ExternalAppOpener {
         if (isHttpOrHttps(scheme)) {
             final String host = parsed.getHost();
             if (host == null || host.trim().isEmpty()) return null;
+            final String userInfo = parsed.getUserInfo();
+            if (userInfo != null && !userInfo.isEmpty()) return null;
+            final int schemeSep = trimmed.indexOf("://");
+            if (schemeSep >= 0) {
+                int authEnd = trimmed.length();
+                for (int i = schemeSep + 3; i < trimmed.length(); i++) {
+                    final char c = trimmed.charAt(i);
+                    if (c == '/' || c == '\\' || c == '?' || c == '#') {
+                        authEnd = i;
+                        break;
+                    }
+                }
+                if (trimmed.indexOf('@', schemeSep + 3) >= 0
+                        && trimmed.indexOf('@', schemeSep + 3) < authEnd) {
+                    return null;
+                }
+            }
             return parsed;
         }
         final String ssp = parsed.getSchemeSpecificPart();
@@ -242,22 +272,34 @@ final class ExternalAppOpener {
                 if (h.equals("accounts.google.com")
                         || h.equals("myaccount.google.com")
                         || h.equals("accounts.youtube.com")
+                        || h.equals("login.google.com")
+                        || h.equals("accounts.firefox.com")
+                        || h.equals("accounts.spotify.com")
                         || h.equals("login.live.com")
                         || h.equals("login.microsoftonline.com")
+                        || h.equals("login.yahoo.com")
                         || h.equals("appleid.apple.com")
+                        || h.equals("id.apple.com")
                         || h.endsWith(".auth0.com")
                         || h.endsWith(".okta.com")
-                        || h.startsWith("accounts.")) {
+                        || h.endsWith(".oktapreview.com")) {
                     return true;
                 }
             }
             final String path = u.getPath();
             if (path != null) {
                 final String p = path.toLowerCase(Locale.ROOT);
-                if (p.contains("/o/oauth2")
-                        || p.contains("/oauth/")
-                        || p.contains("/servicelogin")
-                        || p.startsWith("/signin")) {
+                if (p.equals("/o/oauth2")
+                        || p.startsWith("/o/oauth2/")
+                        || p.equals("/oauth")
+                        || p.startsWith("/oauth/")
+                        || p.equals("/oauth2")
+                        || p.startsWith("/oauth2/")
+                        || p.startsWith("/login/oauth/")
+                        || p.equals("/servicelogin")
+                        || p.startsWith("/servicelogin/")
+                        || p.equals("/signin")
+                        || p.startsWith("/signin/")) {
                     return true;
                 }
             }
@@ -275,14 +317,14 @@ final class ExternalAppOpener {
     }
 
     static void warmBrowserCacheAsync(Context context) {
-        if (context == null || warmingBrowserCache) return;
+        if (context == null) return;
         final Context appCtx = context.getApplicationContext();
         final long now = SystemClock.elapsedRealtime();
         final BrowserCacheSnapshot snapshot = browserCacheSnapshot;
         if (snapshot != null && (now - snapshot.capturedAtMs) < BROWSER_CACHE_TTL_MS) {
             return;
         }
-        warmingBrowserCache = true;
+        if (!WARMING_BROWSER_CACHE.compareAndSet(false, true)) return;
         try {
             QUERY_EXECUTOR.execute(() -> {
                 try {
@@ -291,11 +333,11 @@ final class ExternalAppOpener {
                         refreshGenericBrowserPackages(pm, appCtx.getPackageName());
                     }
                 } finally {
-                    warmingBrowserCache = false;
+                    WARMING_BROWSER_CACHE.set(false);
                 }
             });
         } catch (RuntimeException e) {
-            warmingBrowserCache = false;
+            WARMING_BROWSER_CACHE.set(false);
         }
     }
 
@@ -597,6 +639,7 @@ final class ExternalAppOpener {
             final boolean showPkg = count != null && count > 1;
             final LinearLayout row = buildAppRow(activity, app, showPkg);
             row.setOnClickListener(v -> {
+                if (resolved[0]) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 resolved[0] = true;
                 dialog.dismiss();
@@ -614,6 +657,7 @@ final class ExternalAppOpener {
                     activity.getString(R.string.open_in_app_continue_browser),
                     BrowserDialogs.BTN_PRIMARY);
             continueBtn.setOnClickListener(v -> {
+                if (resolved[0]) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 resolved[0] = true;
                 dialog.dismiss();
@@ -633,6 +677,7 @@ final class ExternalAppOpener {
                 activity, activity.getString(R.string.open_in_app_system_chooser),
                 BrowserDialogs.BTN_NEUTRAL);
         sysBtn.setOnClickListener(v -> {
+            if (resolved[0]) return;
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             resolved[0] = true;
             dialog.dismiss();
@@ -655,7 +700,13 @@ final class ExternalAppOpener {
                 onDismissWithoutBrowser.run();
             }
         });
-        dialog.show();
+        if (!safeShowDialog(dialog)) {
+            if (!resolved[0] && onDismissWithoutBrowser != null) {
+                resolved[0] = true;
+                onDismissWithoutBrowser.run();
+            }
+            return null;
+        }
         return dialog;
     }
 
@@ -695,6 +746,7 @@ final class ExternalAppOpener {
             final boolean showPkg = count != null && count > 1;
             final LinearLayout row = buildAppRow(activity, app, showPkg);
             row.setOnClickListener(v -> {
+                if (decided[0]) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 decided[0] = true;
                 dialog.dismiss();
@@ -711,6 +763,7 @@ final class ExternalAppOpener {
                 activity.getString(R.string.open_in_app_more_apps),
                 BrowserDialogs.BTN_NEUTRAL);
         allAppsBtn.setOnClickListener(v -> {
+            if (decided[0]) return;
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             decided[0] = true;
             dialog.dismiss();
@@ -734,6 +787,7 @@ final class ExternalAppOpener {
                 activity.getString(R.string.open_in_app_continue_browser),
                 BrowserDialogs.BTN_PRIMARY);
         continueBtn.setOnClickListener(v -> {
+            if (decided[0]) return;
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             decided[0] = true;
             dialog.dismiss();
@@ -748,7 +802,13 @@ final class ExternalAppOpener {
                 if (onDecision != null) onDecision.accept(false);
             }
         });
-        dialog.show();
+        if (!safeShowDialog(dialog)) {
+            if (!decided[0]) {
+                decided[0] = true;
+                if (onDecision != null) onDecision.accept(false);
+            }
+            return null;
+        }
         return dialog;
     }
 
@@ -782,6 +842,7 @@ final class ExternalAppOpener {
             final boolean showPkg = count != null && count > 1;
             final LinearLayout row = buildAppRow(activity, app, showPkg);
             row.setOnClickListener(v -> {
+                if (resolved[0]) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 resolved[0] = true;
                 dialog.dismiss();
@@ -807,6 +868,7 @@ final class ExternalAppOpener {
                     activity.getString(R.string.open_in_app_continue_browser),
                     BrowserDialogs.BTN_PRIMARY);
             continueBtn.setOnClickListener(v -> {
+                if (resolved[0]) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 resolved[0] = true;
                 dialog.dismiss();
@@ -829,8 +891,24 @@ final class ExternalAppOpener {
                 onDismissWithoutBrowser.run();
             }
         });
-        dialog.show();
+        if (!safeShowDialog(dialog)) {
+            if (!resolved[0] && onDismissWithoutBrowser != null) {
+                resolved[0] = true;
+                onDismissWithoutBrowser.run();
+            }
+            return null;
+        }
         return dialog;
+    }
+
+    private static boolean safeShowDialog(Dialog dialog) {
+        try {
+            dialog.show();
+            return true;
+        } catch (WindowManager.BadTokenException | IllegalArgumentException e) {
+            Log.w(TAG, "Failed to show external app dialog", e);
+            return false;
+        }
     }
 
     private static Map<String, Integer> countLabels(List<TargetApp> apps) {
@@ -987,15 +1065,28 @@ final class ExternalAppOpener {
         return row;
     }
 
-    private static String formatPreviewUrl(Context context, String rawUrl, Uri uri) {
+    static String formatPreviewUrl(Context context, String rawUrl, Uri uri) {
         if (isMagnetUri(uri)) {
             return formatMagnetPreview(context, uri);
         }
+        final String scheme = uri.getScheme();
         final String host = uri.getHost();
         if (host != null && !host.isEmpty()) {
+            final String lowerScheme = scheme != null ? scheme.toLowerCase(Locale.ROOT) : "";
             final String cleanHost = host.startsWith("www.") ? host.substring(4) : host;
+            final int port = uri.getPort();
+            final boolean showPort = port > 0
+                    && !("http".equals(lowerScheme) && port == 80)
+                    && !("https".equals(lowerScheme) && port == 443);
+            final String formattedHost = showPort
+                    ? (cleanHost.indexOf(':') >= 0 && !cleanHost.startsWith("[")
+                            ? "[" + cleanHost + "]:" + port
+                            : cleanHost + ":" + port)
+                    : cleanHost;
+            final String prefix = lowerScheme.isEmpty() ? "" : (lowerScheme + "://");
             final String path = uri.getPath();
-            return (path != null && path.length() > 1) ? (cleanHost + path) : cleanHost;
+            final String tail = (path != null && path.length() > 1) ? path : "";
+            return prefix + formattedHost + tail;
         }
         return rawUrl != null ? rawUrl.trim() : uri.toString();
     }
@@ -1010,7 +1101,7 @@ final class ExternalAppOpener {
             intent.replaceExtras((Bundle) null);
             context.startActivity(intent);
             return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "launchInComponent failed for " + component.getPackageName(), e);
             return false;
         }
@@ -1025,7 +1116,7 @@ final class ExternalAppOpener {
             copy.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(copy);
             return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "launchPreparedIntent failed", e);
             return false;
         }
@@ -1043,7 +1134,7 @@ final class ExternalAppOpener {
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(chooser);
             return true;
-        } catch (ActivityNotFoundException | SecurityException e) {
+        } catch (RuntimeException e) {
             Log.w(TAG, "openWithSystemChooser failed", e);
             return false;
         }

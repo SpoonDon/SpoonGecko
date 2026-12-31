@@ -92,14 +92,20 @@ public final class LocalAddress {
     }
 
     /**
-     * Whether a certificate warning may be clicked through for this host:
-     * any IP literal (router, modem, ISP gateway, NAS ...) or a name that is
-     * clearly local. Public domain names are never eligible, so a man-in-the-
-     * middle on a real website still gets a hard stop.
+     * Whether a certificate warning may be clicked through (and HTTPS-Only Mode
+     * bypassed automatically) for this host: private/local/loopback IP literals
+     * or names that are clearly local. Public domain names and public IP literals
+     * are not eligible, so a man-in-the-middle on the public internet gets a hard stop.
      */
     public static boolean isOverrideEligible(String host) {
+        return isLocalOrPrivateAddress(host);
+    }
+
+    public static boolean isLocalOrPrivateAddress(String host) {
         if (host == null || host.isEmpty()) return false;
-        return isIpLiteral(host) || isLocalHostname(host);
+        final byte[] ip = ipBytes(host);
+        if (ip != null) return isLocalOrPrivateIp(ip);
+        return isLocalHostname(host);
     }
 
     public static boolean isLocalHostname(String host) {
@@ -120,6 +126,7 @@ public final class LocalAddress {
         if (isV4Mapped(a)) {
             return isLocalNetworkV4(a[12] & 0xff, a[13] & 0xff, a[14] & 0xff, a[15] & 0xff);
         }
+        if (isAllZero(a)) return true;                            // ::         unspecified
         final int b0 = a[0] & 0xff;
         final int b1 = a[1] & 0xff;
         if (b0 == 0xff) return true;                              // ff00::/8   multicast
@@ -127,7 +134,33 @@ public final class LocalAddress {
         return (b0 & 0xfe) == 0xfc;                               // fc00::/7   unique-local
     }
 
+    static boolean isLocalOrPrivateIp(byte[] a) {
+        if (a.length == 4) {
+            return (a[0] & 0xff) == 127 || isLocalNetworkIp(a);
+        }
+        if (isV4Mapped(a)) {
+            return (a[12] & 0xff) == 127 || isLocalNetworkIp(a);
+        }
+        return isIpv6Loopback(a) || isLocalNetworkIp(a);
+    }
+
+    private static boolean isAllZero(byte[] a) {
+        for (byte b : a) {
+            if (b != 0) return false;
+        }
+        return true;
+    }
+
+    private static boolean isIpv6Loopback(byte[] a) {
+        if (a.length != 16) return false;
+        for (int i = 0; i < 15; i++) {
+            if (a[i] != 0) return false;
+        }
+        return a[15] == 1;
+    }
+
     private static boolean isLocalNetworkV4(int a, int b, int c, int d) {
+        if (a == 0) return true;                                  // 0.0.0.0/8 ("this network")
         if (a == 10) return true;                                 // 10.0.0.0/8
         if (a == 172 && b >= 16 && b <= 31) return true;         // 172.16.0.0/12
         if (a == 192 && b == 168) return true;                    // 192.168.0.0/16

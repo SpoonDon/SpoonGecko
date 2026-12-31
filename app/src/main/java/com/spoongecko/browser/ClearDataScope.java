@@ -365,7 +365,7 @@ final class ClearDataScope {
                                              Consumer<TimeRange> onSelected) {
         final float density = ctx.getResources().getDisplayMetrics().density;
         final int gap = Math.round(6f * density);
-        final int chipH = Math.round(36f * density);
+        final int chipH = Math.round(48f * density);
 
         final LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);

@@ -60,6 +60,10 @@ public class LocalAddressTest {
         assertTrue(LocalAddress.needsLocalNetworkPermission("100.64.0.1"));
         assertTrue(LocalAddress.needsLocalNetworkPermission("224.0.0.1"));
         assertTrue(LocalAddress.needsLocalNetworkPermission("255.255.255.255"));
+        assertTrue(LocalAddress.needsLocalNetworkPermission("0.0.0.0"));
+        assertTrue(LocalAddress.needsLocalNetworkPermission("0.1.2.3"));
+        assertTrue(LocalAddress.needsLocalNetworkPermission("::"));
+        assertTrue(LocalAddress.needsLocalNetworkPermission("::ffff:0.0.0.0"));
         assertTrue(LocalAddress.needsLocalNetworkPermission("fe80::1"));
         assertTrue(LocalAddress.needsLocalNetworkPermission("fd00::1234"));
         assertTrue(LocalAddress.needsLocalNetworkPermission("ff02::1"));
@@ -79,10 +83,16 @@ public class LocalAddressTest {
     @Test
     public void isOverrideEligible_allowsIpsAndLocalNamesOnly() {
         assertTrue(LocalAddress.isOverrideEligible("192.168.1.1"));
+        assertTrue(LocalAddress.isOverrideEligible("10.0.0.1"));
+        assertTrue(LocalAddress.isOverrideEligible("127.0.0.1"));
+        assertTrue(LocalAddress.isOverrideEligible("::1"));
         assertTrue(LocalAddress.isOverrideEligible("router"));
         assertTrue(LocalAddress.isOverrideEligible("nas.lan"));
         assertTrue(LocalAddress.isOverrideEligible("dev.home.arpa"));
         assertTrue(LocalAddress.isOverrideEligible("app.internal"));
+        assertFalse(LocalAddress.isOverrideEligible("8.8.8.8"));
+        assertFalse(LocalAddress.isOverrideEligible("93.184.216.34"));
+        assertFalse(LocalAddress.isOverrideEligible("2606:4700:4700::1111"));
         assertFalse(LocalAddress.isOverrideEligible("google.com"));
         assertFalse(LocalAddress.isOverrideEligible("sub.example.org"));
         assertFalse(LocalAddress.isOverrideEligible(""));

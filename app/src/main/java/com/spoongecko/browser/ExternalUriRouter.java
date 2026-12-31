@@ -15,6 +15,7 @@ import org.mozilla.geckoview.GeckoResult;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -138,22 +139,7 @@ final class ExternalUriRouter {
                     return;
                 }
                 if (action == null) intent.setAction(Intent.ACTION_VIEW);
-                intent.setComponent(null);
-                intent.setSelector(null);
-                intent.setClipData(null);
-                intent.setSourceBounds(null);
-                intent.replaceExtras((Bundle) null);
-                final Set<String> categories = intent.getCategories();
-                if (categories != null && !categories.isEmpty()) {
-                    for (String c : new ArrayList<>(categories)) {
-                        intent.removeCategory(c);
-                    }
-                }
-                intent.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                sanitizeExternalIntent(intent, activity.getPackageName());
                 if (activity.getPackageName().equalsIgnoreCase(intent.getPackage())) {
                     if (explicitFallback != null) loadFallbackInTab(tab, explicitFallback);
                     else closeOrphanExternalTab(tab);
@@ -165,6 +151,7 @@ final class ExternalUriRouter {
                     else closeOrphanExternalTab(tab);
                     return;
                 }
+                intent.setDataAndType(dataUri, null);
                 String resolvedFallback = explicitFallback != null
                         ? explicitFallback
                         : buildMarketWebFallback(dataUri);
@@ -189,7 +176,9 @@ final class ExternalUriRouter {
                     if (fallbackUrl != null) {
                         loadFallbackInTab(tab, fallbackUrl);
                     } else {
-                        if (!ExternalAppOpener.launchPreparedIntent(activity, intent, null)) {
+                        if (mode != BrowserSettings.ExternalLinksMode.ALWAYS
+                                || isPrivate
+                                || !ExternalAppOpener.launchPreparedIntent(activity, intent, null)) {
                             Toast.makeText(activity, missingRes, Toast.LENGTH_LONG).show();
                         }
                         closeOrphanExternalTab(tab);
@@ -245,7 +234,9 @@ final class ExternalUriRouter {
                 if (marketWebFallback != null) {
                     loadFallbackInTab(tab, marketWebFallback);
                 } else {
-                    if (!ExternalAppOpener.launchPreparedIntent(activity, intent, null)) {
+                    if (mode != BrowserSettings.ExternalLinksMode.ALWAYS
+                            || isPrivate
+                            || !ExternalAppOpener.launchPreparedIntent(activity, intent, null)) {
                         Toast.makeText(activity, missingRes, Toast.LENGTH_LONG).show();
                     }
                     closeOrphanExternalTab(tab);
@@ -296,17 +287,77 @@ final class ExternalUriRouter {
         }
     }
 
+    static void sanitizeExternalIntent(Intent intent, String selfPackage) {
+        if (intent == null) return;
+        intent.setComponent(null);
+        intent.setSelector(null);
+        intent.setClipData(null);
+        intent.setSourceBounds(null);
+        intent.replaceExtras((Bundle) null);
+        final Set<String> categories = intent.getCategories();
+        if (categories != null && !categories.isEmpty()) {
+            for (String c : new ArrayList<>(categories)) {
+                intent.removeCategory(c);
+            }
+        }
+        intent.setFlags(0);
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        final Uri data = intent.getData();
+        intent.setDataAndType(data, null);
+        if (selfPackage != null && selfPackage.equalsIgnoreCase(intent.getPackage())) {
+            intent.setPackage(selfPackage);
+        }
+    }
+
     private static String buildMarketWebFallback(Uri parsed) {
         if (parsed == null || !"market".equalsIgnoreCase(parsed.getScheme())) return null;
         final String host = parsed.getHost();
-        final String query = parsed.getEncodedQuery();
-        if ("details".equalsIgnoreCase(host) && !TextUtils.isEmpty(query)) {
-            return "https://play.google.com/store/apps/details?" + query;
+        final String basePath;
+        final String requiredParam;
+        if ("details".equalsIgnoreCase(host)) {
+            basePath = "https://play.google.com/store/apps/details";
+            requiredParam = "id";
+        } else if ("search".equalsIgnoreCase(host)) {
+            basePath = "https://play.google.com/store/search";
+            requiredParam = "q";
+        } else {
+            return null;
         }
-        if ("search".equalsIgnoreCase(host) && !TextUtils.isEmpty(query)) {
-            return "https://play.google.com/store/search?" + query;
+        final String encodedQuery = parsed.getEncodedQuery();
+        if (TextUtils.isEmpty(encodedQuery)) return null;
+        final Uri.Builder builder = Uri.parse(basePath).buildUpon();
+        boolean hasRequired = false;
+        for (String part : encodedQuery.split("&")) {
+            if (part.isEmpty()) continue;
+            final int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            final String key = Uri.decode(part.substring(0, eq)).toLowerCase(Locale.ROOT);
+            if (!isAllowedMarketParam(key)) continue;
+            final String rawValue = part.substring(eq + 1).replace('+', ' ');
+            final String value = Uri.decode(rawValue);
+            if (value == null || value.isEmpty() || containsControlChar(value)) continue;
+            if (key.equals(requiredParam)) hasRequired = true;
+            builder.appendQueryParameter(key, value);
         }
-        return null;
+        return hasRequired ? builder.build().toString() : null;
+    }
+
+    private static boolean isAllowedMarketParam(String key) {
+        return "id".equals(key)
+                || "q".equals(key)
+                || "c".equals(key)
+                || "hl".equals(key)
+                || "gl".equals(key)
+                || "referrer".equals(key)
+                || "pcampaignid".equals(key);
+    }
+
+    private static boolean containsControlChar(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+        }
+        return false;
     }
 
     private void closeOrphanExternalTab(Tab tab) {

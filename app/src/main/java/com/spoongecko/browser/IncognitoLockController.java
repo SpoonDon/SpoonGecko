@@ -14,6 +14,9 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.lang.ref.WeakReference;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Coordinates optional session-level Incognito Lock (using system biometrics or
@@ -25,10 +28,14 @@ final class IncognitoLockController {
 
     private static boolean unlockedThisSession = false;
     private static boolean authInProgress = false;
+    private static boolean waitingForCredentialActivity = false;
+    private static boolean credentialActivityPaused = false;
     private static boolean callbacksRegistered = false;
-    private static int startedActivities = 0;
+    private static final Set<Activity> STARTED_ACTIVITIES =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static WeakReference<Activity> authActivityRef;
     private static CancellationSignal activeSignal;
+    private static Runnable pendingCredentialFailCallback;
 
     private IncognitoLockController() {}
 
@@ -40,16 +47,35 @@ final class IncognitoLockController {
 
             @Override
             public void onActivityStarted(Activity activity) {
-                startedActivities++;
+                if (activity != null) STARTED_ACTIVITIES.add(activity);
             }
 
-            @Override public void onActivityResumed(Activity activity) {}
-            @Override public void onActivityPaused(Activity activity) {}
+            @Override
+            public void onActivityResumed(Activity activity) {
+                if (activity == null) return;
+                final Activity owner = authActivityRef != null ? authActivityRef.get() : null;
+                if (waitingForCredentialActivity && credentialActivityPaused && owner == activity) {
+                    final Runnable failCb = pendingCredentialFailCallback;
+                    clearPendingAuthState();
+                    if (!activity.isFinishing() && !activity.isDestroyed() && failCb != null) {
+                        failCb.run();
+                    }
+                }
+            }
+
+            @Override
+            public void onActivityPaused(Activity activity) {
+                if (activity == null) return;
+                final Activity owner = authActivityRef != null ? authActivityRef.get() : null;
+                if (waitingForCredentialActivity && owner == activity) {
+                    credentialActivityPaused = true;
+                }
+            }
 
             @Override
             public void onActivityStopped(Activity activity) {
-                startedActivities = Math.max(0, startedActivities - 1);
-                if (startedActivities == 0 && !activity.isChangingConfigurations()) {
+                if (activity != null) STARTED_ACTIVITIES.remove(activity);
+                if (STARTED_ACTIVITIES.isEmpty() && activity != null && !activity.isChangingConfigurations()) {
                     lockIfBackgrounded(activity.getApplicationContext(), false);
                 }
             }
@@ -58,6 +84,7 @@ final class IncognitoLockController {
 
             @Override
             public void onActivityDestroyed(Activity activity) {
+                if (activity != null) STARTED_ACTIVITIES.remove(activity);
                 cancelPendingAuthIfOwnedBy(activity);
             }
         });
@@ -68,6 +95,9 @@ final class IncognitoLockController {
         activeSignal = null;
         authActivityRef = null;
         authInProgress = false;
+        waitingForCredentialActivity = false;
+        credentialActivityPaused = false;
+        pendingCredentialFailCallback = null;
         if (signal != null) {
             try {
                 if (!signal.isCanceled()) signal.cancel();
@@ -116,7 +146,11 @@ final class IncognitoLockController {
     }
 
     static void lockIfBackgrounded(Context ctx, boolean anyForegroundWindow) {
-        if (isAuthInProgress() || anyForegroundWindow || startedActivities > 0) return;
+        if (anyForegroundWindow || !STARTED_ACTIVITIES.isEmpty()) return;
+        if (isAuthInProgress()) {
+            if (waitingForCredentialActivity) return;
+            clearPendingAuthState();
+        }
         if (BrowserSettings.isLockIncognitoEnabled(ctx)) {
             unlockedThisSession = false;
             MediaPlaybackController.get().stallPrivateMedia();
@@ -127,9 +161,13 @@ final class IncognitoLockController {
 
     static boolean handleActivityResult(int requestCode, int resultCode) {
         if (requestCode != REQ_INCOGNITO_UNLOCK) return false;
+        final Activity owner = authActivityRef != null ? authActivityRef.get() : null;
+        final Runnable failCb = pendingCredentialFailCallback;
         clearPendingAuthState();
         if (resultCode == Activity.RESULT_OK) {
             unlockedThisSession = true;
+        } else if (failCb != null && owner != null && !owner.isFinishing() && !owner.isDestroyed()) {
+            failCb.run();
         }
         return true;
     }
@@ -245,6 +283,9 @@ final class IncognitoLockController {
             if (onFail != null) onFail.run();
             return;
         }
+        waitingForCredentialActivity = true;
+        credentialActivityPaused = false;
+        pendingCredentialFailCallback = onFail;
         try {
             activity.startActivityForResult(intent, REQ_INCOGNITO_UNLOCK);
         } catch (Exception e) {

@@ -155,6 +155,7 @@ public class BrowserSettingsAndRoutingTest {
     @Test
     public void httpsOnlyController_upgradesPublicHttpAndIsolatesExceptions() {
         assertTrue(HttpsOnlyController.isPublicHttpUrl("http://example.com/page"));
+        assertTrue(HttpsOnlyController.isPublicHttpUrl("http://93.184.216.34/"));
         assertFalse(HttpsOnlyController.isPublicHttpUrl("https://example.com/page"));
         assertFalse(HttpsOnlyController.isPublicHttpUrl("http://192.168.1.10/admin"));
         assertFalse(HttpsOnlyController.isPublicHttpUrl("http://localhost:8080/"));
@@ -181,6 +182,7 @@ public class BrowserSettingsAndRoutingTest {
         assertEquals("https://example.com/a?b=1", HttpsOnlyController.toHttps("http://example.com/a?b=1"));
         assertEquals("http://example.com/a?b=1", HttpsOnlyController.toHttp("https://example.com/a?b=1"));
         assertTrue(HttpsOnlyController.sameHost("https://EXAMPLE.com/1", "http://example.com:8080/2"));
+        assertTrue(HttpsOnlyController.sameHost("https://example.com/1", "example.com:8080"));
         assertFalse(HttpsOnlyController.sameHost("https://a.example", "https://b.example"));
 
         // Non-default port exceptions must not exempt the bare host or another port.
@@ -194,6 +196,16 @@ public class BrowserSettingsAndRoutingTest {
         assertEquals("[::1]:8080", HttpsOnlyController.extractExceptionKey("http://[::1]:8080/"));
         HttpsOnlyController.disallowHostForSession("http://example.com:8080/x", false);
         assertFalse(HttpsOnlyController.isHostAllowedForSession("example.com:8080", false));
+
+        // Session exception list stays bounded.
+        for (int i = 0; i < HttpsOnlyController.MAX_SESSION_EXCEPTIONS + 10; i++) {
+            HttpsOnlyController.allowHostForSession("host-" + i + ".example", false);
+        }
+        assertEquals(HttpsOnlyController.MAX_SESSION_EXCEPTIONS,
+                HttpsOnlyController.getAllowedHosts(false).size());
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("host-0.example", false));
+        assertTrue(HttpsOnlyController.isHostAllowedForSession(
+                "host-" + (HttpsOnlyController.MAX_SESSION_EXCEPTIONS + 9) + ".example", false));
     }
 
     @Test
@@ -208,9 +220,10 @@ public class BrowserSettingsAndRoutingTest {
         assertNull(ExternalUriRouter.safeHttpFallbackUrl("https://"));
 
         assertEquals("https://play.google.com/store/apps/details?id=com.example.app",
-                ExternalUriRouter.browserUrlForContextMenu("market://details?id=com.example.app"));
+                ExternalUriRouter.browserUrlForContextMenu("market://details?id=com.example.app&evil=1"));
         assertEquals("https://play.google.com/store/search?q=browser",
                 ExternalUriRouter.browserUrlForContextMenu("market://search?q=browser"));
+        assertNull(ExternalUriRouter.browserUrlForContextMenu("market://details?evil=1"));
         assertNull(ExternalUriRouter.browserUrlForContextMenu("market://unknown?x=1"));
         assertEquals("https://example.org",
                 ExternalUriRouter.browserUrlForContextMenu("https://example.org"));
@@ -219,6 +232,10 @@ public class BrowserSettingsAndRoutingTest {
         assertTrue(ExternalAppOpener.isBlockedExternalScheme("file"));
         assertTrue(ExternalAppOpener.isBlockedExternalScheme("content"));
         assertTrue(ExternalAppOpener.isBlockedExternalScheme("intent"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("jar"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("view-source"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("filesystem"));
+        assertTrue(ExternalAppOpener.isBlockedExternalScheme("chrome"));
         assertTrue(ExternalAppOpener.isBlockedExternalScheme(""));
         assertFalse(ExternalAppOpener.isBlockedExternalScheme("https"));
         assertFalse(ExternalAppOpener.isBlockedExternalScheme("magnet"));
@@ -226,10 +243,36 @@ public class BrowserSettingsAndRoutingTest {
         assertNotNull(ExternalAppOpener.parseSafeExternalUri("magnet:?xt=urn:btih:1234567890"));
         assertTrue(ExternalAppOpener.isMagnetUri(Uri.parse("magnet:?xt=urn:btih:1234567890")));
         assertNull(ExternalAppOpener.parseSafeExternalUri("data:text/html,hi"));
+        assertNull(ExternalAppOpener.parseSafeExternalUri("https://user:pass@example.com/"));
+        assertNull(ExternalAppOpener.parseSafeExternalUri("https://example.com/\nfoo"));
+        assertNull(ExternalAppOpener.parseSafeExternalUri("https://example.com/has space"));
         assertEquals("example.com", ExternalAppOpener.normalizeHost("https://EXAMPLE.com/path"));
         assertTrue(ExternalAppOpener.sameNavigationSite("m.example.com", "example.com"));
         assertFalse(ExternalAppOpener.sameNavigationSite("a.com", "b.com"));
         assertTrue(ExternalAppOpener.isAuthOrOAuthFlow("https://accounts.google.com/o/oauth2/auth", null));
+        assertTrue(ExternalAppOpener.isAuthOrOAuthFlow("https://example.com/oauth2/authorize", null));
+        assertFalse(ExternalAppOpener.isAuthOrOAuthFlow("https://accounts.evil.example/phish", null));
+        assertFalse(ExternalAppOpener.isAuthOrOAuthFlow("https://blog.example/posts/oauth/guide", null));
+
+        assertEquals("http://example.com:8080/login",
+                ExternalAppOpener.formatPreviewUrl(ctx, "http://example.com:8080/login",
+                        Uri.parse("http://example.com:8080/login")));
+        assertEquals("https://example.com/app",
+                ExternalAppOpener.formatPreviewUrl(ctx, "https://www.example.com:443/app",
+                        Uri.parse("https://www.example.com:443/app")));
+
+        final android.content.Intent dirty = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+        dirty.setDataAndType(Uri.parse("https://example.com/x"), "text/html");
+        dirty.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+                | android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        dirty.putExtra("evil", "1");
+        ExternalUriRouter.sanitizeExternalIntent(dirty, ctx.getPackageName());
+        assertEquals(0, dirty.getFlags());
+        assertNull(dirty.getType());
+        assertEquals(Uri.parse("https://example.com/x"), dirty.getData());
+        assertNull(dirty.getExtras());
+        assertTrue(dirty.hasCategory(android.content.Intent.CATEGORY_BROWSABLE));
     }
 
     @Test

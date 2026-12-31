@@ -89,7 +89,16 @@ final class IncognitoSessionHelper {
 
     private static void ensureChannel(Context ctx, NotificationManager nm) {
         final NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
-        if (existing != null) return;
+        if (existing != null) {
+            if (existing.getLockscreenVisibility() == Notification.VISIBILITY_SECRET
+                    || existing.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return;
+            }
+            try {
+                nm.deleteNotificationChannel(CHANNEL_ID);
+            } catch (RuntimeException ignored) {
+            }
+        }
         final NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 ctx.getString(R.string.incognito_notif_channel_name),

@@ -3,7 +3,8 @@ package com.spoongecko.browser;
 import android.content.Context;
 
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
@@ -13,10 +14,12 @@ import java.util.Set;
  */
 final class HttpsOnlyController {
 
+    static final int MAX_SESSION_EXCEPTIONS = 256;
+
     private static final Set<String> NORMAL_HTTP_ALLOW_HOSTS =
-            Collections.synchronizedSet(new HashSet<>());
+            Collections.synchronizedSet(new LinkedHashSet<>());
     private static final Set<String> PRIVATE_HTTP_ALLOW_HOSTS =
-            Collections.synchronizedSet(new HashSet<>());
+            Collections.synchronizedSet(new LinkedHashSet<>());
 
     private HttpsOnlyController() {}
 
@@ -47,8 +50,17 @@ final class HttpsOnlyController {
 
     static void allowHostForSession(String urlOrHost, boolean isPrivate) {
         final String key = extractExceptionKey(urlOrHost);
-        if (!key.isEmpty()) {
-            allowSet(isPrivate).add(key);
+        if (key.isEmpty()) return;
+        final Set<String> set = allowSet(isPrivate);
+        synchronized (set) {
+            set.remove(key);
+            while (set.size() >= MAX_SESSION_EXCEPTIONS) {
+                final Iterator<String> it = set.iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();
+            }
+            set.add(key);
         }
     }
 
@@ -138,10 +150,16 @@ final class HttpsOnlyController {
 
     static String extractNormalizedHost(String urlOrHost) {
         if (urlOrHost == null) return "";
-        if (urlOrHost.contains("://")) {
-            return normalizeHost(LocalAddress.hostOf(urlOrHost));
+        final String trimmed = urlOrHost.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.contains("://")) {
+            return normalizeHost(LocalAddress.hostOf(trimmed));
         }
-        return normalizeHost(urlOrHost);
+        final LocalAddress.Authority a = LocalAddress.parseAuthority(trimmed);
+        if (a != null) {
+            return normalizeHost(a.host);
+        }
+        return normalizeHost(trimmed);
     }
 
     private static String normalizeHost(String host) {
