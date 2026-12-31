@@ -5404,6 +5404,18 @@ public class MainActivity extends Activity
             uiHandler.removeCallbacks(pendingIncognitoUnlockPrompt);
             pendingIncognitoUnlockPrompt = null;
         }
+        if (pendingFlashGuardRemoval != null) {
+            uiHandler.removeCallbacks(pendingFlashGuardRemoval);
+            pendingFlashGuardRemoval = null;
+        }
+        if (pendingUpdateAutoCheck != null) {
+            uiHandler.removeCallbacks(pendingUpdateAutoCheck);
+            pendingUpdateAutoCheck = null;
+        }
+        if (pendingIncognitoUnlockPrompt != null) {
+            uiHandler.removeCallbacks(pendingIncognitoUnlockPrompt);
+            pendingIncognitoUnlockPrompt = null;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(

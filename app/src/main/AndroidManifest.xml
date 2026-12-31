@@ -33,6 +33,9 @@
     <!-- Optional tab keep-alive service and direct unrestricted-battery prompt. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Optional tab keep-alive service and direct unrestricted-battery prompt. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <queries>
         <intent>
@@ -262,6 +265,21 @@
         <!-- Handles the "Close all private tabs" action from the incognito notification. -->
         <receiver
             android:name=".IncognitoActionReceiver"
+            android:exported="false" />
+
+        <!-- Optional silent keep-alive service to prevent Android/OEMs from killing background tabs. -->
+        <service
+            android:name=".RamKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keep_browser_tabs_alive" />
+        </service>
+
+        <!-- Handles the "Turn off" action from the tab keep-alive notification. -->
+        <receiver
+            android:name=".RamKeepAliveService$ActionReceiver"
             android:exported="false" />
 
         <!-- Optional silent keep-alive service to prevent Android/OEMs from killing background tabs. -->

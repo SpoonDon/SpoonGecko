@@ -198,6 +198,8 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_ram_persistence).setOnClickListener(v -> pickRamPersistenceMode());
         wireSwitchRow(R.id.row_ram_keep_alive, switchRamKeepAlive, enabled ->
                 BrowserSettings.setRamKeepAliveServiceEnabled(this, enabled));
+        wireSwitchRow(R.id.row_ram_keep_alive, switchRamKeepAlive, enabled ->
+                BrowserSettings.setRamKeepAliveServiceEnabled(this, enabled));
 
         findViewById(R.id.row_translate_target).setOnClickListener(v ->
                 translateDialogs.showTargetLanguagePicker(this::refreshValues));
@@ -400,6 +402,11 @@ public class SettingsActivity extends Activity {
         }
         if (valRamPersistence != null) {
             valRamPersistence.setText(BrowserSettings.getRamPersistenceMode(this).displayName);
+        }
+        if (switchRamKeepAlive != null) {
+            setSwitchSilently(switchRamKeepAlive,
+                    BrowserSettings.isRamKeepAliveServiceEnabled(this),
+                    enabled -> BrowserSettings.setRamKeepAliveServiceEnabled(this, enabled));
         }
         if (switchRamKeepAlive != null) {
             setSwitchSilently(switchRamKeepAlive,
@@ -876,6 +883,16 @@ public class SettingsActivity extends Activity {
         return "To stop Android from killing open tabs when switching apps:\n"
                 + "\u2022 Open App info \u2192 App battery usage \u2192 choose Unrestricted.\n"
                 + "\u2022 Switch \"Keep tabs in RAM\" above to Keep tabs alive.";
+    }
+
+    private void requestIgnoreBatteryOptimizations() {
+        try {
+            final Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(direct);
+        } catch (Exception e) {
+            openBatteryOptimizationSettings();
+        }
     }
 
     private void requestIgnoreBatteryOptimizations() {

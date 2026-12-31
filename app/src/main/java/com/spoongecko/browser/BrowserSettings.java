@@ -37,6 +37,7 @@ final class BrowserSettings {
     private static final String KEY_EXTERNAL_LINKS_MODE = "pref_external_links_mode";
     private static final String KEY_RAM_PERSISTENCE_MODE = "pref_ram_persistence_mode";
     private static final String KEY_RAM_KEEP_ALIVE_SERVICE = "pref_ram_keep_alive_service";
+    private static final String KEY_RAM_KEEP_ALIVE_SERVICE = "pref_ram_keep_alive_service";
     private static final String KEY_AUTO_DOWNLOAD_LINKS = "pref_auto_download_links";
     private static final String KEY_PDF_VIEWER = "pref_pdf_viewer";
     private static final String KEY_PDF_HEADERS_FOOTERS = "pref_pdf_headers_footers";

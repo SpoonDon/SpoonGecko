@@ -75,6 +75,7 @@ public class PullToRefreshLayout extends FrameLayout {
     private boolean refreshing = false;
     private boolean wasReady = false;
     private Boolean lastStyledReady = null;
+    private Boolean lastStyledReady = null;
 
     private float downX;
     private float downY;
@@ -553,6 +554,15 @@ public class PullToRefreshLayout extends FrameLayout {
                     }
                 })
                 .start();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        main.removeCallbacks(refreshTimeoutTask);
+        if (indicatorPill != null) {
+            indicatorPill.animate().cancel();
+        }
+        super.onDetachedFromWindow();
     }
 
     @Override

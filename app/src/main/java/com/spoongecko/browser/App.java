@@ -176,6 +176,7 @@ public class App extends Application {
             });
             copyBtn.setOnClickListener(v -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (activity.isFinishing() || activity.isDestroyed()) return;
                 ClipboardManager cm = (ClipboardManager)
                         activity.getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {

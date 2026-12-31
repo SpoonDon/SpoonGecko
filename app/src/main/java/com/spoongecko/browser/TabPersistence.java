@@ -291,6 +291,28 @@ public final class TabPersistence {
         }
     }
 
+    /** Releases cached serialized SessionState JSON strings under memory pressure. */
+    public static void trimMemory() {
+        synchronized (SERIALIZE_LOCK) {
+            serialized = new IdentityHashMap<>();
+            secondarySerialized.clear();
+        }
+    }
+
+    /** Returns a cached serialized string for {@code state} if already written, avoiding UI-thread re-serialization. */
+    public static String getCachedStateString(GeckoSession.SessionState state) {
+        if (state == null) return null;
+        synchronized (SERIALIZE_LOCK) {
+            final String mainHit = serialized.get(state);
+            if (mainHit != null) return mainHit;
+            for (IdentityHashMap<GeckoSession.SessionState, String> map : secondarySerialized.values()) {
+                final String hit = map.get(state);
+                if (hit != null) return hit;
+            }
+            return null;
+        }
+    }
+
     /** Immediate save for a secondary window (BrowserWindowActivity). */
     public static void saveSecondary(Context ctx, String windowKey, TabManager tabManager) {
         if (windowKey == null || windowKey.isEmpty()) return;
