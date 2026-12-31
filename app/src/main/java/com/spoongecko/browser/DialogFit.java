@@ -201,7 +201,6 @@ final class DialogFit {
                       int maxWidthDp) {
         final Window w = dialog.getWindow();
         if (w == null) {
-            stop.run();
             return;
         }
         w.setLayout(cappedWidth(activity, widthFraction, maxWidthDp),
