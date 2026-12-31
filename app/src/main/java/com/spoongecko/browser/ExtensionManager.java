@@ -3,33 +3,23 @@ package com.spoongecko.browser;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Dialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.graphics.Outline;
-import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
 import android.view.Window;
-import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageButton;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -41,27 +31,19 @@ import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
 import org.json.JSONArray;
-import org.json.JSONObject;
 import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.ContentBlocking;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.GeckoSession;
-import org.mozilla.geckoview.GeckoSessionSettings;
-import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.WebExtension;
 import org.mozilla.geckoview.WebExtensionController;
 
 import java.io.File;
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -115,14 +97,9 @@ public final class ExtensionManager {
         void onOutcome(boolean allow);
     }
 
-    private static final Set<String> POPUP_BROWSER_SCHEMES = new HashSet<>(Arrays.asList(
-            "http", "https", "about", "data", "blob", "ws", "wss", "javascript",
-            "moz-extension", "extension"));
-
     private static final String PREFS_NAME = "spoongecko_prefs";
     private static final String KEY_AUTO_UPDATE = "ext_autoupdate";
     private static final String KEY_LAST_CHECK = "ext_last_check";
-    private static final String KEY_INSTALL_URLS = "ext_install_urls";
     private static final String KEY_GECKO_YAML_SIG = "gecko_yaml_sig";
     private static final String UNIQUE_WORK_NAME = "spoongecko-extension-updates";
     private static final long STARTUP_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
@@ -136,7 +113,7 @@ public final class ExtensionManager {
 
     private ExtensionManager() {}
 
-    private static final String DROP_HELPER_ID = "dragdrop@spoongecko.internal";
+    static final String DROP_HELPER_ID = "dragdrop@spoongecko.internal";
     private static final String DROP_HELPER_ASSET = "resource://android/assets/dragdrop/";
     static final String DROP_HELPER_PORT = "spoongeckoDrop";
 
@@ -153,6 +130,10 @@ public final class ExtensionManager {
     private final List<Listener> listeners = new ArrayList<>();
     private final Map<GeckoSession, WebExtension.MessageDelegate> dropDelegates = new WeakHashMap<>();
 
+    private final ExtensionBackup backup = new ExtensionBackup(this);
+    private final ExtensionToolbar toolbar = new ExtensionToolbar(this, main);
+    private final ExtensionSubscriptions subscriptions = new ExtensionSubscriptions(this, main);
+
     private Context appContext;
     private GeckoRuntime runtime;
     private WebExtensionController controller;
@@ -165,20 +146,7 @@ public final class ExtensionManager {
     private final List<UpdateSummaryCallback> pendingUpdateCallbacks = new ArrayList<>();
     private Host host;
     private Activity currentActivity;
-    private Activity pendingPopupActivity;
-    private final List<LinearLayout> toolbarContainers = new ArrayList<>();
     private GeckoSession activeSession;
-    private int toolbarGeneration = 0;
-
-    private Dialog activePopupDialog;
-    private GeckoSession activePopupSession;
-    private String activePopupExtensionId;
-
-    /** [EXTMENU] The list of active extensions opened by the toolbar's extensions button (null when closed). */
-    private PopupWindow extensionMenu;
-    /** [EXTMENU] The rows inside {@link #extensionMenu}, kept so an open list can follow changes. */
-    private LinearLayout extensionMenuRows;
-    private Runnable extensionMenuRelayout;
 
     // ------------------------------------------------------------------
     // Runtime
@@ -477,7 +445,7 @@ public final class ExtensionManager {
         }
     }
 
-    private void attachDelegates(WebExtension ext) {
+    void attachDelegates(WebExtension ext) {
         if (ext == null) return;
         try {
             ext.setTabDelegate(tabDelegate);
@@ -550,7 +518,7 @@ public final class ExtensionManager {
         if (allowAboutBlank && "about:blank".equalsIgnoreCase(trimmed)) {
             return true;
         }
-        final String scheme = uriScheme(trimmed);
+        final String scheme = ExtensionToolbar.uriScheme(trimmed);
         if (scheme == null) return false;
         if ("https".equals(scheme) || "http".equals(scheme)) {
             final Uri parsed = Uri.parse(trimmed);
@@ -569,7 +537,7 @@ public final class ExtensionManager {
         return false;
     }
 
-    private static String normalizeHttpsInstallUrl(String url) {
+    static String normalizeHttpsInstallUrl(String url) {
         if (url == null) return null;
         String trimmed = url.trim();
         if (trimmed.regionMatches(true, 0, "http://addons.mozilla.org/", 0, 26)) {
@@ -616,7 +584,7 @@ public final class ExtensionManager {
         controller.install(target, WebExtensionController.INSTALLATION_METHOD_MANAGER)
                 .accept(ext -> {
                     if (ext != null) {
-                        recordInstallUrl(ext.id, target);
+                        backup.recordInstallUrl(ext.id, target);
                         attachDelegates(ext);
                     }
                     if (onDone != null) onDone.accept(ext);
@@ -898,186 +866,22 @@ public final class ExtensionManager {
     }
 
     // ------------------------------------------------------------------
-    // Backup / restore
+    // Backup / restore (delegated to ExtensionBackup)
     // ------------------------------------------------------------------
 
     /** Serialises the installed set (id, name, version, url, enabled) to JSON. */
     public String buildBackupJson() {
-        try {
-            final JSONObject urlMap = readInstallUrlMap();
-            JSONArray arr = new JSONArray();
-            for (WebExtension ext : installed.values()) {
-                if (ext.isBuiltIn) continue;
-                JSONObject o = new JSONObject();
-                o.put("id", ext.id);
-                o.put("name", displayName(ext));
-                o.put("version", ext.metaData != null && ext.metaData.version != null
-                        ? ext.metaData.version : "");
-                o.put("enabled", ext.metaData == null || ext.metaData.enabled);
-                String url = getInstallUrl(ext, urlMap);
-                o.put("url", url != null ? url : "");
-                arr.put(o);
-            }
-            JSONObject root = new JSONObject();
-            root.put("app", "SpoonGecko");
-            root.put("format", 1);
-            root.put("created", System.currentTimeMillis());
-            root.put("extensions", arr);
-            return root.toString(2);
-        } catch (Exception e) {
-            Log.w(TAG, "buildBackup failed", e);
-            return null;
-        }
-    }
-
-    private JSONObject readInstallUrlMap() {
-        if (appContext == null) return null;
-        try {
-            return new JSONObject(prefs().getString(KEY_INSTALL_URLS, "{}"));
-        } catch (Exception ignored) {
-            return null;
-        }
+        return backup.buildBackupJson(installed);
     }
 
     /** Where to re-download this extension from (recorded URL first, then AMO). */
     public String getInstallUrl(WebExtension ext) {
-        return getInstallUrl(ext, readInstallUrlMap());
-    }
-
-    private static String getInstallUrl(WebExtension ext, JSONObject map) {
-        if (ext == null) return null;
-        if (map != null && ext.id != null) {
-            final String recorded = normalizeHttpsInstallUrl(map.optString(ext.id, ""));
-            if (recorded != null) return recorded;
-        }
-        if (ext.metaData != null) {
-            return normalizeHttpsInstallUrl(ext.metaData.downloadUrl);
-        }
-        return null;
-    }
-
-    private void recordInstallUrl(String id, String url) {
-        final String safeUrl = normalizeHttpsInstallUrl(url);
-        if (id == null || safeUrl == null) return;  // file:// and non-HTTPS URLs are not portable
-        try {
-            JSONObject map = new JSONObject(prefs().getString(KEY_INSTALL_URLS, "{}"));
-            map.put(id, safeUrl);
-            prefs().edit().putString(KEY_INSTALL_URLS, map.toString()).apply();
-        } catch (Exception e) {
-            Log.w(TAG, "recordInstallUrl failed", e);
-        }
-    }
-
-    private void removeInstallUrl(String id) {
-        if (id == null || appContext == null) return;
-        try {
-            final SharedPreferences sp = prefs();
-            final String raw = sp.getString(KEY_INSTALL_URLS, null);
-            if (raw == null || raw.isEmpty()) return;
-            final JSONObject map = new JSONObject(raw);
-            if (map.has(id)) {
-                map.remove(id);
-                sp.edit().putString(KEY_INSTALL_URLS, map.toString()).apply();
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "removeInstallUrl failed", e);
-        }
+        return backup.getInstallUrl(ext);
     }
 
     /** Reinstalls the extensions from a backup, restoring the enabled state. */
     public void restoreFromBackup(final JSONArray entries, final RestoreSummaryCallback callback) {
-        if (entries == null) {
-            if (callback != null) callback.onRestoreFinished(0, 0, "");
-            return;
-        }
-        final WebExtensionController c = controller;
-        if (c == null) {
-            if (callback != null) callback.onRestoreFinished(0, 0, "Extensions not initialised");
-            return;
-        }
-        c.list().accept(extensions -> {
-            if (extensions != null) {
-                installed.clear();
-                for (WebExtension ext : extensions) {
-                    if (ext == null) continue;
-                    if (DROP_HELPER_ID.equals(ext.id)) {
-                        dropHelperExtension = ext;
-                        continue;
-                    }
-                    installed.put(ext.id, ext);
-                    if (!ext.isBuiltIn) {
-                        attachDelegates(ext);
-                    }
-                }
-                pruneRemovedExtensionActions();
-            }
-            restoreNext(entries, 0, 0, 0, "", callback);
-        }, error -> {
-            Log.w(TAG, "listing extensions before restore failed", error);
-            restoreNext(entries, 0, 0, 0, "", callback);
-        });
-    }
-
-    private void restoreNext(final JSONArray entries, final int index, final int restored,
-                             final int failed, final String failures,
-                             final RestoreSummaryCallback callback) {
-        if (index >= entries.length()) {
-            refresh();
-            if (callback != null) callback.onRestoreFinished(restored, failed, failures.trim());
-            return;
-        }
-        final WebExtensionController c = controller;
-        if (c == null) {
-            if (callback != null) {
-                callback.onRestoreFinished(restored, failed + (entries.length() - index),
-                        (failures + "Extensions not initialised").trim());
-            }
-            return;
-        }
-        JSONObject o = entries.optJSONObject(index);
-        if (o == null) {
-            restoreNext(entries, index + 1, restored, failed, failures, callback);
-            return;
-        }
-        final String id = o.optString("id", "");
-        final String url = normalizeHttpsInstallUrl(o.optString("url", ""));
-        final boolean wantEnabled = o.optBoolean("enabled", true);
-        final String name = o.optString("name", id);
-
-        WebExtension existing = !id.isEmpty() ? installed.get(id) : null;
-        if (existing != null) {
-            boolean isEnabled = existing.metaData == null || existing.metaData.enabled;
-            if (isEnabled != wantEnabled) {
-                setExtensionEnabled(existing, wantEnabled, updated ->
-                        restoreNext(entries, index + 1, restored + 1, failed, failures, callback));
-            } else {
-                restoreNext(entries, index + 1, restored + 1, failed, failures, callback);
-            }
-            return;
-        }
-        if (url == null) {
-            restoreNext(entries, index + 1, restored, failed + 1,
-                    failures + name + ": invalid or insecure download URL\n", callback);
-            return;
-        }
-        c.install(url, WebExtensionController.INSTALLATION_METHOD_MANAGER)
-                .accept(ext -> {
-                    if (ext != null) {
-                        recordInstallUrl(ext.id, url);
-                        attachDelegates(ext);
-                        installed.put(ext.id, ext);
-                        if (!wantEnabled) {
-                            setExtensionEnabled(ext, false, updated ->
-                                    restoreNext(entries, index + 1, restored + 1, failed, failures, callback));
-                            return;
-                        }
-                        restoreNext(entries, index + 1, restored + 1, failed, failures, callback);
-                    } else {
-                        restoreNext(entries, index + 1, restored, failed + 1,
-                                failures + name + ": install returned no extension\n", callback);
-                    }
-                }, error -> restoreNext(entries, index + 1, restored, failed + 1,
-                        failures + name + ": " + installErrorText(error) + "\n", callback));
+        backup.restoreFromBackup(installed, entries, callback);
     }
 
     // ------------------------------------------------------------------
@@ -1339,20 +1143,13 @@ public final class ExtensionManager {
         @Override
         public GeckoResult<GeckoSession> onTogglePopup(WebExtension extension,
                                                        WebExtension.Action action) {
-            if (extension != null
-                    && activePopupDialog != null
-                    && activePopupDialog.isShowing()
-                    && extension.id.equals(activePopupExtensionId)) {
-                dismissActiveActionPopup();
-                return null;
-            }
-            return openActionPopup(extension, action);
+            return toolbar.toggleActionPopup(extension, action);
         }
 
         @Override
         public GeckoResult<GeckoSession> onOpenPopup(WebExtension extension,
                                                      WebExtension.Action action) {
-            return openActionPopup(extension, action);
+            return toolbar.openActionPopup(extension, action);
         }
     };
 
@@ -1470,7 +1267,7 @@ public final class ExtensionManager {
     private void removeExtensionState(String id) {
         if (id == null) return;
         installed.remove(id);
-        removeInstallUrl(id);
+        backup.removeInstallUrl(id);
         toolbarActions.remove(id);
         defaultBrowserActions.remove(id);
         defaultPageActions.remove(id);
@@ -1480,12 +1277,10 @@ public final class ExtensionManager {
         for (Map<String, WebExtension.Action> map : sessionPageActions.values()) {
             if (map != null) map.remove(id);
         }
-        if (id.equals(activePopupExtensionId)) {
-            dismissActiveActionPopup();
-        }
+        toolbar.dismissPopupIfMatching(id);
     }
 
-    private void pruneRemovedExtensionActions() {
+    void pruneRemovedExtensionActions() {
         defaultBrowserActions.keySet().retainAll(installed.keySet());
         defaultPageActions.keySet().retainAll(installed.keySet());
         for (Map<String, WebExtension.Action> map : sessionBrowserActions.values()) {
@@ -1533,612 +1328,23 @@ public final class ExtensionManager {
     }
 
     // ------------------------------------------------------------------
-    // Toolbar
+    // Toolbar (delegated to ExtensionToolbar)
     // ------------------------------------------------------------------
 
     public void registerToolbar(LinearLayout container) {
-        if (container == null) return;
-        pruneToolbarContainers();
-        if (!toolbarContainers.contains(container)) {
-            toolbarContainers.add(container);
-        }
+        toolbar.registerToolbar(container);
     }
 
     public void attachToolbar(LinearLayout container) {
-        if (container == null) return;
-        registerToolbar(container);
-        rebuildToolbar();
+        toolbar.attachToolbar(container);
     }
 
-    private void pruneToolbarContainers() {
-        for (int i = toolbarContainers.size() - 1; i >= 0; i--) {
-            final LinearLayout c = toolbarContainers.get(i);
-            final Activity a = c == null ? null : findActivity(c.getContext());
-            if (c == null || (a != null && !isUiAvailable(a))) {
-                toolbarContainers.remove(i);
-            }
-        }
-    }
-
-    /**
-     * [EXTMENU] The toolbar shows ONE extensions button (the puzzle-piece icon) instead of one
-     * button per extension, so any number of extensions takes the room of a single button. It
-     * opens a list of the active extensions (see toggleExtensionMenu). With no active extension
-     * the button is hidden, as the old row of buttons was.
-     */
     private void rebuildToolbar() {
-        if (toolbarContainers.isEmpty()) return;
-        runOnMain(() -> {
-            pruneToolbarContainers();
-            if (toolbarContainers.isEmpty()) return;
-            final int generation = ++toolbarGeneration;
-            final boolean hasActions = !activeToolbarActions().isEmpty();
-            if (!hasActions) {
-                dismissExtensionMenu();
-            }
-            for (LinearLayout container : new ArrayList<>(toolbarContainers)) {
-                try {
-                    final Context c = container.getContext();
-                    if (!hasActions) {
-                        if (container.getChildCount() > 0) {
-                            container.removeAllViews();
-                        }
-                        if (container.getVisibility() != View.GONE) {
-                            container.setVisibility(View.GONE);
-                        }
-                        continue;
-                    }
-                    if (container.getChildCount() == 1 && container.getChildAt(0) instanceof ImageButton) {
-                        if (container.getVisibility() != View.VISIBLE) {
-                            container.setVisibility(View.VISIBLE);
-                        }
-                        continue;
-                    }
-                    container.removeAllViews();
-                    final ImageButton button = new ImageButton(c);
-                    button.setBackgroundResource(R.drawable.bg_glass_button);
-                    button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    button.setPadding(dp(c, 12), dp(c, 12), dp(c, 12), dp(c, 12));
-                    button.setMinimumWidth(dp(c, 48));
-                    button.setMinimumHeight(dp(c, 48));
-                    button.setContentDescription("Extensions");
-                    button.setImageResource(R.drawable.ic_extension);
-                    button.setOnClickListener(v -> toggleExtensionMenu(v));
-                    container.addView(button, new LinearLayout.LayoutParams(
-                            dp(c, 48),
-                            dp(c, 48)));
-                    if (container.getVisibility() != View.VISIBLE) {
-                        container.setVisibility(View.VISIBLE);
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "rebuildToolbar failed", e);
-                }
-            }
-            // A list that is open while an extension changes (new icon, extension turned
-            // off ...) follows the change instead of showing stale rows.
-            if (hasActions && extensionMenu != null && extensionMenu.isShowing() && extensionMenuRows != null) {
-                fillExtensionMenu(extensionMenuRows, extensionMenuRows.getContext(), generation);
-                if (extensionMenuRelayout != null) extensionMenuRelayout.run();
-            }
-        });
-    }
-
-    /** [EXTMENU] The toolbar actions that are shown: those of extensions that are not turned off. */
-    private List<Map.Entry<String, WebExtension.Action>> activeToolbarActions() {
-        final List<Map.Entry<String, WebExtension.Action>> out = new ArrayList<>();
-        for (Map.Entry<String, WebExtension.Action> entry : toolbarActions.entrySet()) {
-            if (entry.getValue() == null) continue;
-            WebExtension ext = installed.get(entry.getKey());
-            if (ext != null && ext.metaData != null && !ext.metaData.enabled) continue;
-            out.add(entry);
-        }
-        return out;
-    }
-
-    /** [EXTMENU] Opens (or closes) the list of active extensions under the extensions button. */
-    private void toggleExtensionMenu(View anchor) {
-        if (extensionMenu != null && extensionMenu.isShowing()) {
-            dismissExtensionMenu();
-            return;
-        }
-        final Context c = anchor.getContext();
-        final Activity owner = findActivity(c);
-        if (owner instanceof MainActivity) {
-            ((MainActivity) owner).ensureActiveForPopup();
-        } else if (isUiAvailable(owner)) {
-            currentActivity = owner;
-        }
-        final int pad = dp(c, 6);
-        final FrameLayout card = new FrameLayout(c);
-        card.setBackgroundResource(R.drawable.bg_glass_dialog);
-        card.setPadding(pad, pad, pad, pad);
-        card.setClipToOutline(true);
-
-        final ScrollView scroll = new ScrollView(c);
-        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        scroll.setVerticalScrollBarEnabled(false);
-        final int innerRadius = dp(c, 14);
-        scroll.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), innerRadius);
-            }
-        });
-        scroll.setClipToOutline(true);
-
-        final LinearLayout rows = new LinearLayout(c);
-        rows.setOrientation(LinearLayout.VERTICAL);
-        fillExtensionMenu(rows, c, toolbarGeneration);
-        if (rows.getChildCount() == 0) return;
-
-        scroll.addView(rows, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(scroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        final PopupWindow popup = new PopupWindow(card, dp(c, 260),
-                ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setOutsideTouchable(true);
-        popup.setElevation(dp(c, 8));
-        popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-        extensionMenu = popup;
-        extensionMenuRows = rows;
-
-        final int[] lastPlacement = {-1, -1, -1, -1};
-        final Runnable computeAndApply = () -> {
-            if (!anchor.isAttachedToWindow()) return;
-            if (owner != null && (owner.isFinishing() || owner.isDestroyed())) return;
-            final int windowW = owner != null ? DialogFit.windowWidth(owner)
-                    : c.getResources().getDisplayMetrics().widthPixels;
-            final int windowH = owner != null ? DialogFit.windowHeight(owner)
-                    : c.getResources().getDisplayMetrics().heightPixels;
-            final Rect visible = owner != null ? DialogFit.visibleBounds(owner)
-                    : new Rect(0, 0, windowW, windowH);
-            final int safeLeft = Math.max(dp(c, 8), visible.left + dp(c, 8));
-            final int safeRight = Math.min(windowW - dp(c, 8), visible.right - dp(c, 8));
-            final int safeTop = Math.max(dp(c, 16), visible.top + dp(c, 8));
-            final int safeBottom = Math.min(windowH - dp(c, 16), visible.bottom - dp(c, 8));
-
-            final int width = Math.min(dp(c, 260),
-                    Math.max(dp(c, 120), Math.min((int) (windowW * 0.92f), safeRight - safeLeft)));
-            final int contentW = Math.max(dp(c, 60), width - pad * 2);
-            rows.measure(
-                    View.MeasureSpec.makeMeasureSpec(contentW, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            final int wanted = rows.getMeasuredHeight() + pad * 2;
-
-            final int[] anchorInWindow = new int[2];
-            anchor.getLocationInWindow(anchorInWindow);
-            final int spaceBelow = Math.max(0,
-                    safeBottom - (anchorInWindow[1] + anchor.getHeight() + dp(c, 8)));
-            final int spaceAbove = Math.max(0, anchorInWindow[1] - dp(c, 8) - safeTop);
-            final boolean openAbove = spaceBelow < Math.min(wanted, dp(c, 160))
-                    && spaceAbove > spaceBelow;
-            final int available = Math.max(dp(c, 48), openAbove ? spaceAbove : spaceBelow);
-            final int popupH = Math.min(wanted, available);
-
-            final int x = Math.max(safeLeft, Math.min(safeRight - width,
-                    anchorInWindow[0] + anchor.getWidth() - width));
-            final int y = openAbove
-                    ? Math.max(safeTop, anchorInWindow[1] - popupH - dp(c, 8))
-                    : Math.max(safeTop, Math.min(safeBottom - popupH,
-                            anchorInWindow[1] + anchor.getHeight() + dp(c, 8)));
-
-            if (popupH >= wanted && scroll.getScrollY() != 0) {
-                scroll.scrollTo(0, 0);
-            }
-
-            try {
-                if (!popup.isShowing()) {
-                    lastPlacement[0] = x;
-                    lastPlacement[1] = y;
-                    lastPlacement[2] = width;
-                    lastPlacement[3] = popupH;
-                    popup.setWidth(width);
-                    popup.setHeight(popupH);
-                    popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, x, y);
-                } else if (x != lastPlacement[0] || y != lastPlacement[1]
-                        || width != lastPlacement[2] || popupH != lastPlacement[3]) {
-                    lastPlacement[0] = x;
-                    lastPlacement[1] = y;
-                    lastPlacement[2] = width;
-                    lastPlacement[3] = popupH;
-                    popup.update(x, y, width, popupH);
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "could not show the extensions list", e);
-                dismissExtensionMenu();
-            }
-        };
-
-        extensionMenuRelayout = computeAndApply;
-        computeAndApply.run();
-        if (!popup.isShowing()) {
-            dismissExtensionMenu();
-            return;
-        }
-
-        final Runnable stopResizeWatch = owner != null
-                ? DialogFit.watch(owner, computeAndApply) : null;
-        final Runnable stopAnchorWatch = DialogFit.watchAnchor(anchor, computeAndApply);
-        popup.setOnDismissListener(() -> {
-            if (stopResizeWatch != null) stopResizeWatch.run();
-            stopAnchorWatch.run();
-            if (extensionMenu == popup) {
-                extensionMenu = null;
-                extensionMenuRows = null;
-                extensionMenuRelayout = null;
-            }
-        });
-    }
-
-    /** [EXTMENU] (Re)builds the rows of the list: icon + name of every active extension. */
-    private void fillExtensionMenu(LinearLayout rows, Context c, int generation) {
-        rows.removeAllViews();
-        for (Map.Entry<String, WebExtension.Action> entry : activeToolbarActions()) {
-            final View row = extensionMenuRow(c, installed.get(entry.getKey()),
-                    entry.getValue(), generation);
-            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = dp(c, 2);
-            lp.bottomMargin = dp(c, 2);
-            rows.addView(row, lp);
-        }
-    }
-
-    /** [EXTMENU] One row of the list. Tapping it does what the old toolbar button did. */
-    private View extensionMenuRow(Context c, WebExtension ext, final WebExtension.Action action,
-                                  final int generation) {
-        final LinearLayout row = new LinearLayout(c);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(c, 48));
-        row.setPadding(dp(c, 12), dp(c, 10), dp(c, 14), dp(c, 10));
-        row.setBackgroundResource(R.drawable.bg_glass_menu_item);
-        row.setContentDescription(extensionLabel(ext, action));
-        final boolean actionEnabled = !Boolean.FALSE.equals(action.enabled);
-        row.setClickable(actionEnabled);
-        row.setFocusable(actionEnabled);
-        row.setEnabled(actionEnabled);
-        row.setAlpha(actionEnabled ? 1f : 0.4f);
-
-        final ImageView icon = new ImageView(c);
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        icon.setImageResource(R.drawable.ic_extension);
-        row.addView(icon, new LinearLayout.LayoutParams(dp(c, 28), dp(c, 28)));
-        if (action.icon != null) {
-            action.icon.getBitmap(48).accept(bitmap -> main.post(() -> {
-                if (bitmap != null && generation == toolbarGeneration) {
-                    icon.setImageBitmap(bitmap);
-                }
-            }));
-        }
-
-        final TextView label = new TextView(c);
-        label.setText(extensionLabel(ext, action));
-        label.setTextColor(0xFFFFFFFF);
-        label.setTextSize(14);
-        label.setTypeface(label.getTypeface(), Typeface.BOLD);
-        label.setSingleLine(true);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.setMarginStart(dp(c, 12));
-        row.addView(label, lp);
-
-        if (action.badgeText != null && !action.badgeText.isEmpty()) {
-            final TextView badge = new TextView(c);
-            badge.setText(action.badgeText);
-            badge.setTextSize(11);
-            badge.setSingleLine(true);
-            badge.setPadding(dp(c, 6), dp(c, 2), dp(c, 6), dp(c, 2));
-            badge.setTextColor(action.badgeTextColor != null ? action.badgeTextColor : 0xFFFFFFFF);
-            final android.graphics.drawable.GradientDrawable bg =
-                    new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(dp(c, 8));
-            bg.setColor(action.badgeBackgroundColor != null
-                    ? action.badgeBackgroundColor : 0xFF4A90E2);
-            badge.setBackground(bg);
-            final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            blp.setMarginStart(dp(c, 8));
-            row.addView(badge, blp);
-        }
-
-        if (actionEnabled) {
-            row.setOnClickListener(v -> {
-                final Activity owner = findActivity(c);
-                if (owner instanceof MainActivity) {
-                    ((MainActivity) owner).ensureActiveForPopup();
-                } else if (isUiAvailable(owner)) {
-                    currentActivity = owner;
-                }
-                if (isUiAvailable(owner)) {
-                    pendingPopupActivity = owner;
-                    main.post(() -> {
-                        if (pendingPopupActivity == owner) pendingPopupActivity = null;
-                    });
-                }
-                dismissExtensionMenu();
-                try {
-                    action.click();   // opens the popup via onTogglePopup if defined
-                } catch (Exception e) {
-                    Log.w(TAG, "action click failed", e);
-                }
-            });
-        }
-        return row;
-    }
-
-    /** [EXTMENU] The name shown for an extension in the list. */
-    private static String extensionLabel(WebExtension ext, WebExtension.Action action) {
-        if (ext != null) return displayName(ext);
-        if (action != null && action.title != null && !action.title.isEmpty()) return action.title;
-        return "Extension";
+        toolbar.rebuildToolbar();
     }
 
     public void dismissExtensionMenu() {
-        final PopupWindow p = extensionMenu;
-        extensionMenu = null;
-        extensionMenuRows = null;
-        extensionMenuRelayout = null;
-        if (p != null) {
-            try { p.dismiss(); } catch (Exception ignored) {}
-        }
-    }
-
-    private void dismissActiveActionPopup() {
-        final Dialog d = activePopupDialog;
-        activePopupDialog = null;
-        activePopupSession = null;
-        activePopupExtensionId = null;
-        if (d != null) {
-            try { if (d.isShowing()) d.dismiss(); } catch (Exception ignored) {}
-        }
-    }
-
-    /**
-     * Popup display follows GeckoView's contract: the embedder supplies an
-     * already-open GeckoSession; GeckoView then calls loadUri(popupUri) on it.
-     */
-    private GeckoResult<GeckoSession> openActionPopup(WebExtension extension,
-                                                      WebExtension.Action action) {
-        Activity candidate = pendingPopupActivity;
-        pendingPopupActivity = null;
-        if (!isUiAvailable(candidate)) {
-            candidate = currentActivity;
-        }
-        if (!isUiAvailable(candidate) && host instanceof Activity) {
-            candidate = (Activity) host;
-        }
-        if (!isUiAvailable(candidate)) {
-            candidate = MainActivity.getTopActiveWindow();
-        }
-        final Activity activity = candidate;
-        if (!isUiAvailable(activity) || runtime == null) return null;
-        dismissActiveActionPopup();
-        GeckoSession popupSession = null;
-        GeckoView surface = null;
-        try {
-            final boolean tpEnabled =
-                    BrowserSettings.getTrackingLevel(activity) != BrowserSettings.TrackingLevel.OFF;
-            final boolean isPrivate = isActiveContextPrivate();
-            popupSession = new GeckoSession(
-                    new GeckoSessionSettings.Builder()
-                            .usePrivateMode(isPrivate)
-                            .useTrackingProtection(tpEnabled)
-                            .build());
-            final Dialog dialog = new Dialog(activity);
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-            attachPopupDelegates(activity, popupSession, dialog, isPrivate);
-
-            surface = new GeckoView(activity);
-            surface.setBackgroundColor(Color.TRANSPARENT);
-            dialog.setContentView(surface);
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            }
-
-            final GeckoSession sessionRef = popupSession;
-            final GeckoView surfaceRef = surface;
-            activePopupDialog = dialog;
-            activePopupSession = sessionRef;
-            activePopupExtensionId = extension != null ? extension.id : null;
-
-            surfaceRef.setSession(sessionRef);
-            sessionRef.open(runtime);
-            // [RESIZE] 340dp x 420dp, but never more than 90% of the app window, and worked out
-            // again if the window is resized while the popup is open.
-            fitActionPopup(activity, dialog);
-            DialogFit.followResize(activity, dialog, () -> fitActionPopup(activity, dialog));
-            dialog.show();
-            // [P3] One tracker owns the dismiss event: releases the view, closes the popup
-            // session, AND removes the dialog from dialogsByActivity.
-            trackDialog(activity, dialog, () -> {
-                if (activePopupDialog == dialog) {
-                    activePopupDialog = null;
-                    activePopupSession = null;
-                    activePopupExtensionId = null;
-                }
-                try { surfaceRef.releaseSession(); } catch (Exception ignored) {}
-                try { sessionRef.close(); } catch (Exception ignored) {}
-            });
-            return GeckoResult.fromValue(sessionRef);
-        } catch (Exception e) {
-            Log.w(TAG, "could not open extension popup", e);
-            dismissActiveActionPopup();
-            if (surface != null) {
-                try { surface.releaseSession(); } catch (Exception ignored) {}
-            }
-            if (popupSession != null) {
-                try { popupSession.close(); } catch (Exception ignored) {}
-            }
-            return null;
-        }
-    }
-
-    private void attachPopupDelegates(final Activity activity,
-                                      final GeckoSession popupSession,
-                                      final Dialog dialog,
-                                      final boolean isPrivate) {
-        if (activity instanceof MainActivity) {
-            final MainActivity mainAct = (MainActivity) activity;
-            final BrowserPrompts prompts = mainAct.getPrompts();
-            if (prompts != null) popupSession.setPromptDelegate(prompts);
-            popupSession.setPrintDelegate(PdfSupport.createPrintDelegate(
-                    activity, runtime, new PdfSupport.TabInfoProvider() {
-                        @Override public String getTitle() { return "Extension"; }
-                        @Override public String getUrl() { return null; }
-                        @Override public boolean isPrivate() { return isPrivate; }
-                    }));
-            popupSession.setSelectionActionDelegate(
-                    new SearchSelectionDelegate(activity, text -> {
-                        final String searchUrl = BrowserSettings.searchUrlForQuery(activity, text);
-                        if (activity instanceof Host) {
-                            ((Host) activity).openExtensionTab(searchUrl, true);
-                        } else {
-                            openInBrowserTab(searchUrl);
-                        }
-                    }));
-            popupSession.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
-                @Override
-                public void onAndroidPermissionsRequest(
-                        GeckoSession session, String[] permissions, Callback callback) {
-                    mainAct.requestAndroidPermissions(permissions, callback);
-                }
-
-                @Override
-                public GeckoResult<Integer> onContentPermissionRequest(
-                        GeckoSession session, ContentPermission perm) {
-                    if (perm == null) {
-                        return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
-                    }
-                    final GeckoResult<Integer> res = new GeckoResult<>();
-                    main.post(() -> mainAct.showContentPermissionDialog(perm.uri, perm.permission, res));
-                    return res;
-                }
-
-                @Override
-                public void onMediaPermissionRequest(
-                        GeckoSession session, String uri, MediaSource[] video,
-                        MediaSource[] audio, MediaCallback callback) {
-                    main.post(() -> mainAct.showMediaPermissionDialog(uri, video, audio, callback));
-                }
-            });
-        }
-
-        popupSession.setContentDelegate(new GeckoSession.ContentDelegate() {
-            @Override
-            public void onCloseRequest(GeckoSession session) {
-                main.post(() -> {
-                    try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
-                });
-            }
-
-            @Override
-            public void onExternalResponse(GeckoSession session, org.mozilla.geckoview.WebResponse response) {
-                if (response == null) return;
-                main.post(() -> {
-                    final Context ctx = appContext != null ? appContext : activity.getApplicationContext();
-                    if (ctx != null) {
-                        try {
-                            DownloadEngine.get(ctx).enqueue(runtime,
-                                    DownloadEngine.requestFromResponse(response, null, isPrivate));
-                        } catch (Exception e) {
-                            Log.w(TAG, "popup external download failed", e);
-                        }
-                    }
-                });
-            }
-
-            @Override
-            public void onCrash(GeckoSession session) {
-                main.post(() -> {
-                    try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
-                });
-            }
-
-            @Override
-            public void onKill(GeckoSession session) {
-                main.post(() -> {
-                    try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
-                });
-            }
-        });
-
-        popupSession.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
-            @Override
-            public GeckoResult<AllowOrDeny> onLoadRequest(
-                    GeckoSession session, LoadRequest request) {
-                final String uri = request != null ? request.uri : null;
-                final String scheme = uriScheme(uri);
-                if (scheme == null || "file".equals(scheme) || "javascript".equals(scheme)
-                        || (request.isRedirect && ("data".equals(scheme) || "blob".equals(scheme)))) {
-                    return GeckoResult.deny();
-                }
-                if (POPUP_BROWSER_SCHEMES.contains(scheme)) {
-                    if (LocalNetworkAccess.needsPermissionFor(activity, uri)) {
-                        if (activity instanceof MainActivity) {
-                            main.post(() -> ((MainActivity) activity).requestLocalNetworkAccess(uri));
-                        }
-                        return GeckoResult.deny();
-                    }
-                    return null;
-                }
-                main.post(() -> {
-                    final Host h = (activity instanceof Host) ? (Host) activity : host;
-                    if (h != null) h.openExternalUri(uri);
-                });
-                return GeckoResult.deny();
-            }
-
-            @Override
-            public GeckoResult<GeckoSession> onNewSession(GeckoSession source, String finalUri) {
-                if (!BrowserDelegates.isAllowedNewSessionUri(finalUri)) {
-                    return GeckoResult.fromValue(null);
-                }
-                final GeckoResult<GeckoSession> result = new GeckoResult<>();
-                main.post(() -> {
-                    final Host h = (activity instanceof Host) ? (Host) activity : host;
-                    GeckoSession tabSession = null;
-                    if (h != null) {
-                        try { tabSession = h.openExtensionTab(null, true); } catch (Exception e) {
-                            Log.w(TAG, "popup onNewSession failed", e);
-                        }
-                    }
-                    if (tabSession != null) {
-                        result.complete(tabSession);
-                        try { if (dialog.isShowing()) dialog.dismiss(); } catch (Exception ignored) {}
-                    } else {
-                        result.completeExceptionally(new IllegalStateException("No host window"));
-                    }
-                });
-                return result;
-            }
-        });
-    }
-
-    private static String uriScheme(String uri) {
-        if (uri == null) return null;
-        try {
-            final String scheme = Uri.parse(uri).getScheme();
-            return scheme == null ? null : scheme.toLowerCase(Locale.ROOT);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /**
-     * [RESIZE] Window size of an extension's popup: its usual 340dp x 420dp, but never wider or
-     * taller than 90% of the app window, so it still fits after the window has been made smaller.
-     */
-    private static void fitActionPopup(Activity activity, Dialog dialog) {
-        final Window w = dialog.getWindow();
-        if (w == null) return;
-        final int width = Math.min(dp(activity, 340), (int) (DialogFit.windowWidth(activity) * 0.9f));
-        final int height = Math.min(dp(activity, 420), (int) (DialogFit.windowHeight(activity) * 0.9f));
-        w.setLayout(width, height);
+        toolbar.dismissExtensionMenu();
     }
 
     /** Notifies extensions about the active tab (tabs.onActivated). */
@@ -2184,7 +1390,7 @@ public final class ExtensionManager {
 
     public void clearCurrentActivity(Activity a) {
         if (this.currentActivity == a) this.currentActivity = null;
-        if (this.pendingPopupActivity == a) this.pendingPopupActivity = null;
+        toolbar.clearPendingPopupActivity(a);
     }
 
     /** Dismiss any dialog owned by a dying activity (prevents window leaks). */
@@ -2196,20 +1402,10 @@ public final class ExtensionManager {
             }
         }
         if (currentActivity == a) currentActivity = null;
-        if (pendingPopupActivity == a) pendingPopupActivity = null;
-        if (extensionMenu != null && extensionMenu.getContentView() != null) {
-            final Activity menuOwner = findActivity(extensionMenu.getContentView().getContext());
-            if (menuOwner == a) dismissExtensionMenu();
-        }
-        for (int i = toolbarContainers.size() - 1; i >= 0; i--) {
-            final LinearLayout c = toolbarContainers.get(i);
-            if (c == null || findActivity(c.getContext()) == a) {
-                toolbarContainers.remove(i);
-            }
-        }
+        toolbar.onActivityDestroyed(a);
     }
 
-    private static Activity findActivity(Context c) {
+    static Activity findActivity(Context c) {
         while (c instanceof ContextWrapper) {
             if (c instanceof Activity) return (Activity) c;
             c = ((ContextWrapper) c).getBaseContext();
@@ -2222,7 +1418,7 @@ public final class ExtensionManager {
      * stay in dialogsByActivity until the whole activity died; they are now
      * dropped as soon as they close. The optional runnable runs on dismiss.
      */
-    private void trackDialog(Activity owner, Dialog d, Runnable onDismiss) {
+    void trackDialog(Activity owner, Dialog d, Runnable onDismiss) {
         List<Dialog> list = dialogsByActivity.get(owner);
         if (list == null) {
             list = new ArrayList<>();
@@ -2236,9 +1432,18 @@ public final class ExtensionManager {
         });
     }
 
-    private boolean isUiAvailable(Activity a) {
+    static boolean isUiAvailable(Activity a) {
         return a != null && !a.isFinishing() && !a.isDestroyed();
     }
+
+    Context getAppContext() { return appContext; }
+    GeckoRuntime getRuntime() { return runtime; }
+    WebExtensionController getController() { return controller; }
+    Host getHost() { return host; }
+    Activity getCurrentActivity() { return currentActivity; }
+    Map<String, WebExtension> getInstalledMap() { return installed; }
+    Map<String, WebExtension.Action> getToolbarActions() { return toolbarActions; }
+    void setDropHelperExtension(WebExtension ext) { this.dropHelperExtension = ext; }
 
     /** Opens a URL in a browser tab (or externally for http/https when no browser is alive). */
     public void openInBrowserTab(String url) {
@@ -2263,7 +1468,7 @@ public final class ExtensionManager {
         }
     }
 
-    private void runOnMain(Runnable r) {
+    void runOnMain(Runnable r) {
         if (Looper.myLooper() == Looper.getMainLooper()) r.run();
         else main.post(r);
     }
@@ -2455,7 +1660,7 @@ public final class ExtensionManager {
         return dialog;
     }
 
-    private boolean isActiveContextPrivate() {
+    boolean isActiveContextPrivate() {
         final GeckoSession s = activeSession;
         return s != null && s.getSettings() != null && s.getSettings().getUsePrivateMode();
     }
@@ -2474,7 +1679,11 @@ public final class ExtensionManager {
         return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    private void toast(final String message) {
+    SharedPreferences prefsOrNull() {
+        return appContext != null ? prefs() : null;
+    }
+
+    void toast(final String message) {
         final Context c = appContext;
         if (c == null) return;
         main.post(() -> Toast.makeText(c, message, Toast.LENGTH_LONG).show());
@@ -2548,508 +1757,12 @@ public final class ExtensionManager {
     }
 
     // ------------------------------------------------------------------
-    // Extension filter-list subscription links (abp:, ubo:, adguard:)
+    // Extension filter-list subscription links (delegated to ExtensionSubscriptions)
     // ------------------------------------------------------------------
 
-    private static final List<String> KNOWN_ADBLOCK_IDS = Arrays.asList(
-            "uBlock0@raymondhill.net",
-            "adguardadblocker@adguard.com",
-            "adguardadblockerbeta@adguard.com",
-            "{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5d}",
-            "jid1-NIfFY2CA8fy1tg@jetpack",
-            "uBOLite@raymondhill.net",
-            "adnauseam@rednoise.org",
-            "firefox@ghostery.com");
-
-    private static final class SubscriptionRequest {
-        final String rawUri;
-        final String scheme;
-        final String action;
-        final String location;
-        final String title;
-
-        SubscriptionRequest(String rawUri, String scheme, String action,
-                            String location, String title) {
-            this.rawUri = rawUri;
-            this.scheme = scheme;
-            this.action = action;
-            this.location = location;
-            this.title = title;
-        }
-    }
-
-    /**
-     * Routes extension subscription links (e.g. {@code abp:subscribe?location=...&title=...},
-     * {@code ubo:subscribe?...}, {@code adguard:subscribe?...}) to installed ad-blocking
-     * extensions, or explains clearly when none is installed (after allowing native Android
-     * apps to handle the link when no browser extension matches).
-     *
-     * @return {@code true} if handled (dialog shown or invalid subscription handled),
-     *         {@code false} if not a subscription URI or if only native Android apps handle it.
-     */
     public boolean handleSubscriptionUri(final Activity activity, final String rawUri,
                                          final boolean isPrivate, final Runnable onDone) {
-        final SubscriptionRequest sub = parseSubscriptionUri(rawUri);
-        if (sub == null) return false;
-        if (!isUiAvailable(activity)) {
-            if (onDone != null) onDone.run();
-            return true;
-        }
-
-        final List<ExternalAppOpener.TargetApp> nativeApps = queryNativeApps(activity, sub.rawUri);
-        final List<WebExtension> extensions = findAdblockExtensions(sub.scheme);
-
-        if (extensions.isEmpty() && !nativeApps.isEmpty()) {
-            // No browser adblock extension installed, but a native Android app handles it.
-            return false;
-        }
-
-        if (TextUtils.isEmpty(sub.location) || !isHttpUrl(sub.location)) {
-            if (!nativeApps.isEmpty()) return false;
-            Toast.makeText(activity, R.string.ext_sub_invalid_url, Toast.LENGTH_SHORT).show();
-            if (onDone != null) onDone.run();
-            return true;
-        }
-
-        if (extensions.isEmpty()) {
-            showNoAdblockExtensionDialog(activity, sub, onDone);
-            return true;
-        }
-
-        showSubscriptionChooserDialog(activity, sub, isPrivate, extensions, nativeApps, onDone);
-        return true;
-    }
-
-    private static SubscriptionRequest parseSubscriptionUri(String rawUri) {
-        if (rawUri == null) return null;
-        final String trimmed = rawUri.trim();
-        if (trimmed.isEmpty()) return null;
-        final int colon = trimmed.indexOf(':');
-        if (colon <= 0) return null;
-        final String scheme = trimmed.substring(0, colon).toLowerCase(Locale.ROOT);
-        if (!"abp".equals(scheme) && !"ubo".equals(scheme) && !"adguard".equals(scheme)) {
-            return null;
-        }
-        String rest = trimmed.substring(colon + 1);
-        final int hash = rest.indexOf('#');
-        if (hash >= 0) rest = rest.substring(0, hash);
-
-        final int q = rest.indexOf('?');
-        String actionPart = q >= 0 ? rest.substring(0, q) : rest;
-        while (actionPart.startsWith("/")) actionPart = actionPart.substring(1);
-        final int slash = actionPart.indexOf('/');
-        if (slash >= 0) actionPart = actionPart.substring(0, slash);
-        final String action = actionPart.trim().toLowerCase(Locale.ROOT);
-
-        final String query = q >= 0 && q + 1 < rest.length() ? rest.substring(q + 1) : "";
-        String location = null;
-        String title = null;
-        if (!query.isEmpty()) {
-            final String[] pairs = query.split("&");
-            for (String pair : pairs) {
-                if (pair == null || pair.isEmpty()) continue;
-                final int eq = pair.indexOf('=');
-                final String k = eq >= 0 ? decodeQueryPart(pair.substring(0, eq), false)
-                        : decodeQueryPart(pair, false);
-                final String v = eq >= 0 && eq + 1 < pair.length()
-                        ? pair.substring(eq + 1) : "";
-                if ("location".equalsIgnoreCase(k) && (location == null || location.isEmpty())) {
-                    location = decodeQueryPart(v, false).trim();
-                } else if ("title".equalsIgnoreCase(k) && (title == null || title.isEmpty())) {
-                    title = decodeQueryPart(v, true).trim();
-                }
-            }
-        }
-        if (!"subscribe".equals(action) && !"sub".equals(action) && TextUtils.isEmpty(location)) {
-            return null;
-        }
-        return new SubscriptionRequest(trimmed, scheme, action, location, title);
-    }
-
-    private static String decodeQueryPart(String raw, boolean plusAsSpace) {
-        if (raw == null || raw.isEmpty()) return "";
-        try {
-            if (plusAsSpace) {
-                return URLDecoder.decode(raw, StandardCharsets.UTF_8.name());
-            }
-            return Uri.decode(raw);
-        } catch (UnsupportedEncodingException | IllegalArgumentException e) {
-            return Uri.decode(raw);
-        }
-    }
-
-    private List<WebExtension> findAdblockExtensions(String scheme) {
-        final List<WebExtension> matches = new ArrayList<>();
-        for (WebExtension ext : installed.values()) {
-            if (ext == null || ext.isBuiltIn || DROP_HELPER_ID.equals(ext.id)) continue;
-            if (isAdblockExtension(ext)) {
-                matches.add(ext);
-            }
-        }
-        matches.sort((a, b) -> {
-            final int scoreB = extensionPriorityScore(b, scheme);
-            final int scoreA = extensionPriorityScore(a, scheme);
-            if (scoreA != scoreB) return Integer.compare(scoreB, scoreA);
-            return displayName(a).compareToIgnoreCase(displayName(b));
-        });
-        return matches;
-    }
-
-    private static boolean isAdblockExtension(WebExtension ext) {
-        if (ext == null) return false;
-        if (ext.id != null && KNOWN_ADBLOCK_IDS.contains(ext.id)) return true;
-        final String name = displayName(ext).toLowerCase(Locale.ROOT);
-        return name.contains("ublock")
-                || name.contains("adguard")
-                || name.contains("adblock")
-                || name.contains("ad blocker")
-                || name.contains("adnauseam");
-    }
-
-    private static int extensionPriorityScore(WebExtension ext, String scheme) {
-        int score = 0;
-        final boolean enabled = ext.metaData == null || ext.metaData.enabled;
-        if (enabled) score += 100;
-        final String id = ext.id != null ? ext.id : "";
-        final String name = displayName(ext).toLowerCase(Locale.ROOT);
-        if ("ubo".equals(scheme) && ("uBlock0@raymondhill.net".equals(id) || name.contains("ublock"))) {
-            score += 50;
-        } else if ("adguard".equals(scheme) && (id.startsWith("adguardadblocker") || name.contains("adguard"))) {
-            score += 50;
-        }
-        if ("uBlock0@raymondhill.net".equals(id)) score += 20;
-        else if (id.startsWith("adguardadblocker")) score += 18;
-        else if ("{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5d}".equals(id)) score += 15;
-        return score;
-    }
-
-    private static List<ExternalAppOpener.TargetApp> queryNativeApps(Context context, String rawUri) {
-        try {
-            final Uri parsed = Uri.parse(rawUri);
-            final Intent intent = new Intent(Intent.ACTION_VIEW, parsed)
-                    .addCategory(Intent.CATEGORY_BROWSABLE);
-            return ExternalAppOpener.queryAppsForIntent(context, intent);
-        } catch (RuntimeException e) {
-            return Collections.emptyList();
-        }
-    }
-
-    private void showSubscriptionChooserDialog(
-            final Activity activity,
-            final SubscriptionRequest sub,
-            final boolean isPrivate,
-            final List<WebExtension> extensions,
-            final List<ExternalAppOpener.TargetApp> nativeApps,
-            final Runnable onDone) {
-        final LinearLayout content = BrowserDialogs.glassContent(activity);
-        content.addView(BrowserDialogs.glassTitle(
-                activity, activity.getString(R.string.ext_sub_dialog_title)));
-
-        if (!TextUtils.isEmpty(sub.title)) {
-            final TextView titleTv = new TextView(activity);
-            titleTv.setText(activity.getString(R.string.ext_sub_title_label, sub.title));
-            titleTv.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-            titleTv.setTextColor(0xE6FFFFFF);
-            titleTv.setTextSize(13.5f);
-            final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tlp.topMargin = dp(activity, 6);
-            content.addView(titleTv, tlp);
-        }
-
-        final TextView urlTv = new TextView(activity);
-        urlTv.setText(sub.location);
-        urlTv.setTypeface(BrowserDialogs.interTypeface(activity));
-        urlTv.setTextColor(0x8CFFFFFF);
-        urlTv.setTextSize(12f);
-        urlTv.setSingleLine(true);
-        urlTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        final LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ulp.topMargin = dp(activity, 4);
-        content.addView(urlTv, ulp);
-
-        if (isPrivate) {
-            final TextView note = new TextView(activity);
-            note.setText(R.string.open_in_app_incognito_note);
-            note.setTypeface(BrowserDialogs.interTypeface(activity));
-            note.setTextColor(0xFFD8B4FE);
-            note.setTextSize(12f);
-            note.setBackgroundResource(R.drawable.bg_pill_incognito);
-            note.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
-            final LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            nlp.topMargin = dp(activity, 10);
-            content.addView(note, nlp);
-        }
-
-        final Dialog dialog = BrowserDialogs.createGlassDialog(activity, content, true, 0.88f);
-        final boolean[] resolved = {false};
-
-        for (final WebExtension ext : extensions) {
-            final LinearLayout row = buildSubscriptionExtensionRow(activity, ext);
-            row.setOnClickListener(v -> {
-                if (resolved[0]) return;
-                resolved[0] = true;
-                dialog.dismiss();
-                openSubscriptionInExtension(activity, ext, sub);
-                if (onDone != null) onDone.run();
-            });
-            final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = dp(activity, 10);
-            content.addView(row, rlp);
-        }
-
-        if (!nativeApps.isEmpty()) {
-            final TextView hdr = new TextView(activity);
-            hdr.setText(R.string.open_in_app_section_supported);
-            hdr.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-            hdr.setTextColor(0x99FFFFFF);
-            hdr.setTextSize(11.5f);
-            final LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            hlp.topMargin = dp(activity, 12);
-            content.addView(hdr, hlp);
-
-            for (final ExternalAppOpener.TargetApp app : nativeApps) {
-                final LinearLayout appRow = buildNativeAppRow(activity, app);
-                appRow.setOnClickListener(v -> {
-                    if (resolved[0]) return;
-                    resolved[0] = true;
-                    dialog.dismiss();
-                    if (!ExternalAppOpener.launchInComponent(activity, Uri.parse(sub.rawUri), app.component)) {
-                        Toast.makeText(activity, R.string.open_in_app_launch_failed, Toast.LENGTH_SHORT).show();
-                    }
-                    if (onDone != null) onDone.run();
-                });
-                final LinearLayout.LayoutParams arp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                arp.topMargin = dp(activity, 8);
-                content.addView(appRow, arp);
-            }
-        }
-
-        final TextView copyBtn = BrowserDialogs.glassButton(
-                activity, activity.getString(R.string.ext_sub_copy_url), BrowserDialogs.BTN_NEUTRAL);
-        copyBtn.setOnClickListener(v -> {
-            copyTextToClipboard(activity, sub.location);
-            Toast.makeText(activity, R.string.ext_sub_copied_toast, Toast.LENGTH_SHORT).show();
-        });
-
-        final TextView cancelBtn = BrowserDialogs.glassButton(
-                activity, activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);
-        cancelBtn.setOnClickListener(v -> dialog.dismiss());
-
-        content.addView(BrowserDialogs.glassButtonRow(activity, copyBtn, cancelBtn));
-
-        dialog.setOnDismissListener(d -> {
-            if (!resolved[0] && onDone != null) {
-                resolved[0] = true;
-                onDone.run();
-            }
-        });
-        trackDialog(activity, dialog, null);
-        dialog.show();
-    }
-
-    private void showNoAdblockExtensionDialog(final Activity activity,
-                                              final SubscriptionRequest sub,
-                                              final Runnable onDone) {
-        final StringBuilder msg = new StringBuilder(
-                activity.getString(R.string.ext_sub_none_message));
-        if (!TextUtils.isEmpty(sub.title)) {
-            msg.append("\n\n").append(activity.getString(R.string.ext_sub_title_label, sub.title));
-        }
-        msg.append("\n").append(sub.location);
-
-        final Dialog dialog = BrowserDialogs.showGlassMessageDialog(
-                activity,
-                activity.getString(R.string.ext_sub_none_title),
-                msg.toString(),
-                activity.getString(R.string.ext_sub_open_extensions),
-                BrowserDialogs.BTN_PRIMARY,
-                () -> {
-                    copyTextToClipboard(activity, sub.location);
-                    try {
-                        activity.startActivity(new Intent(activity, ExtensionsActivity.class));
-                    } catch (RuntimeException e) {
-                        Log.w(TAG, "open ExtensionsActivity failed", e);
-                    }
-                    if (onDone != null) onDone.run();
-                },
-                activity.getString(R.string.ext_sub_copy_url),
-                () -> {
-                    copyTextToClipboard(activity, sub.location);
-                    Toast.makeText(activity, R.string.ext_sub_copied_toast, Toast.LENGTH_SHORT).show();
-                    if (onDone != null) onDone.run();
-                },
-                onDone);
-        trackDialog(activity, dialog, null);
-    }
-
-    private LinearLayout buildSubscriptionExtensionRow(Activity activity, WebExtension ext) {
-        final LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(activity, 52));
-        row.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
-        row.setBackgroundResource(R.drawable.bg_chip);
-        row.setClickable(true);
-        row.setFocusable(true);
-
-        final ImageView icon = new ImageView(activity);
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        icon.setImageResource(R.drawable.ic_extension);
-        final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                dp(activity, 32), dp(activity, 32));
-        ilp.setMarginEnd(dp(activity, 12));
-        row.addView(icon, ilp);
-        if (ext.metaData != null && ext.metaData.icon != null) {
-            ext.metaData.icon.getBitmap(64).accept(bitmap -> main.post(() -> {
-                if (bitmap != null) icon.setImageBitmap(bitmap);
-            }));
-        }
-
-        final TextView titleView = new TextView(activity);
-        titleView.setText(displayName(ext));
-        titleView.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-        titleView.setTextColor(0xF5FFFFFF);
-        titleView.setTextSize(14f);
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(titleView, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final boolean enabled = ext.metaData == null || ext.metaData.enabled;
-        final TextView badge = new TextView(activity);
-        badge.setText(enabled ? R.string.ext_sub_badge_ready : R.string.ext_sub_badge_disabled);
-        badge.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-        badge.setTextSize(10f);
-        badge.setTextColor(enabled ? 0xFF64B5FF : 0xFFFFB4AB);
-        badge.setBackgroundResource(enabled ? R.drawable.bg_pill_active : R.drawable.bg_glass_button_red);
-        badge.setPadding(dp(activity, 8), dp(activity, 2), dp(activity, 8), dp(activity, 2));
-        final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMarginStart(dp(activity, 8));
-        row.addView(badge, blp);
-
-        return row;
-    }
-
-    private LinearLayout buildNativeAppRow(Activity activity, ExternalAppOpener.TargetApp app) {
-        final LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(activity, 52));
-        row.setPadding(dp(activity, 12), dp(activity, 10), dp(activity, 12), dp(activity, 10));
-        row.setBackgroundResource(R.drawable.bg_chip);
-        row.setClickable(true);
-        row.setFocusable(true);
-
-        final ImageView icon = new ImageView(activity);
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (app.icon != null) icon.setImageDrawable(app.icon);
-        else icon.setImageResource(R.drawable.ic_open_in_app);
-        final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                dp(activity, 32), dp(activity, 32));
-        ilp.setMarginEnd(dp(activity, 12));
-        row.addView(icon, ilp);
-
-        final TextView titleView = new TextView(activity);
-        titleView.setText(app.label);
-        titleView.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-        titleView.setTextColor(0xF5FFFFFF);
-        titleView.setTextSize(14f);
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(titleView, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView badge = new TextView(activity);
-        badge.setText(R.string.open_in_app_badge_supported);
-        badge.setTypeface(BrowserDialogs.interTypeface(activity), Typeface.BOLD);
-        badge.setTextSize(10f);
-        badge.setTextColor(0xFF64B5FF);
-        badge.setBackgroundResource(R.drawable.bg_pill_active);
-        badge.setPadding(dp(activity, 8), dp(activity, 2), dp(activity, 8), dp(activity, 2));
-        final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMarginStart(dp(activity, 8));
-        row.addView(badge, blp);
-
-        return row;
-    }
-
-    private void openSubscriptionInExtension(
-            final Activity activity, final WebExtension ext, final SubscriptionRequest sub) {
-        copyTextToClipboard(activity, sub.location);
-        final boolean enabled = ext.metaData == null || ext.metaData.enabled;
-        if (!enabled) {
-            setExtensionEnabled(ext, true, updated -> {
-                if (!isUiAvailable(activity)) return;
-                if (updated == null) {
-                    toast(activity.getString(R.string.ext_sub_enable_failed, displayName(ext)));
-                    return;
-                }
-                launchExtensionSubscriptionPage(activity, updated, sub);
-            });
-            return;
-        }
-        launchExtensionSubscriptionPage(activity, ext, sub);
-    }
-
-    private void launchExtensionSubscriptionPage(
-            final Activity activity, final WebExtension ext, final SubscriptionRequest sub) {
-        final String targetUrl = buildExtensionSubscriptionUrl(ext, sub);
-        if (targetUrl == null || !isAllowedExtensionTabUrl(targetUrl, false)) {
-            toast(activity.getString(R.string.ext_sub_open_failed, displayName(ext)));
-            return;
-        }
-        openInBrowserTab(targetUrl);
-        if (!isDirectSubscribePage(ext)) {
-            toast(activity.getString(R.string.ext_sub_copied_hint, displayName(ext)));
-        }
-    }
-
-    private static boolean isDirectSubscribePage(WebExtension ext) {
-        final String id = ext != null && ext.id != null ? ext.id : "";
-        return id.startsWith("adguardadblocker");
-    }
-
-    private static String buildExtensionSubscriptionUrl(WebExtension ext, SubscriptionRequest sub) {
-        if (ext == null || ext.metaData == null) return null;
-        final String id = ext.id != null ? ext.id : "";
-        String baseUrl = ext.metaData.baseUrl;
-        if (baseUrl != null && !baseUrl.isEmpty() && !baseUrl.endsWith("/")) {
-            baseUrl = baseUrl + "/";
-        }
-        final String optionsUrl = ext.metaData.optionsPageUrl;
-
-        if (id.startsWith("adguardadblocker") && baseUrl != null) {
-            final StringBuilder sb = new StringBuilder(baseUrl)
-                    .append("pages/subscribe.html?location=")
-                    .append(Uri.encode(sub.location));
-            if (!TextUtils.isEmpty(sub.title)) {
-                sb.append("&title=").append(Uri.encode(sub.title));
-            }
-            return sb.toString();
-        }
-        if (("uBlock0@raymondhill.net".equals(id) || "adnauseam@rednoise.org".equals(id))
-                && baseUrl != null) {
-            return baseUrl + "dashboard.html#3p-filters.html";
-        }
-        if (!TextUtils.isEmpty(optionsUrl)) return optionsUrl;
-        return baseUrl;
-    }
-
-    private static void copyTextToClipboard(Context context, String text) {
-        if (context == null || text == null) return;
-        final ClipboardManager cm = (ClipboardManager)
-                context.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("Filter list URL", text));
-        }
+        return subscriptions.handleSubscriptionUri(activity, rawUri, isPrivate, onDone);
     }
 
     private static int dp(Context c, int v) {

@@ -97,12 +97,16 @@ public class ProjectIntegrityTest {
     }
 
     @Test
-    public void modularizedSettingsFiles_stayWithinLineBudgets() throws Exception {
+    public void modularizedFiles_stayWithinLineBudgets() throws Exception {
         final File srcDir = new File(appDir(), "src/main/java/com/spoongecko/browser");
         final Map<String, Integer> budgets = new HashMap<>();
         budgets.put("SettingsActivity.java", 850);
         budgets.put("SettingsPickers.java", 750);
         budgets.put("ClearBrowsingDataDialog.java", 900);
+        budgets.put("ExtensionManager.java", 1850);
+        budgets.put("ExtensionToolbar.java", 720);
+        budgets.put("ExtensionSubscriptions.java", 580);
+        budgets.put("ExtensionBackup.java", 260);
 
         final StringBuilder errors = new StringBuilder();
         for (Map.Entry<String, Integer> entry : budgets.entrySet()) {
