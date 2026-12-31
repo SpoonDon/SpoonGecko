@@ -2941,6 +2941,30 @@ public class MainActivity extends Activity
         return true;
     }
 
+    @Override
+    public void onRuntimeShutdown() {
+        sRuntime = null;
+        RamKeepAliveService.stop(this);
+        final java.util.List<MainActivity> windows = new java.util.ArrayList<>(WINDOWS);
+        for (int i = 0; i < windows.size(); i++) {
+            final MainActivity w = windows.get(i);
+            if (w == null || w.destroying) continue;
+            try {
+                w.persistAllTabsSync();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "failed to flush tabs during runtime shutdown", e);
+            }
+        }
+        Toast.makeText(getApplicationContext(),
+                R.string.runtime_shutdown_toast, Toast.LENGTH_LONG).show();
+        for (int i = 0; i < windows.size(); i++) {
+            final MainActivity w = windows.get(i);
+            if (w != null && !w.isFinishing() && !w.isDestroyed()) {
+                w.finish();
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // SuggestionsController.Listener
     // ------------------------------------------------------------------

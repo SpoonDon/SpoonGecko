@@ -107,6 +107,10 @@ public class ProjectIntegrityTest {
         budgets.put("ExtensionToolbar.java", 720);
         budgets.put("ExtensionSubscriptions.java", 580);
         budgets.put("ExtensionBackup.java", 260);
+        budgets.put("TabSwitcher.java", 1120);
+        budgets.put("TabSwitcherDrag.java", 1150);
+        budgets.put("TabSwitcherGrid.java", 760);
+        budgets.put("TabSwitcherMenus.java", 420);
 
         final StringBuilder errors = new StringBuilder();
         for (Map.Entry<String, Integer> entry : budgets.entrySet()) {

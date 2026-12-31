@@ -130,6 +130,7 @@
     <string name="action_share">Share</string>
     <string name="action_copy">Copy</string>
     <string name="action_dismiss">Dismiss</string>
+    <string name="runtime_shutdown_toast">Browser engine stopped unexpectedly. Reopen SpoonGecko to continue.</string>
 
     <!-- Permission & Local Network dialogs -->
     <string name="perm_dialog_title">Permission request</string>

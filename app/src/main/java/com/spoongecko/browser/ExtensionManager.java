@@ -76,6 +76,7 @@ public final class ExtensionManager {
         boolean activateExtensionTab(GeckoSession session);
         boolean closeExtensionTab(GeckoSession session);
         void openExternalUri(String uri);
+        default void onRuntimeShutdown() {}
     }
 
     /** Implemented by UI components that want to refresh when extensions change. */
@@ -176,6 +177,8 @@ public final class ExtensionManager {
                     .configFilePath(getGeckoRuntimeConfig(app))
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);
+            em.appContext = app;
+            em.runtime.setDelegate(em::handleRuntimeShutdown);
             BrowserSettings.applyDnsPrefs(app);
             BrowserSettings.applyAutoplayPrefs(app);
             BrowserSettings.applyRamPersistencePrefs(app);
@@ -185,6 +188,49 @@ public final class ExtensionManager {
 
     public static synchronized boolean isRuntimeCreated() {
         return INSTANCE.runtime != null;
+    }
+
+    private void handleRuntimeShutdown() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(this::handleRuntimeShutdown);
+            return;
+        }
+        final Context ctx;
+        final Host callbackHost;
+        synchronized (ExtensionManager.class) {
+            if (runtime == null) return;
+            Log.e(TAG, "GeckoRuntime shut down unexpectedly; resetting runtime state");
+            runtime = null;
+            controller = null;
+            dropHelperExtension = null;
+            installingDropHelper = false;
+            ctx = appContext;
+            callbackHost = host;
+        }
+        updateCheckInProgress = false;
+        updateCheckSilent = false;
+        updateCheckGeneration++;
+        final List<UpdateSummaryCallback> callbacks = new ArrayList<>(pendingUpdateCallbacks);
+        pendingUpdateCallbacks.clear();
+        for (UpdateSummaryCallback cb : callbacks) {
+            if (cb != null) cb.onUpdateCheckFinished(0, 0, 0);
+        }
+        toolbar.dismissExtensionMenu();
+        toolbar.dismissActiveActionPopup();
+        installed.clear();
+        toolbarActions.clear();
+        defaultBrowserActions.clear();
+        defaultPageActions.clear();
+        sessionBrowserActions.clear();
+        sessionPageActions.clear();
+        trackedSessions.clear();
+        dropDelegates.clear();
+        if (ctx != null) {
+            RamKeepAliveService.stop(ctx);
+        }
+        if (callbackHost != null) {
+            callbackHost.onRuntimeShutdown();
+        }
     }
 
     /**
