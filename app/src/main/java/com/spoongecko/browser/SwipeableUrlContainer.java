@@ -40,6 +40,7 @@ public class SwipeableUrlContainer extends LinearLayout {
     private int activePointerId = MotionEvent.INVALID_POINTER_ID;
     private boolean dragging = false;
     private boolean rejectedVertical = false;
+    private final int[] screenLoc = new int[2];
 
     public SwipeableUrlContainer(Context context) {
         this(context, null);
@@ -148,14 +149,14 @@ public class SwipeableUrlContainer extends LinearLayout {
                 return false;
 
             case MotionEvent.ACTION_MOVE: {
-                if (activePointerId == MotionEvent.INVALID_POINTER_ID
-                        || ev.findPointerIndex(activePointerId) < 0) {
-                    return false;
-                }
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID) return false;
+                final int ptrIdx = ev.findPointerIndex(activePointerId);
+                if (ptrIdx < 0) return false;
                 if (dragging) return true;
                 if (rejectedVertical) return false;
-                final float dx = ev.getRawX() - downX;
-                final float dy = ev.getRawY() - downY;
+                getLocationOnScreen(screenLoc);
+                final float dx = (ev.getX(ptrIdx) + screenLoc[0]) - downX;
+                final float dy = (ev.getY(ptrIdx) + screenLoc[1]) - downY;
                 if (Math.abs(dy) > touchSlop * 1.5f && Math.abs(dy) > Math.abs(dx) * 1.35f) {
                     rejectedVertical = true;
                     return false;
@@ -219,12 +220,16 @@ public class SwipeableUrlContainer extends LinearLayout {
             }
 
             case MotionEvent.ACTION_MOVE: {
-                if (activePointerId == MotionEvent.INVALID_POINTER_ID
-                        || ev.findPointerIndex(activePointerId) < 0) {
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID) {
                     return super.onTouchEvent(ev);
                 }
-                final float dx = ev.getRawX() - downX;
-                final float dy = ev.getRawY() - downY;
+                final int ptrIdx = ev.findPointerIndex(activePointerId);
+                if (ptrIdx < 0) {
+                    return super.onTouchEvent(ev);
+                }
+                getLocationOnScreen(screenLoc);
+                final float dx = (ev.getX(ptrIdx) + screenLoc[0]) - downX;
+                final float dy = (ev.getY(ptrIdx) + screenLoc[1]) - downY;
                 if (!dragging && !rejectedVertical) {
                     if (Math.abs(dy) > touchSlop * 1.5f && Math.abs(dy) > Math.abs(dx) * 1.35f) {
                         rejectedVertical = true;
@@ -253,12 +258,14 @@ public class SwipeableUrlContainer extends LinearLayout {
                 if (!dragging) {
                     rejectedVertical = false;
                     activePointerId = MotionEvent.INVALID_POINTER_ID;
-                    if (action == MotionEvent.ACTION_UP) {
-                        performClick();
-                    }
                     return super.onTouchEvent(ev);
                 }
-                final float dx = ev.getRawX() - downX;
+                final int ptrIdx = activePointerId != MotionEvent.INVALID_POINTER_ID
+                        ? ev.findPointerIndex(activePointerId) : -1;
+                getLocationOnScreen(screenLoc);
+                final float dx = ptrIdx >= 0
+                        ? (ev.getX(ptrIdx) + screenLoc[0]) - downX
+                        : ev.getRawX() - downX;
                 final boolean completed = action == MotionEvent.ACTION_UP;
                 dragging = false;
                 rejectedVertical = false;

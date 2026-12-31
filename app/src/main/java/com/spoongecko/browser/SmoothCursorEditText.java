@@ -68,7 +68,7 @@ public class SmoothCursorEditText extends EditText {
     public SmoothCursorEditText(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         final float density = context.getResources().getDisplayMetrics().density;
-        cursorWidthPx = Math.max(1.5f * density, 2f * density);
+        cursorWidthPx = 2f * density;
         cursorCornerRadiusPx = cursorWidthPx * 0.5f;
         cursorVerticalInsetPx = 1.5f * density;
 
@@ -126,6 +126,18 @@ public class SmoothCursorEditText extends EditText {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!customCursorActive) return;
+        if (hasWindowFocus && focusedState && attached) {
+            resetBlinkAndSchedule();
+        } else {
+            removeCallbacks(animationTick);
+            tickScheduled = false;
+        }
+    }
+
+    @Override
     protected void onSelectionChanged(int selStart, int selEnd) {
         super.onSelectionChanged(selStart, selEnd);
         if (!customCursorActive) return;
@@ -156,7 +168,7 @@ public class SmoothCursorEditText extends EditText {
     }
 
     private void scheduleNextTick() {
-        if (tickScheduled || !attached || !focusedState || !isShown()) return;
+        if (tickScheduled || !attached || !focusedState || !hasWindowFocus() || !isShown()) return;
         tickScheduled = true;
         postOnAnimationDelayed(animationTick, TICK_INTERVAL_MS);
     }
@@ -164,7 +176,7 @@ public class SmoothCursorEditText extends EditText {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (!customCursorActive || !focusedState || !attached || !isCursorVisible()) return;
+        if (!customCursorActive || !focusedState || !attached || !hasWindowFocus() || !isCursorVisible()) return;
 
         final int selStart = getSelectionStart();
         final int selEnd = getSelectionEnd();

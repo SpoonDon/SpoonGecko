@@ -31,7 +31,7 @@ final class ListSearchFilter {
             return Collections.emptyList();
         }
         final List<String> tokens = new ArrayList<>();
-        for (String part : trimmed.split("\\s+")) {
+        for (String part : trimmed.split("\\s+", MAX_TOKENS + 1)) {
             if (!part.isEmpty()) {
                 tokens.add(part);
                 if (tokens.size() == MAX_TOKENS) break;

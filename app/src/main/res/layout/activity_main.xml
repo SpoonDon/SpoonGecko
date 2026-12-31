@@ -74,8 +74,8 @@
             android:orientation="horizontal"
             android:baselineAligned="false"
             android:gravity="center_vertical"
-            android:paddingStart="8dp"
-            android:paddingEnd="4dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="2dp"
             android:addStatesFromChildren="true"
             android:background="@drawable/bg_glass_input">
 
@@ -91,10 +91,10 @@
 
             <ImageView
                 android:id="@+id/url_security_icon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:padding="6dp"
-                android:layout_marginEnd="2dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="16dp"
+                android:layout_marginEnd="0dp"
                 android:src="@drawable/ic_lock"
                 android:tint="@color/glass_accent_blue_text"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
@@ -125,9 +125,9 @@
 
             <ImageButton
                 android:id="@+id/url_action_button"
-                android:layout_width="40dp"
+                android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:padding="10dp"
+                android:padding="14dp"
                 android:src="@drawable/ic_retry"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:scaleType="centerInside"

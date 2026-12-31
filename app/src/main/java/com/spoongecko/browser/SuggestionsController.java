@@ -34,6 +34,7 @@ public final class SuggestionsController {
     public interface Listener {
         void onSuggestionPicked(String url);
         default void onUrlFocusChanged(boolean hasFocus) {}
+        default boolean isIncognitoContext() { return false; }
     }
 
     private static final class SuggestionItem {
@@ -68,6 +69,9 @@ public final class SuggestionsController {
     private final int maxListHeightPx;
     private final View.OnLayoutChangeListener parentLayoutListener;
     private final Runnable fitHeightRunnable;
+    private final TextWatcher textWatcher;
+    private final View.OnFocusChangeListener prevFocusListener;
+    private final View.OnFocusChangeListener focusListener;
 
     private Runnable pending;
     private boolean suppress = false;
@@ -92,23 +96,32 @@ public final class SuggestionsController {
         this.adapter = new Adapter(activity);
         this.maxListHeightPx = Math.round(300f * activity.getResources().getDisplayMetrics().density);
 
-        list.getLayoutParams().height = maxListHeightPx;
+        final ViewGroup.LayoutParams listLp = list.getLayoutParams();
+        if (listLp != null) {
+            listLp.height = maxListHeightPx;
+        }
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, pos, id) -> {
-            final SuggestionItem item = adapter.getItem(pos);
+            final int adapterPos = pos - list.getHeaderViewsCount();
+            if (adapterPos < 0 || adapterPos >= adapter.getCount()) return;
+            final SuggestionItem item = adapter.getItem(adapterPos);
+            if (item == null) return;
             setText(item.isSearch ? item.title : item.targetUrl);
             if (listener != null) listener.onSuggestionPicked(item.targetUrl);
             urlBar.clearFocus();
             hide();
         });
 
-        urlBar.addTextChangedListener(new TextWatcher() {
+        this.textWatcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
                 if (suppress) return;
                 final String q = s.toString().trim();
-                if (pending != null) debounce.removeCallbacks(pending);
+                if (pending != null) {
+                    debounce.removeCallbacks(pending);
+                    pending = null;
+                }
                 if (q.length() < 1 || q.length() > SuggestionRanker.MAX_QUERY_CHARS) {
                     hide();
                     return;
@@ -116,12 +129,16 @@ public final class SuggestionsController {
                 pending = () -> runQuery(q);
                 debounce.postDelayed(pending, 150);
             }
-        });
+        };
+        urlBar.addTextChangedListener(textWatcher);
 
-        urlBar.setOnFocusChangeListener((v, hasFocus) -> {
+        this.prevFocusListener = urlBar.getOnFocusChangeListener();
+        this.focusListener = (v, hasFocus) -> {
+            if (prevFocusListener != null) prevFocusListener.onFocusChange(v, hasFocus);
             if (!hasFocus) hide();
             if (listener != null) listener.onUrlFocusChanged(hasFocus);
-        });
+        };
+        urlBar.setOnFocusChangeListener(focusListener);
 
         this.fitHeightRunnable = () -> {
             if (isVisible()) fitListHeight();
@@ -148,7 +165,9 @@ public final class SuggestionsController {
         if (!urlBar.getText().toString().trim().equals(q)) return;
 
         final int token = ++generation;
-        final boolean fetchRemote = BrowserSettings.isSearchSuggestionsEnabled(activity)
+        final boolean isIncognito = listener != null && listener.isIncognitoContext();
+        final boolean fetchRemote = !isIncognito
+                && BrowserSettings.isSearchSuggestionsEnabled(activity)
                 && SearchSuggestionsClient.shouldFetchRemote(q);
 
         final List<HistoryStore.Entry> historyHolder = new ArrayList<>();
@@ -272,9 +291,20 @@ public final class SuggestionsController {
         }
 
         final int measureWidth = parentInnerWidth > 0 ? parentInnerWidth : list.getWidth();
+        if (measureWidth <= 0) {
+            final ViewGroup.LayoutParams lp = list.getLayoutParams();
+            if (lp != null && lp.height != maxAllowed) {
+                lp.height = maxAllowed;
+                list.setLayoutParams(lp);
+            }
+            if (parent != null) {
+                parent.removeCallbacks(fitHeightRunnable);
+                parent.post(fitHeightRunnable);
+            }
+            return;
+        }
         final int widthSpec = View.MeasureSpec.makeMeasureSpec(
-                Math.max(0, measureWidth),
-                measureWidth > 0 ? View.MeasureSpec.EXACTLY : View.MeasureSpec.UNSPECIFIED);
+                measureWidth, View.MeasureSpec.EXACTLY);
 
         int total = list.getPaddingTop() + list.getPaddingBottom()
                 + Math.max(0, count - 1) * Math.max(0, list.getDividerHeight());
@@ -296,6 +326,10 @@ public final class SuggestionsController {
 
     public void hide() {
         generation++;   // invalidate any query still in flight
+        if (pending != null) {
+            debounce.removeCallbacks(pending);
+            pending = null;
+        }
         searchClient.cancelPending();
         list.setVisibility(View.GONE);
     }
@@ -312,10 +346,17 @@ public final class SuggestionsController {
 
     public void dispose() {
         generation++;
+        listener = null;
         if (pending != null) {
             debounce.removeCallbacks(pending);
             pending = null;
         }
+        debounce.removeCallbacksAndMessages(null);
+        urlBar.removeTextChangedListener(textWatcher);
+        if (urlBar.getOnFocusChangeListener() == focusListener) {
+            urlBar.setOnFocusChangeListener(prevFocusListener);
+        }
+        list.setOnItemClickListener(null);
         if (list.getParent() instanceof View) {
             final View p = (View) list.getParent();
             p.removeCallbacks(fitHeightRunnable);
@@ -384,19 +425,21 @@ public final class SuggestionsController {
                 h = (ViewHolder) v.getTag();
             }
             final SuggestionItem item = data.get(pos);
-            if (item.isSearch) {
-                h.icon.setTag(R.id.tag_favicon_key, null);
-                h.icon.setImageResource(R.drawable.ic_search);
-                h.icon.setVisibility(View.VISIBLE);
-            } else if (bindFavicon) {
-                FaviconStore.get(activity).bindInto(h.icon, item.targetUrl, R.drawable.ic_history, false);
-            } else {
-                h.icon.setTag(R.id.tag_favicon_key, null);
-                h.icon.setImageResource(R.drawable.ic_history);
-                h.icon.setVisibility(View.VISIBLE);
+            if (h.icon != null) {
+                if (item.isSearch) {
+                    h.icon.setTag(R.id.tag_favicon_key, null);
+                    h.icon.setImageResource(R.drawable.ic_search);
+                    h.icon.setVisibility(View.VISIBLE);
+                } else if (bindFavicon) {
+                    FaviconStore.get(activity).bindInto(h.icon, item.targetUrl, R.drawable.ic_history, false);
+                } else {
+                    h.icon.setTag(R.id.tag_favicon_key, null);
+                    h.icon.setImageResource(R.drawable.ic_history);
+                    h.icon.setVisibility(View.VISIBLE);
+                }
             }
-            h.title.setText(item.title);
-            h.sub.setText(item.subtitle);
+            if (h.title != null) h.title.setText(item.title);
+            if (h.sub != null) h.sub.setText(item.subtitle);
             return v;
         }
     }

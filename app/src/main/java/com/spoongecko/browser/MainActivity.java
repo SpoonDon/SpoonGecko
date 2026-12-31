@@ -1923,6 +1923,16 @@ public class MainActivity extends Activity
         runOnUiThread(() -> {
             applyResponsiveToolbarLayout();
             final boolean locked = isActiveTabPrivacyLocked();
+            final boolean isPriv = t != null && t.isPrivate;
+            if (urlBar != null) {
+                final int curIme = urlBar.getImeOptions();
+                final int desiredIme = isPriv
+                        ? (curIme | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
+                        : (curIme & ~EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+                if (desiredIme != curIme) {
+                    urlBar.setImeOptions(desiredIme);
+                }
+            }
             boolean fwd = !locked && t != null && t.canGoForward;
             syncForwardButtonState(fwd);
             // [F14] Always mirror tab.url (or active pending/failed URL) into the bar — also when empty —
@@ -2612,6 +2622,16 @@ public class MainActivity extends Activity
         }
         return bookmarks.isCachedBookmarked(t.url) ? "Remove bookmark" : "Bookmark page";
     }
+    @Override public boolean isCurrentPageBookmarked() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return !isActiveTabPrivacyLocked() && t != null && !screen.isHomePanelVisible()
+                && BookmarkRepository.isBookmarkable(t.url, t.title)
+                && bookmarks.isCachedBookmarked(t.url);
+    }
+    @Override public boolean isIncognito() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return t != null && t.isPrivate;
+    }
     @Override public void onToggleBookmark() {
         final Tab t = tabManager == null ? null : tabManager.getActiveTab();
         if (isActiveTabPrivacyLocked() || screen.isHomePanelVisible()
@@ -2885,6 +2905,12 @@ public class MainActivity extends Activity
             MotionPolish.animateFocusGlow(urlInputContainer, hasFocus);
         }
         updateUrlFavicon();
+    }
+
+    @Override
+    public boolean isIncognitoContext() {
+        final Tab t = tabManager == null ? null : tabManager.getActiveTab();
+        return t != null && t.isPrivate;
     }
 
     // ------------------------------------------------------------------

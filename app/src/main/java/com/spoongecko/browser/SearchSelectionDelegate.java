@@ -58,6 +58,7 @@ public class SearchSelectionDelegate extends BasicSelectionActionDelegate {
         super.onShowActionRequest(session, selection);
         if (selectionListener != null && selection != null
                 && (selection.flags & FLAG_IS_COLLAPSED) == 0
+                && (selection.flags & FLAG_IS_PASSWORD) == 0
                 && selection.text != null && !selection.text.trim().isEmpty()) {
             selectionListener.onSelectionShown(session, selection);
         }
@@ -111,7 +112,7 @@ public class SearchSelectionDelegate extends BasicSelectionActionDelegate {
     /** True when something real is selected (not a caret, not a password field). */
     private boolean canSearch() {
         final GeckoSession.SelectionActionDelegate.Selection selection = mSelection;
-        if (selection == null) return false;
+        if (selection == null || handler == null) return false;
         if ((selection.flags & FLAG_IS_COLLAPSED) != 0) return false;
         // Never offer to send a password to a search engine.
         if ((selection.flags & FLAG_IS_PASSWORD) != 0) return false;
@@ -119,17 +120,40 @@ public class SearchSelectionDelegate extends BasicSelectionActionDelegate {
     }
 
     /** Selected text as a one-line search query of reasonable length. */
-    private static String toQuery(String text) {
-        if (text == null) return "";
-        String query = text.replaceAll("\\s+", " ").trim();
-        if (query.length() > MAX_QUERY_CHARS) {
-            query = query.substring(0, MAX_QUERY_CHARS);
+    static String toQuery(String text) {
+        if (text == null || text.isEmpty()) return "";
+        final int scanLimit = Math.min(text.length(), MAX_QUERY_CHARS * 4 + 64);
+        final StringBuilder sb = new StringBuilder(Math.min(text.length(), MAX_QUERY_CHARS + 1));
+        boolean pendingSpace = false;
+        boolean truncated = false;
+        for (int i = 0; i < scanLimit; i++) {
+            final char c = text.charAt(i);
+            if (Character.isWhitespace(c) || c < 0x20 || c == 0x7f) {
+                if (sb.length() > 0) pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace) {
+                if (sb.length() >= MAX_QUERY_CHARS) {
+                    truncated = true;
+                    break;
+                }
+                sb.append(' ');
+                pendingSpace = false;
+            }
+            if (sb.length() >= MAX_QUERY_CHARS) {
+                truncated = true;
+                break;
+            }
+            sb.append(c);
+        }
+        String query = sb.toString();
+        if (truncated || text.length() > scanLimit) {
             final int lastSpace = query.lastIndexOf(' ');
             if (lastSpace > MAX_QUERY_CHARS / 2) query = query.substring(0, lastSpace);
-            // Do not leave half of a surrogate pair (an emoji) at the end.
-            if (!query.isEmpty() && Character.isHighSurrogate(query.charAt(query.length() - 1))) {
-                query = query.substring(0, query.length() - 1);
-            }
+        }
+        // Do not leave half of a surrogate pair (an emoji) at the end.
+        if (!query.isEmpty() && Character.isHighSurrogate(query.charAt(query.length() - 1))) {
+            query = query.substring(0, query.length() - 1);
         }
         return query;
     }

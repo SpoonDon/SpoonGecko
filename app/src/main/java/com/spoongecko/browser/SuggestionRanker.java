@@ -99,8 +99,26 @@ final class SuggestionRanker {
         final String s = shortUrl(url);
         final String host = hostOf(url);
         if (host.isEmpty()) return s;
-        final int hostEnd = s.toLowerCase(Locale.ROOT).indexOf(host) + host.length();
-        return host + (hostEnd <= s.length() ? s.substring(hostEnd) : "");
+        final int schemeIdx = url != null ? url.indexOf("://") : -1;
+        final String scheme = schemeIdx > 0
+                ? url.substring(0, schemeIdx).toLowerCase(Locale.ROOT)
+                : "";
+        int authEnd = s.length();
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c == '/' || c == '\\' || c == '?' || c == '#') {
+                authEnd = i;
+                break;
+            }
+        }
+        String normHost = host;
+        if ("http".equals(scheme) && normHost.endsWith(":80")) {
+            normHost = normHost.substring(0, normHost.length() - 3);
+        } else if ("https".equals(scheme) && normHost.endsWith(":443")) {
+            normHost = normHost.substring(0, normHost.length() - 4);
+        }
+        final String rest = authEnd <= s.length() ? s.substring(authEnd) : "";
+        return normHost + rest;
     }
 
     private static String stripSchemeAndWww(String s) {
@@ -211,7 +229,7 @@ final class SuggestionRanker {
         double recency = 0;
         if (e.lastVisited > 0) {
             final long age = nowMs - e.lastVisited;
-            recency = age < DAY_MS ? 6 : age < 7 * DAY_MS ? 4 : age < 30 * DAY_MS ? 2 : 0;
+            recency = age < 0 ? 0 : age < DAY_MS ? 6 : age < 7 * DAY_MS ? 4 : age < 30 * DAY_MS ? 2 : 0;
         }
         return Math.min(15.0, visits + recency);
     }

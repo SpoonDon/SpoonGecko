@@ -395,4 +395,20 @@ public class BrowserSettingsAndRoutingTest {
         assertEquals("POST", parsed.method);
         assertEquals("POST", parsed.copy().method);
     }
+
+    @Test
+    public void popupsController_isSafeContextNavScheme_filtersSchemes() {
+        assertTrue(PopupsController.isSafeContextNavScheme("https://example.com/a", false));
+        assertTrue(PopupsController.isSafeContextNavScheme("http://example.com/a", false));
+        assertFalse(PopupsController.isSafeContextNavScheme("javascript:alert(1)", false));
+        assertFalse(PopupsController.isSafeContextNavScheme("file:///etc/passwd", false));
+        assertFalse(PopupsController.isSafeContextNavScheme("content://com.example/secret", false));
+        assertFalse(PopupsController.isSafeContextNavScheme("intent://scan/#Intent;end", false));
+        assertFalse(PopupsController.isSafeContextNavScheme("data:text/html,hi", false));
+        assertFalse(PopupsController.isSafeContextNavScheme("blob:https://example.com/123", false));
+        assertTrue(PopupsController.isSafeContextNavScheme("data:image/png;base64,AAAA", true));
+        assertTrue(PopupsController.isSafeContextNavScheme("blob:https://example.com/123", true));
+        assertFalse(PopupsController.isSafeContextNavScheme("", true));
+        assertFalse(PopupsController.isSafeContextNavScheme(null, false));
+    }
 }

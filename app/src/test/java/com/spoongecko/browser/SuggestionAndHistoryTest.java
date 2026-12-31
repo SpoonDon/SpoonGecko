@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -106,5 +107,80 @@ public class SuggestionAndHistoryTest {
         assertTrue(!HistoryRepository.isTrackableUrl("https://example.com/\nbad", "Bad"));
         assertTrue(HistoryRepository.isTrackableUrl("http://example.com/page", "Example"));
         assertTrue(HistoryRepository.isTrackableUrl("https://example.com/page", "Example"));
+    }
+
+    @Test
+    public void suggestionRanker_keyStripsUserinfoAndDefaultPorts_andClampsFutureTimestamps() {
+        assertEquals("example.com/path",
+                SuggestionRanker.key("https://example.com@example.com/path"));
+        assertEquals(
+                SuggestionRanker.key("http://example.com/a"),
+                SuggestionRanker.key("http://example.com:80/a"));
+        assertEquals(
+                SuggestionRanker.key("https://example.com/a"),
+                SuggestionRanker.key("https://example.com:443/a"));
+        assertEquals("example.com:8080/a",
+                SuggestionRanker.key("https://example.com:8080/a"));
+
+        final long now = 1_700_000_000_000L;
+        final List<HistoryStore.Entry> ranked = SuggestionRanker.rank(
+                Arrays.asList(
+                        new HistoryStore.Entry("https://future.example", "Example Future", now + 86_400_000L, 1),
+                        new HistoryStore.Entry("https://now.example", "Example Now", now, 1)
+                ),
+                SuggestionRanker.parse("example"), 5, now);
+        assertEquals(2, ranked.size());
+        assertEquals("Expected just-visited entry to outrank future timestamp",
+                "https://now.example", ranked.get(0).url);
+    }
+
+    @Test
+    public void listSearchFilter_tokenizeCapsFallbackTokens() {
+        final String longText = "one two three four five six seven eight nine ten eleven twelve";
+        final List<String> tokens = ListSearchFilter.tokenize(longText);
+        assertEquals(ListSearchFilter.MAX_TOKENS, tokens.size());
+        assertEquals("one", tokens.get(0));
+        assertEquals("five", tokens.get(4));
+    }
+
+    @Test
+    public void searchSelectionDelegate_toQuerySanitizesAndPreservesSurrogates() {
+        assertEquals("hello world", SearchSelectionDelegate.toQuery("  hello\t\r\n\u0007  world  "));
+        final StringBuilder longText = new StringBuilder();
+        for (int i = 0; i < 60; i++) {
+            longText.append("word").append(i).append(' ');
+        }
+        final String truncated = SearchSelectionDelegate.toQuery(longText.toString());
+        assertTrue(truncated.length() <= 400);
+        assertFalse(truncated.endsWith(" "));
+
+        // Place a surrogate pair right across the 400-char boundary with no spaces.
+        final StringBuilder noSpace = new StringBuilder();
+        for (int i = 0; i < 399; i++) noSpace.append('a');
+        noSpace.append("\uD83D\uDE00").append("tail");
+        final String surr = SearchSelectionDelegate.toQuery(noSpace.toString());
+        assertTrue(surr.length() <= 400);
+        final char last = surr.charAt(surr.length() - 1);
+        assertFalse("Must not leave dangling high surrogate", Character.isHighSurrogate(last));
+    }
+
+    @Test
+    public void searchSuggestionsClient_blocksSensitiveQueriesAndSanitizesResults() {
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("blob:https://example.com/123"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("content://com.example/item"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("intent://scan/#Intent;end"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("mailto:user@example.com"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("printer.local"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("nas.lan"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("user:pass@host"));
+        assertFalse(SearchSuggestionsClient.shouldFetchRemote("alice@example.com"));
+        assertTrue(SearchSuggestionsClient.shouldFetchRemote("weather"));
+        assertTrue(SearchSuggestionsClient.shouldFetchRemote("cats wikipedia"));
+
+        assertEquals("hello world", SearchSuggestionsClient.sanitizeSuggestion("  hello\r\n\u0001  world\u007f "));
+        final StringBuilder overlong = new StringBuilder();
+        for (int i = 0; i < SuggestionRanker.MAX_QUERY_CHARS + 50; i++) overlong.append('x');
+        assertEquals(SuggestionRanker.MAX_QUERY_CHARS,
+                SearchSuggestionsClient.sanitizeSuggestion(overlong.toString()).length());
     }
 }

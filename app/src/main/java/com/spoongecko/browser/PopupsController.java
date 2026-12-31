@@ -2,9 +2,12 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
+import android.os.PersistableBundle;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.PorterDuff;
@@ -88,12 +91,16 @@ public final class PopupsController {
         void onTranslateMenuAction();
         /** [BOOKMARKS] Label for bookmarking/unbookmarking the current session page, or null if not bookmarkable. */
         String bookmarkMenuLabel();
+        /** [BOOKMARKS] Whether the current session page is currently bookmarked. */
+        default boolean isCurrentPageBookmarked() { return false; }
+        /** [INCOGNITO] Whether the active tab is in incognito mode. */
+        default boolean isIncognito() { return false; }
         /** [BOOKMARKS] Toggle bookmark state for the current session page. */
         void onToggleBookmark();
         /** [BOOKMARKS] Show the saved bookmarks dialog. */
         void onShowBookmarks();
         /** [SELECT] Trigger native text selection at a long-pressed context-menu point. */
-        default void onSelectTextAt(int screenX, int screenY, String fallbackText) {}
+        default void onSelectTextAt(int screenX, int y, String fallbackText) {}
     }
 
     private final Activity activity;
@@ -103,6 +110,10 @@ public final class PopupsController {
 
     private PopupWindow menuPopup;
     private PopupWindow contextMenuPopup;
+    private boolean pendingOpenMenuPost = false;
+    private boolean menuActionFired = false;
+    private View pendingMenuDismissView;
+    private Runnable pendingMenuDismissRunnable;
 
     public PopupsController(Activity activity, GeckoView geckoView, View menuAnchor, Host host) {
         this.activity = activity;
@@ -112,7 +123,10 @@ public final class PopupsController {
     }
 
     public void showMenu() {
-        if (menuPopup != null && menuPopup.isShowing()) { menuPopup.dismiss(); return; }
+        if (menuPopup != null && menuPopup.isShowing()) {
+            safeDismiss(menuPopup);
+            return;
+        }
         openMenu();
     }
 
@@ -138,6 +152,7 @@ public final class PopupsController {
         final LinearLayout container = new LinearLayout(activity);
         container.setOrientation(LinearLayout.VERTICAL);
 
+        menuActionFired = false;
         // Quick-action bar along the top for frequent one-tap page actions.
         addQuickActionBar(container);
         addDivider(container);
@@ -301,8 +316,10 @@ public final class PopupsController {
 
         if (menuAnchor == null || !menuAnchor.isAttachedToWindow() || menuAnchor.getWindowToken() == null) {
             if (menuPopup == popup) menuPopup = null;
-            if (menuAnchor != null) {
+            if (menuAnchor != null && !pendingOpenMenuPost) {
+                pendingOpenMenuPost = true;
                 menuAnchor.post(() -> {
+                    pendingOpenMenuPost = false;
                     if (activity != null && !activity.isFinishing() && !activity.isDestroyed()
                             && menuAnchor.isAttachedToWindow() && menuAnchor.getWindowToken() != null
                             && (menuPopup == null || !menuPopup.isShowing())) {
@@ -336,7 +353,7 @@ public final class PopupsController {
 
         final String bookmarkLabel = host.bookmarkMenuLabel();
         final boolean canBookmark = bookmarkLabel != null;
-        final boolean isBookmarked = "Remove bookmark".equals(bookmarkLabel);
+        final boolean isBookmarked = canBookmark && host.isCurrentPageBookmarked();
 
         final boolean canForward = host.canGoForward();
         strip.addView(quickIconButton(
@@ -376,22 +393,24 @@ public final class PopupsController {
             btn.setColorFilter(0xFF64B5FF, PorterDuff.Mode.SRC_IN);
         }
         MotionPolish.attachPressScale(btn, 0.90f);
-        final boolean[] fired = {false};
         btn.setOnClickListener(v -> {
+            if (menuActionFired) return;
+            menuActionFired = true;
             if (bookmarkPop && MotionPolish.animatorsEnabled()) {
-                if (fired[0]) return;
-                fired[0] = true;
                 final PopupWindow target = menuPopup;
                 MotionPolish.popBookmarkIcon(btn, !accentBlue);
                 action.run();
-                btn.postDelayed(() -> {
+                cancelPendingMenuDismiss();
+                pendingMenuDismissView = btn;
+                pendingMenuDismissRunnable = () -> {
+                    pendingMenuDismissRunnable = null;
+                    pendingMenuDismissView = null;
                     if (target != null && menuPopup == target) {
-                        try {
-                            if (target.isShowing()) target.dismiss();
-                        } catch (Exception ignored) { }
+                        safeDismiss(target);
                         if (menuPopup == target) menuPopup = null;
                     }
-                }, 210L);
+                };
+                btn.postDelayed(pendingMenuDismissRunnable, 210L);
             } else {
                 dismissAll();
                 action.run();
@@ -438,57 +457,73 @@ public final class PopupsController {
 
         final String copyableText = firstNonEmptyTrimmed(
                 element.linkText, element.title, element.altText);
+        final boolean sensitiveClipboard = host.isIncognito();
 
         if (hasLink) {
-            addMenuItem(container, R.drawable.ic_new_tab, "Open link in new tab", null, false, false,
-                    () -> host.onOpenInNewTab(link));
-            if (host.isTabGroupsEnabled()) {
-                addMenuItem(container, R.drawable.ic_tab_group,
-                        activity.getString(R.string.context_open_in_new_tab_group),
-                        null, false, false, () -> host.onOpenInNewTabInGroup(link));
+            final boolean linkSafeNav = isSafeContextNavScheme(link, false);
+            if (linkSafeNav) {
+                addMenuItem(container, R.drawable.ic_new_tab, "Open link in new tab", null, false, false,
+                        () -> host.onOpenInNewTab(link));
+                if (host.isTabGroupsEnabled()) {
+                    addMenuItem(container, R.drawable.ic_tab_group,
+                            activity.getString(R.string.context_open_in_new_tab_group),
+                            null, false, false, () -> host.onOpenInNewTabInGroup(link));
+                }
             }
-            if (host.canOpenExternalUrl(link)) {
+            if (linkSafeNav && host.canOpenExternalUrl(link)) {
                 addMenuItem(container, R.drawable.ic_open_in_app,
                         activity.getString(R.string.context_open_link_in_app),
                         null, false, false, () -> host.onOpenExternalUrlInApp(link));
             }
-            addMenuItem(container, R.drawable.ic_download, "Download link", null, false, false,
-                    () -> host.onDownloadUrl(link));
+            if (linkSafeNav) {
+                addMenuItem(container, R.drawable.ic_download, "Download link", null, false, false,
+                        () -> host.onDownloadUrl(link));
+            }
             addMenuItem(container, R.drawable.ic_copy, "Copy link", null, false, false,
-                    () -> copyToClipboard(activity, link));
+                    () -> copyToClipboard(activity, link, "URL", sensitiveClipboard));
             if (!copyableText.isEmpty()) {
                 addMenuItem(container, R.drawable.ic_copy,
                         activity.getString(R.string.context_copy_link_text),
-                        null, false, false, () -> copyToClipboard(activity, copyableText, "Text"));
+                        null, false, false, () -> copyToClipboard(activity, copyableText, "Text", sensitiveClipboard));
             }
             if (!hasSrc || !copyableText.isEmpty()) {
                 addMenuItem(container, R.drawable.ic_select_text,
                         activity.getString(R.string.context_select_text),
                         null, false, false, () -> host.onSelectTextAt(x, y, copyableText));
             }
-            addMenuItem(container, R.drawable.ic_share, "Share link", null, false, false,
-                    () -> shareText(activity, link));
+            if (linkSafeNav) {
+                addMenuItem(container, R.drawable.ic_share, "Share link", null, false, false,
+                        () -> shareText(activity, link));
+            }
         }
         if (hasSrc) {
             if (hasLink) addDivider(container);
-            addMenuItem(container, R.drawable.ic_new_tab, "Open in new tab", null, false, false,
-                    () -> host.onOpenInNewTab(src));
-            if (host.isTabGroupsEnabled()) {
-                addMenuItem(container, R.drawable.ic_tab_group,
-                        activity.getString(R.string.context_open_in_new_tab_group),
-                        null, false, false, () -> host.onOpenInNewTabInGroup(src));
+            final boolean srcSafeOpen = isSafeContextNavScheme(src, false);
+            final boolean srcSafeDownload = isSafeContextNavScheme(src, true);
+            if (srcSafeOpen) {
+                addMenuItem(container, R.drawable.ic_new_tab, "Open in new tab", null, false, false,
+                        () -> host.onOpenInNewTab(src));
+                if (host.isTabGroupsEnabled()) {
+                    addMenuItem(container, R.drawable.ic_tab_group,
+                            activity.getString(R.string.context_open_in_new_tab_group),
+                            null, false, false, () -> host.onOpenInNewTabInGroup(src));
+                }
             }
-            if ((!hasLink || !src.equals(link)) && host.canOpenExternalUrl(src)) {
+            if (srcSafeOpen && (!hasLink || !src.equals(link)) && host.canOpenExternalUrl(src)) {
                 addMenuItem(container, R.drawable.ic_open_in_app,
                         activity.getString(R.string.menu_open_in_app),
                         null, false, false, () -> host.onOpenExternalUrlInApp(src));
             }
-            addMenuItem(container, R.drawable.ic_download, "Download", null, false, false,
-                    () -> host.onDownloadUrl(src));
+            if (srcSafeDownload) {
+                addMenuItem(container, R.drawable.ic_download, "Download", null, false, false,
+                        () -> host.onDownloadUrl(src));
+            }
             addMenuItem(container, R.drawable.ic_copy, "Copy URL", null, false, false,
-                    () -> copyToClipboard(activity, src));
-            addMenuItem(container, R.drawable.ic_share, "Share URL", null, false, false,
-                    () -> shareText(activity, src));
+                    () -> copyToClipboard(activity, src, "URL", sensitiveClipboard));
+            if (srcSafeOpen) {
+                addMenuItem(container, R.drawable.ic_share, "Share URL", null, false, false,
+                        () -> shareText(activity, src));
+            }
         }
 
         scroll.addView(container, new FrameLayout.LayoutParams(
@@ -513,7 +548,10 @@ public final class PopupsController {
         final int availH = Math.max(dp(48), safeBottom - safeTop);
         final int popupH = Math.min(wantedH, availH);
 
-        if (contextMenuPopup != null && contextMenuPopup.isShowing()) contextMenuPopup.dismiss();
+        if (contextMenuPopup != null) {
+            safeDismiss(contextMenuPopup);
+            contextMenuPopup = null;
+        }
         final PopupWindow popup = new PopupWindow(card, popupW, popupH, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setOutsideTouchable(true);
@@ -546,23 +584,44 @@ public final class PopupsController {
             winY -= popupH;
         }
         winY = Math.max(safeTop, Math.min(safeBottom - popupH, winY));
-        popup.showAtLocation(geckoView, Gravity.TOP | Gravity.LEFT, winX, winY);
+        try {
+            popup.showAtLocation(geckoView, Gravity.TOP | Gravity.LEFT, winX, winY);
+        } catch (RuntimeException ignored) {
+            stopWatching.run();
+            if (contextMenuPopup == popup) contextMenuPopup = null;
+        }
+    }
+
+    static boolean isSafeContextNavScheme(String rawUrl, boolean allowInlineMediaData) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            final Uri uri = Uri.parse(rawUrl.trim());
+            final String scheme = uri.getScheme();
+            if (scheme == null || scheme.isEmpty()) return false;
+            final String s = scheme.toLowerCase(java.util.Locale.ROOT);
+            if (allowInlineMediaData && ("data".equals(s) || "blob".equals(s))) {
+                return true;
+            }
+            return !ExternalAppOpener.isBlockedExternalScheme(s);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private void addContextHeader(LinearLayout parent, String rawUrl) {
-        String label = rawUrl;
+        String label = rawUrl != null ? rawUrl : "";
         try {
-            final Uri uri = Uri.parse(rawUrl);
-            final String hostName = uri.getHost();
-            if (hostName != null && !hostName.isEmpty()) {
-                label = hostName.startsWith("www.") ? hostName.substring(4) : hostName;
-                final String path = uri.getPath();
-                if (path != null && path.length() > 1) label += path;
-            }
+            final Uri uri = Uri.parse(label);
+            label = ExternalAppOpener.formatPreviewUrl(activity, label, uri);
         } catch (RuntimeException ignored) { }
+        final StringBuilder clean = new StringBuilder(label.length());
+        for (int i = 0; i < label.length(); i++) {
+            final char c = label.charAt(i);
+            if (c >= 0x20 && c != 0x7f) clean.append(c);
+        }
 
         final TextView tv = new TextView(activity);
-        tv.setText(label);
+        tv.setText(clean.toString());
         tv.setTypeface(BrowserDialogs.interTypeface(activity));
         tv.setTextSize(12);
         tv.setTextColor(0x99FFFFFF);
@@ -574,12 +633,37 @@ public final class PopupsController {
     }
 
     public void dismissAll() {
-        if (menuPopup != null) { menuPopup.dismiss(); menuPopup = null; }
+        cancelPendingMenuDismiss();
+        if (menuPopup != null) {
+            final PopupWindow p = menuPopup;
+            menuPopup = null;
+            safeDismiss(p);
+        }
         dismissContextMenu();
     }
 
+    private void cancelPendingMenuDismiss() {
+        if (pendingMenuDismissView != null && pendingMenuDismissRunnable != null) {
+            pendingMenuDismissView.removeCallbacks(pendingMenuDismissRunnable);
+        }
+        pendingMenuDismissView = null;
+        pendingMenuDismissRunnable = null;
+    }
+
     private void dismissContextMenu() {
-        if (contextMenuPopup != null) { contextMenuPopup.dismiss(); contextMenuPopup = null; }
+        if (contextMenuPopup != null) {
+            final PopupWindow p = contextMenuPopup;
+            contextMenuPopup = null;
+            safeDismiss(p);
+        }
+    }
+
+    private static void safeDismiss(PopupWindow popup) {
+        if (popup == null) return;
+        try {
+            if (popup.isShowing()) popup.dismiss();
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void addDivider(LinearLayout parent) {
@@ -601,6 +685,7 @@ public final class PopupsController {
         final LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
         row.setBackgroundResource(R.drawable.bg_glass_menu_item);
         row.setClickable(true);
@@ -611,6 +696,7 @@ public final class PopupsController {
             iv.setImageResource(iconRes);
             iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             iv.setColorFilter(red ? 0xFFFF5E54 : 0xD9FFFFFF, PorterDuff.Mode.SRC_IN);
+            iv.setContentDescription(null);
             final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(18), dp(18));
             ilp.setMarginEnd(dp(12));
             row.addView(iv, ilp);
@@ -647,6 +733,8 @@ public final class PopupsController {
         lp.bottomMargin = dp(1);
         parent.addView(row, lp);
         row.setOnClickListener(v -> {
+            if (menuActionFired) return;
+            menuActionFired = true;
             dismissAll();
             action.run();
         });
@@ -668,10 +756,21 @@ public final class PopupsController {
     }
 
     public static void copyToClipboard(Activity activity, String text, String label) {
-        ClipboardManager cm = (ClipboardManager)
+        copyToClipboard(activity, text, label, false);
+    }
+
+    public static void copyToClipboard(Activity activity, String text, String label, boolean sensitive) {
+        if (activity == null || text == null || text.isEmpty()) return;
+        final ClipboardManager cm = (ClipboardManager)
                 activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) return;
-        cm.setPrimaryClip(ClipData.newPlainText(label != null ? label : "Text", text));
+        final ClipData clip = ClipData.newPlainText(label != null ? label : "Text", text);
+        if (sensitive && Build.VERSION.SDK_INT >= 33) {
+            final PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+            clip.getDescription().setExtras(extras);
+        }
+        cm.setPrimaryClip(clip);
         Toast.makeText(activity, "Copied", Toast.LENGTH_SHORT).show();
     }
 
@@ -681,11 +780,14 @@ public final class PopupsController {
      * reports whether the sheet was actually shown.
      */
     public static boolean shareText(Activity activity, String text) {
+        if (activity == null || TextUtils.isEmpty(text)) return false;
         try {
-            Intent i = new Intent(Intent.ACTION_SEND);
+            final Intent i = new Intent(Intent.ACTION_SEND);
             i.setType("text/plain");
             i.putExtra(Intent.EXTRA_TEXT, text);
-            activity.startActivity(Intent.createChooser(i, "Share"));
+            final Intent chooser = Intent.createChooser(i, "Share");
+            if (chooser == null) return false;
+            activity.startActivity(chooser);
             return true;
         } catch (Exception e) {
             Toast.makeText(activity, "No share app available", Toast.LENGTH_SHORT).show();

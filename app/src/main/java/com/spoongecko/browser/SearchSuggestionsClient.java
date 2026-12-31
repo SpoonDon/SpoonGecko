@@ -25,6 +25,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -42,6 +43,7 @@ final class SearchSuggestionsClient {
     private final ExecutorService executor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger activeToken = new AtomicInteger(0);
+    private final AtomicReference<HttpURLConnection> activeConn = new AtomicReference<>();
 
     SearchSuggestionsClient() {
         final ThreadPoolExecutor pool = new ThreadPoolExecutor(
@@ -54,37 +56,93 @@ final class SearchSuggestionsClient {
         this.executor = pool;
     }
 
-    /** Returns false for explicit URIs or local host/IP targets that should not leave the device. */
+    /** Returns false for explicit URIs, credentialed tokens, or local host/IP targets. */
     static boolean shouldFetchRemote(String query) {
         if (query == null) return false;
         final String trimmed = query.trim();
         if (trimmed.isEmpty() || trimmed.length() > SuggestionRanker.MAX_QUERY_CHARS) return false;
         final String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.contains("://")
-                || lower.startsWith("about:")
-                || lower.startsWith("data:")
-                || lower.startsWith("file:")
-                || lower.startsWith("javascript:")) {
+        if (lower.contains("://") || hasBlockedPrefix(lower)) {
+            return false;
+        }
+        if (trimmed.indexOf(' ') < 0 && trimmed.indexOf('@') >= 0) {
             return false;
         }
         final LocalAddress.Authority auth = LocalAddress.parseAuthority(trimmed);
-        if (auth != null && (LocalAddress.isIpLiteral(auth.host) || "localhost".equals(auth.host))) {
+        if (auth != null && (LocalAddress.isIpLiteral(auth.host)
+                || "localhost".equals(auth.host)
+                || hasLocalHostnameSuffix(auth.host))) {
             return false;
         }
         return true;
     }
 
+    private static boolean hasBlockedPrefix(String lower) {
+        return lower.startsWith("about:")
+                || lower.startsWith("data:")
+                || lower.startsWith("file:")
+                || lower.startsWith("javascript:")
+                || lower.startsWith("blob:")
+                || lower.startsWith("content:")
+                || lower.startsWith("intent:")
+                || lower.startsWith("moz-extension:")
+                || lower.startsWith("chrome:")
+                || lower.startsWith("view-source:")
+                || lower.startsWith("filesystem:")
+                || lower.startsWith("jar:")
+                || lower.startsWith("mailto:")
+                || lower.startsWith("tel:")
+                || lower.startsWith("sms:")
+                || lower.startsWith("magnet:")
+                || lower.startsWith("vbscript:");
+    }
+
+    private static boolean hasLocalHostnameSuffix(String host) {
+        if (host == null || host.isEmpty()) return false;
+        return host.endsWith(".localhost")
+                || host.endsWith(".local")
+                || host.endsWith(".lan")
+                || host.endsWith(".home.arpa")
+                || host.endsWith(".internal")
+                || host.endsWith(".localdomain")
+                || host.endsWith(".home")
+                || host.endsWith(".intranet");
+    }
+
+    private void disconnectActiveAsync() {
+        final HttpURLConnection conn = activeConn.getAndSet(null);
+        if (conn == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            final Thread t = new Thread(() -> {
+                try {
+                    conn.disconnect();
+                } catch (RuntimeException ignored) {
+                }
+            }, "spoongecko-suggest-abort");
+            t.setDaemon(true);
+            t.start();
+        } else {
+            try {
+                conn.disconnect();
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
     void cancelPending() {
         activeToken.incrementAndGet();
+        disconnectActiveAsync();
     }
 
     void fetchAsync(final String query, final int limit, final Consumer<List<String>> callback) {
         if (!shouldFetchRemote(query) || limit <= 0) {
+            cancelPending();
             if (callback != null) mainHandler.post(() -> callback.accept(Collections.emptyList()));
             return;
         }
         final String trimmed = query.trim();
         final int token = activeToken.incrementAndGet();
+        disconnectActiveAsync();
         try {
             executor.execute(() -> {
                 if (token != activeToken.get()) return;
@@ -108,11 +166,15 @@ final class SearchSuggestionsClient {
         try {
             final URL url = new URL(ENDPOINT_PREFIX + Uri.encode(query));
             conn = (HttpURLConnection) url.openConnection();
+            if (token != activeToken.get()) return Collections.emptyList();
+            activeConn.set(conn);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Accept-Encoding", "identity");
             conn.setRequestProperty("User-Agent", "SpoonGecko");
 
             if (token != activeToken.get()) return Collections.emptyList();
@@ -128,7 +190,7 @@ final class SearchSuggestionsClient {
                 while ((n = in.read(buf)) > 0) {
                     if (token != activeToken.get()) return Collections.emptyList();
                     total += n;
-                    if (total > MAX_RESPONSE_BYTES) break;
+                    if (total > MAX_RESPONSE_BYTES) return Collections.emptyList();
                     bos.write(buf, 0, n);
                 }
             }
@@ -137,7 +199,13 @@ final class SearchSuggestionsClient {
             Log.d(TAG, "search suggest fetch skipped: " + e.getMessage());
             return Collections.emptyList();
         } finally {
-            if (conn != null) conn.disconnect();
+            if (conn != null) {
+                activeConn.compareAndSet(conn, null);
+                try {
+                    conn.disconnect();
+                } catch (RuntimeException ignored) {
+                }
+            }
         }
     }
 
@@ -154,14 +222,14 @@ final class SearchSuggestionsClient {
             if (root.length() >= 2 && root.optJSONArray(1) != null) {
                 final JSONArray items = root.getJSONArray(1);
                 for (int i = 0; i < items.length() && dedup.size() < limit; i++) {
-                    final String val = items.optString(i, "").trim();
+                    final String val = sanitizeSuggestion(items.optString(i, ""));
                     if (!val.isEmpty()) dedup.add(val);
                 }
             } else {
                 for (int i = 0; i < root.length() && dedup.size() < limit; i++) {
                     final JSONObject obj = root.optJSONObject(i);
                     if (obj == null) continue;
-                    final String val = obj.optString("phrase", "").trim();
+                    final String val = sanitizeSuggestion(obj.optString("phrase", ""));
                     if (!val.isEmpty()) dedup.add(val);
                 }
             }
@@ -171,8 +239,30 @@ final class SearchSuggestionsClient {
         }
     }
 
+    static String sanitizeSuggestion(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        final StringBuilder sb = new StringBuilder(Math.min(raw.length(), SuggestionRanker.MAX_QUERY_CHARS));
+        boolean pendingSpace = false;
+        for (int i = 0; i < raw.length(); i++) {
+            final char c = raw.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == ' ') {
+                if (sb.length() > 0) pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace) {
+                if (sb.length() >= SuggestionRanker.MAX_QUERY_CHARS) break;
+                sb.append(' ');
+                pendingSpace = false;
+            }
+            if (sb.length() >= SuggestionRanker.MAX_QUERY_CHARS) break;
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
     void shutdown() {
         activeToken.incrementAndGet();
+        disconnectActiveAsync();
         executor.shutdownNow();
     }
 }
