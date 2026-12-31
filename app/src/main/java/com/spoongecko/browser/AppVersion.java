@@ -51,17 +51,21 @@ final class AppVersion {
 
         final int dashIdx = s.indexOf('-');
         final String corePart = dashIdx >= 0 ? s.substring(0, dashIdx) : s;
-        final String prePart = dashIdx >= 0 ? s.substring(dashIdx + 1).trim() : "";
+        final String prePart = dashIdx >= 0 ? s.substring(dashIdx + 1) : "";
+        if (dashIdx >= 0 && prePart.isEmpty()) return null;
 
-        final String[] rawSegments = corePart.split("\\.");
+        final String[] rawSegments = corePart.split("\\.", -1);
         if (rawSegments.length == 0) return null;
 
         final List<Integer> coreNums = new ArrayList<>(rawSegments.length);
         for (String seg : rawSegments) {
-            final String trimmed = seg.trim();
-            if (trimmed.isEmpty()) return null;
+            if (seg.isEmpty()) return null;
+            for (int i = 0; i < seg.length(); i++) {
+                final char ch = seg.charAt(i);
+                if (ch < '0' || ch > '9') return null;
+            }
             try {
-                final long val = Long.parseLong(trimmed);
+                final long val = Long.parseLong(seg);
                 if (val < 0 || val > Integer.MAX_VALUE) return null;
                 coreNums.add((int) val);
             } catch (NumberFormatException e) {
@@ -69,7 +73,15 @@ final class AppVersion {
             }
         }
 
-        final String[] preParts = prePart.isEmpty() ? new String[0] : prePart.split("\\.");
+        final String[] preParts;
+        if (prePart.isEmpty()) {
+            preParts = new String[0];
+        } else {
+            preParts = prePart.split("\\.", -1);
+            for (String p : preParts) {
+                if (p.isEmpty()) return null;
+            }
+        }
         return new AppVersion(coreNums, preParts);
     }
 
@@ -118,25 +130,35 @@ final class AppVersion {
     private static int comparePreIdentifier(String a, String b) {
         final String idA = a == null ? "" : a.trim();
         final String idB = b == null ? "" : b.trim();
-        final Long numA = tryParseNonNegativeLong(idA);
-        final Long numB = tryParseNonNegativeLong(idB);
-        if (numA != null && numB != null) {
-            return Long.compare(numA, numB);
+        final boolean isNumA = isAllAsciiDigits(idA);
+        final boolean isNumB = isAllAsciiDigits(idB);
+        if (isNumA && isNumB) {
+            return compareUnsignedDigits(idA, idB);
         }
-        if (numA != null) return -1;
-        if (numB != null) return 1;
+        if (isNumA) return -1;
+        if (isNumB) return 1;
         return idA.toLowerCase(Locale.ROOT).compareTo(idB.toLowerCase(Locale.ROOT));
     }
 
-    private static Long tryParseNonNegativeLong(String s) {
-        if (s == null || s.isEmpty()) return null;
+    private static boolean isAllAsciiDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
         for (int i = 0; i < s.length(); i++) {
-            if (!Character.isDigit(s.charAt(i))) return null;
+            final char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
         }
-        try {
-            return Long.parseLong(s);
-        } catch (NumberFormatException e) {
-            return null;
+        return true;
+    }
+
+    private static int compareUnsignedDigits(String a, String b) {
+        int i = 0;
+        while (i < a.length() - 1 && a.charAt(i) == '0') i++;
+        int j = 0;
+        while (j < b.length() - 1 && b.charAt(j) == '0') j++;
+        final String na = a.substring(i);
+        final String nb = b.substring(j);
+        if (na.length() != nb.length()) {
+            return Integer.compare(na.length(), nb.length());
         }
+        return na.compareTo(nb);
     }
 }

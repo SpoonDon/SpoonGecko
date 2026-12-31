@@ -127,6 +127,7 @@ public final class ExtensionManager {
     private static final String UNIQUE_WORK_NAME = "spoongecko-extension-updates";
     private static final long STARTUP_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
     private static final long BACKGROUND_CHECK_PERIOD_HOURS = 12L;
+    private static final long PER_EXT_UPDATE_TIMEOUT_MS = 25_000L;
     private static final long TEMP_XPI_MAX_AGE_MS = 60L * 60L * 1000L;
 
     private static final ExtensionManager INSTANCE = new ExtensionManager();
@@ -159,6 +160,8 @@ public final class ExtensionManager {
     private boolean installingDropHelper = false;
     private boolean staleTempXpiCleaned = false;
     private boolean updateCheckInProgress = false;
+    private boolean updateCheckSilent = false;
+    private int updateCheckGeneration = 0;
     private final List<UpdateSummaryCallback> pendingUpdateCallbacks = new ArrayList<>();
     private Host host;
     private Activity currentActivity;
@@ -294,6 +297,11 @@ public final class ExtensionManager {
 
     /** Idempotent: registers all delegates and refreshes the extension list. */
     public synchronized void initialize(Context context) {
+        initialize(context, true);
+    }
+
+    /** Same as {@link #initialize(Context)}, optionally skipping WorkManager rescheduling. */
+    public synchronized void initialize(Context context, boolean scheduleUpdates) {
         if (appContext == null) appContext = context.getApplicationContext();
         if (!staleTempXpiCleaned) {
             staleTempXpiCleaned = true;
@@ -307,7 +315,9 @@ public final class ExtensionManager {
         }
         ensureDropHelperInstalled();
         refresh();
-        applyAutoUpdateSchedule();
+        if (scheduleUpdates) {
+            applyAutoUpdateSchedule();
+        }
     }
 
     private void ensureDropHelperInstalled() {
@@ -502,11 +512,12 @@ public final class ExtensionManager {
     public static boolean isHttpUrl(String url) {
         if (url == null) return false;
         final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
+        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return false;
         final Uri parsed = Uri.parse(trimmed);
         final String scheme = parsed.getScheme();
         if (scheme == null) return false;
         if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) return false;
         final String host = parsed.getHost();
         return host != null && !host.trim().isEmpty();
     }
@@ -514,11 +525,7 @@ public final class ExtensionManager {
     public static boolean isHttpsUrl(String url) {
         if (url == null) return false;
         final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
-        for (int i = 0; i < trimmed.length(); i++) {
-            final char c = trimmed.charAt(i);
-            if (c <= 0x20 || c == 0x7F) return false;
-        }
+        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return false;
         final Uri parsed = Uri.parse(trimmed);
         final String scheme = parsed.getScheme();
         if (!"https".equalsIgnoreCase(scheme)) return false;
@@ -530,16 +537,27 @@ public final class ExtensionManager {
     public static boolean isAllowedExtensionTabUrl(String url, boolean allowAboutBlank) {
         if (url == null) return false;
         final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
+        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return false;
         if (allowAboutBlank && "about:blank".equalsIgnoreCase(trimmed)) {
             return true;
         }
         final String scheme = uriScheme(trimmed);
         if (scheme == null) return false;
-        return "https".equals(scheme)
-                || "http".equals(scheme)
-                || "moz-extension".equals(scheme)
-                || "extension".equals(scheme);
+        if ("https".equals(scheme) || "http".equals(scheme)) {
+            final Uri parsed = Uri.parse(trimmed);
+            if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) return false;
+            final String host = parsed.getHost();
+            return host != null && !host.trim().isEmpty();
+        }
+        return "moz-extension".equals(scheme) || "extension".equals(scheme);
+    }
+
+    private static boolean hasControlOrWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F) return true;
+        }
+        return false;
     }
 
     private static String normalizeHttpsInstallUrl(String url) {
@@ -712,8 +730,17 @@ public final class ExtensionManager {
         });
     }
 
+    public boolean isUpdateCheckInProgress() {
+        return updateCheckInProgress;
+    }
+
     /** Checks every installed extension for updates, one after another. */
     public void checkForUpdatesAll(final UpdateSummaryCallback callback) {
+        checkForUpdatesAll(callback, false);
+    }
+
+    /** Same as {@link #checkForUpdatesAll(UpdateSummaryCallback)}; suppresses per-extension toasts when {@code silent}. */
+    public void checkForUpdatesAll(final UpdateSummaryCallback callback, final boolean silent) {
         runOnMain(() -> {
             final WebExtensionController c = controller;
             if (c == null) {
@@ -721,9 +748,13 @@ public final class ExtensionManager {
                 return;
             }
             if (callback != null) pendingUpdateCallbacks.add(callback);
+            if (!silent) updateCheckSilent = false;
             if (updateCheckInProgress) return;
             updateCheckInProgress = true;
+            updateCheckSilent = silent;
+            final int gen = ++updateCheckGeneration;
             c.list().accept(extensions -> {
+                if (gen != updateCheckGeneration) return;
                 final List<WebExtension> snapshot = new ArrayList<>();
                 if (extensions != null) {
                     for (WebExtension ext : extensions) {
@@ -732,8 +763,9 @@ public final class ExtensionManager {
                         }
                     }
                 }
-                updateNext(c, snapshot, 0, 0, 0);
+                updateNext(c, snapshot, 0, 0, 0, gen);
             }, error -> {
+                if (gen != updateCheckGeneration) return;
                 Log.w(TAG, "listing extensions for update failed", error);
                 finishUpdateCheck(0, 0, 0);
             });
@@ -741,7 +773,8 @@ public final class ExtensionManager {
     }
 
     private void updateNext(final WebExtensionController c, final List<WebExtension> list,
-                            final int index, final int updated, final int failed) {
+                            final int index, final int updated, final int failed, final int gen) {
+        if (gen != updateCheckGeneration) return;
         if (index >= list.size()) {
             final boolean allFailed = !list.isEmpty() && updated == 0 && failed >= list.size();
             if (appContext != null && !allFailed) {
@@ -752,24 +785,50 @@ public final class ExtensionManager {
             return;
         }
         final WebExtension ext = list.get(index);
-        if (ext.isBuiltIn) {
-            updateNext(c, list, index + 1, updated, failed);
+        if (ext == null || ext.isBuiltIn) {
+            updateNext(c, list, index + 1, updated, failed, gen);
             return;
         }
-        c.update(ext).accept(res -> {
-            if (res != null) {
-                attachDelegates(res);
-                toast(displayName(res) + " updated" + versionSuffix(res));
+        final boolean[] settled = {false};
+        final Runnable timeout = () -> {
+            if (settled[0] || gen != updateCheckGeneration) return;
+            settled[0] = true;
+            Log.w(TAG, "update timed out for " + ext.id);
+            updateNext(c, list, index + 1, updated, failed + 1, gen);
+        };
+        main.postDelayed(timeout, PER_EXT_UPDATE_TIMEOUT_MS);
+        try {
+            c.update(ext).accept(res -> {
+                if (settled[0] || gen != updateCheckGeneration) return;
+                settled[0] = true;
+                main.removeCallbacks(timeout);
+                if (res != null) {
+                    attachDelegates(res);
+                    if (!updateCheckSilent) {
+                        toast(displayName(res) + " updated" + versionSuffix(res));
+                    }
+                }
+                updateNext(c, list, index + 1, res != null ? updated + 1 : updated, failed, gen);
+            }, error -> {
+                if (settled[0] || gen != updateCheckGeneration) return;
+                settled[0] = true;
+                main.removeCallbacks(timeout);
+                Log.w(TAG, "update failed for " + ext.id, error);
+                updateNext(c, list, index + 1, updated, failed + 1, gen);
+            });
+        } catch (Exception e) {
+            if (!settled[0] && gen == updateCheckGeneration) {
+                settled[0] = true;
+                main.removeCallbacks(timeout);
+                Log.w(TAG, "update call failed for " + ext.id, e);
+                updateNext(c, list, index + 1, updated, failed + 1, gen);
             }
-            updateNext(c, list, index + 1, res != null ? updated + 1 : updated, failed);
-        }, error -> {
-            Log.w(TAG, "update failed for " + ext.id, error);
-            updateNext(c, list, index + 1, updated, failed + 1);
-        });
+        }
     }
 
     private void finishUpdateCheck(int updated, int failed, int checked) {
         updateCheckInProgress = false;
+        updateCheckSilent = false;
         final List<UpdateSummaryCallback> callbacks = new ArrayList<>(pendingUpdateCallbacks);
         pendingUpdateCallbacks.clear();
         for (UpdateSummaryCallback cb : callbacks) {
@@ -789,7 +848,7 @@ public final class ExtensionManager {
         long last = prefs().getLong(KEY_LAST_CHECK, 0L);
         if (System.currentTimeMillis() - last < STARTUP_CHECK_INTERVAL_MS) return;
         main.postDelayed(() -> {
-            if (controller != null) checkForUpdatesAll(null);
+            if (controller != null) checkForUpdatesAll(null, true);
         }, 4000);
     }
 
@@ -836,6 +895,7 @@ public final class ExtensionManager {
     /** Serialises the installed set (id, name, version, url, enabled) to JSON. */
     public String buildBackupJson() {
         try {
+            final JSONObject urlMap = readInstallUrlMap();
             JSONArray arr = new JSONArray();
             for (WebExtension ext : installed.values()) {
                 if (ext.isBuiltIn) continue;
@@ -845,7 +905,7 @@ public final class ExtensionManager {
                 o.put("version", ext.metaData != null && ext.metaData.version != null
                         ? ext.metaData.version : "");
                 o.put("enabled", ext.metaData == null || ext.metaData.enabled);
-                String url = getInstallUrl(ext);
+                String url = getInstallUrl(ext, urlMap);
                 o.put("url", url != null ? url : "");
                 arr.put(o);
             }
@@ -861,13 +921,26 @@ public final class ExtensionManager {
         }
     }
 
+    private JSONObject readInstallUrlMap() {
+        if (appContext == null) return null;
+        try {
+            return new JSONObject(prefs().getString(KEY_INSTALL_URLS, "{}"));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     /** Where to re-download this extension from (recorded URL first, then AMO). */
     public String getInstallUrl(WebExtension ext) {
-        try {
-            JSONObject map = new JSONObject(prefs().getString(KEY_INSTALL_URLS, "{}"));
+        return getInstallUrl(ext, readInstallUrlMap());
+    }
+
+    private static String getInstallUrl(WebExtension ext, JSONObject map) {
+        if (ext == null) return null;
+        if (map != null && ext.id != null) {
             final String recorded = normalizeHttpsInstallUrl(map.optString(ext.id, ""));
             if (recorded != null) return recorded;
-        } catch (Exception ignored) {}
+        }
         if (ext.metaData != null) {
             return normalizeHttpsInstallUrl(ext.metaData.downloadUrl);
         }
@@ -922,8 +995,8 @@ public final class ExtensionManager {
                         dropHelperExtension = ext;
                         continue;
                     }
+                    installed.put(ext.id, ext);
                     if (!ext.isBuiltIn) {
-                        installed.put(ext.id, ext);
                         attachDelegates(ext);
                     }
                 }
@@ -942,6 +1015,14 @@ public final class ExtensionManager {
         if (index >= entries.length()) {
             refresh();
             if (callback != null) callback.onRestoreFinished(restored, failed, failures.trim());
+            return;
+        }
+        final WebExtensionController c = controller;
+        if (c == null) {
+            if (callback != null) {
+                callback.onRestoreFinished(restored, failed + (entries.length() - index),
+                        (failures + "Extensions not initialised").trim());
+            }
             return;
         }
         JSONObject o = entries.optJSONObject(index);
@@ -970,7 +1051,7 @@ public final class ExtensionManager {
                     failures + name + ": invalid or insecure download URL\n", callback);
             return;
         }
-        controller.install(url, WebExtensionController.INSTALLATION_METHOD_MANAGER)
+        c.install(url, WebExtensionController.INSTALLATION_METHOD_MANAGER)
                 .accept(ext -> {
                     if (ext != null) {
                         recordInstallUrl(ext.id, url);
@@ -1003,8 +1084,8 @@ public final class ExtensionManager {
                 WebExtension extension, String[] permissions, String[] origins,
                 String[] dataCollectionPermissions) {
             Activity activity = currentActivity;
-            if (!isUiAvailable(activity)) {
-                // Nothing can be shown (e.g. background install attempt):
+            if (!isUiAvailable(activity) || isActiveContextIncognitoLocked(activity)) {
+                // Nothing can be shown (e.g. background install attempt or locked incognito):
                 // refuse instead of leaving the install hanging forever.
                 return GeckoResult.fromValue(
                         new WebExtension.PermissionPromptResponse(false, false, false));
@@ -1023,7 +1104,9 @@ public final class ExtensionManager {
                 WebExtension extension, String[] newPermissions, String[] newOrigins,
                 String[] newDataCollectionPermissions) {
             Activity activity = currentActivity;
-            if (!isUiAvailable(activity)) return GeckoResult.deny();
+            if (!isUiAvailable(activity) || isActiveContextIncognitoLocked(activity)) {
+                return GeckoResult.deny();
+            }
             final GeckoResult<AllowOrDeny> result = new GeckoResult<>();
             showPermissionPrompt(activity, extension,
                     displayName(extension) + " was updated", "Update",
@@ -1037,7 +1120,9 @@ public final class ExtensionManager {
                 WebExtension extension, String[] permissions, String[] origins,
                 String[] dataCollectionPermissions) {
             Activity activity = currentActivity;
-            if (!isUiAvailable(activity)) return GeckoResult.deny();
+            if (!isUiAvailable(activity) || isActiveContextIncognitoLocked(activity)) {
+                return GeckoResult.deny();
+            }
             final GeckoResult<AllowOrDeny> result = new GeckoResult<>();
             showPermissionPrompt(activity, extension,
                     displayName(extension) + " requests permissions", "Grant",
@@ -1112,6 +1197,7 @@ public final class ExtensionManager {
                 content.addView(row);
 
                 final Dialog dialog = glassDialog(activity, content);
+                if (dialog == null) return;
                 reenable.setOnClickListener(v -> {
                     dialog.dismiss();
                     try { controller.enableExtensionProcessSpawning(); } catch (Exception ignored) {}
@@ -1146,6 +1232,7 @@ public final class ExtensionManager {
 
         @Override
         public void onOpenOptionsPage(WebExtension extension) {
+            if (extension == null) return;
             String url = extension.metaData != null ? extension.metaData.optionsPageUrl : null;
             if (isAllowedExtensionTabUrl(url, false)) openInBrowserTab(url);
         }
@@ -1269,20 +1356,26 @@ public final class ExtensionManager {
             runOnMain(() -> {
                 final WebExtensionController c = controller;
                 final Context ctx = appContext;
-                if (c == null || ctx == null || request == null || request.request == null
-                        || request.request.uri == null || request.request.uri.trim().isEmpty()) {
+                final String rawUri = (request != null && request.request != null)
+                        ? request.request.uri : null;
+                if (c == null || ctx == null || rawUri == null || !isHttpUrl(rawUri)) {
                     result.completeExceptionally(new IllegalArgumentException("Invalid download request"));
                     return;
                 }
                 try {
+                    final boolean isPrivate = isActiveContextPrivate();
                     final int gvId = nextExtDownloadId.getAndIncrement();
                     final WebExtension.Download gvDownload = c.createDownload(gvId);
                     final DownloadEngine engine = DownloadEngine.get(ctx);
-                    final DownloadRequest dlReq = DownloadRequest.forWebExtension(request);
+                    final DownloadRequest dlReq = DownloadRequest.forWebExtension(request, isPrivate);
                     final boolean[] ready = {false};
+                    final DownloadEntry[] pendingSnapshot = {null};
                     final DownloadEngine.DownloadObserver observer = snapshot -> {
-                        if (ready[0] && snapshot != null) {
+                        if (snapshot == null) return;
+                        if (ready[0]) {
                             gvDownload.update(toExtensionDownloadInfo(snapshot));
+                        } else {
+                            pendingSnapshot[0] = snapshot;
                         }
                     };
                     final long engineId = engine.enqueue(runtime, dlReq, observer);
@@ -1290,6 +1383,10 @@ public final class ExtensionManager {
                     final WebExtension.Download.Info initInfo = toExtensionDownloadInfo(initial);
                     result.complete(new WebExtension.DownloadInitData(gvDownload, initInfo));
                     ready[0] = true;
+                    if (pendingSnapshot[0] != null) {
+                        gvDownload.update(toExtensionDownloadInfo(pendingSnapshot[0]));
+                        pendingSnapshot[0] = null;
+                    }
                 } catch (Exception e) {
                     Log.w(TAG, "extension download failed", e);
                     result.completeExceptionally(e);
@@ -1492,19 +1589,15 @@ public final class ExtensionManager {
                     final ImageButton button = new ImageButton(c);
                     button.setBackgroundResource(R.drawable.bg_glass_button);
                     button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    button.setPadding(dp(c, 8), dp(c, 8), dp(c, 8), dp(c, 8));
+                    button.setPadding(dp(c, 12), dp(c, 12), dp(c, 12), dp(c, 12));
+                    button.setMinimumWidth(dp(c, 48));
+                    button.setMinimumHeight(dp(c, 48));
                     button.setContentDescription("Extensions");
                     button.setImageResource(R.drawable.ic_extension);
                     button.setOnClickListener(v -> toggleExtensionMenu(v));
-                    final View rootPanel = container.getParent() instanceof View ? (View) container.getParent() : null;
-                    final float density = c.getResources().getDisplayMetrics().density;
-                    final int panelW = rootPanel != null && rootPanel.getWidth() > 0
-                            ? rootPanel.getWidth()
-                            : c.getResources().getDisplayMetrics().widthPixels;
-                    final boolean compact = density > 0f && (panelW / density) < 400f;
                     container.addView(button, new LinearLayout.LayoutParams(
-                            dp(c, compact ? 38 : 40),
-                            dp(c, compact ? 42 : 40)));
+                            dp(c, 48),
+                            dp(c, 48)));
                     if (container.getVisibility() != View.VISIBLE) {
                         container.setVisibility(View.VISIBLE);
                     }
@@ -1691,8 +1784,10 @@ public final class ExtensionManager {
         final LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(c, 48));
         row.setPadding(dp(c, 12), dp(c, 10), dp(c, 14), dp(c, 10));
         row.setBackgroundResource(R.drawable.bg_glass_menu_item);
+        row.setContentDescription(extensionLabel(ext, action));
         final boolean actionEnabled = !Boolean.FALSE.equals(action.enabled);
         row.setClickable(actionEnabled);
         row.setFocusable(actionEnabled);
@@ -1819,11 +1914,15 @@ public final class ExtensionManager {
         try {
             final boolean tpEnabled =
                     BrowserSettings.getTrackingLevel(activity) != BrowserSettings.TrackingLevel.OFF;
+            final boolean isPrivate = isActiveContextPrivate();
             popupSession = new GeckoSession(
-                    new GeckoSessionSettings.Builder().useTrackingProtection(tpEnabled).build());
+                    new GeckoSessionSettings.Builder()
+                            .usePrivateMode(isPrivate)
+                            .useTrackingProtection(tpEnabled)
+                            .build());
             final Dialog dialog = new Dialog(activity);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-            attachPopupDelegates(activity, popupSession, dialog);
+            attachPopupDelegates(activity, popupSession, dialog, isPrivate);
 
             surface = new GeckoView(activity);
             surface.setBackgroundColor(Color.TRANSPARENT);
@@ -1872,7 +1971,8 @@ public final class ExtensionManager {
 
     private void attachPopupDelegates(final Activity activity,
                                       final GeckoSession popupSession,
-                                      final Dialog dialog) {
+                                      final Dialog dialog,
+                                      final boolean isPrivate) {
         if (activity instanceof MainActivity) {
             final MainActivity mainAct = (MainActivity) activity;
             final BrowserPrompts prompts = mainAct.getPrompts();
@@ -1881,7 +1981,7 @@ public final class ExtensionManager {
                     activity, runtime, new PdfSupport.TabInfoProvider() {
                         @Override public String getTitle() { return "Extension"; }
                         @Override public String getUrl() { return null; }
-                        @Override public boolean isPrivate() { return false; }
+                        @Override public boolean isPrivate() { return isPrivate; }
                     }));
             popupSession.setSelectionActionDelegate(
                     new SearchSelectionDelegate(activity, text -> {
@@ -1935,7 +2035,7 @@ public final class ExtensionManager {
                     if (ctx != null) {
                         try {
                             DownloadEngine.get(ctx).enqueue(runtime,
-                                    DownloadEngine.requestFromResponse(response, null));
+                                    DownloadEngine.requestFromResponse(response, null, isPrivate));
                         } catch (Exception e) {
                             Log.w(TAG, "popup external download failed", e);
                         }
@@ -1964,8 +2064,8 @@ public final class ExtensionManager {
                     GeckoSession session, LoadRequest request) {
                 final String uri = request != null ? request.uri : null;
                 final String scheme = uriScheme(uri);
-                if (scheme == null || "file".equals(scheme)
-                        || (request.isRedirect && "javascript".equals(scheme))) {
+                if (scheme == null || "file".equals(scheme) || "javascript".equals(scheme)
+                        || (request.isRedirect && ("data".equals(scheme) || "blob".equals(scheme)))) {
                     return GeckoResult.deny();
                 }
                 if (POPUP_BROWSER_SCHEMES.contains(scheme)) {
@@ -2272,12 +2372,19 @@ public final class ExtensionManager {
                 outcome.onOutcome(false);
             }
         }, onResize);
+        if (dialog == null) {
+            answered[0] = true;
+            outcome.onOutcome(false);
+            return;
+        }
         cancel.setOnClickListener(v -> {
+            if (answered[0]) return;
             answered[0] = true;
             outcome.onOutcome(false);
             dialog.dismiss();
         });
         confirm.setOnClickListener(v -> {
+            if (answered[0]) return;
             answered[0] = true;
             outcome.onOutcome(true);
             dialog.dismiss();
@@ -2329,9 +2436,25 @@ public final class ExtensionManager {
             dialog.getWindow().setWindowAnimations(R.style.Animation_SpoonGecko_Dialog);
         }
         DialogFit.fitAndFollow(activity, dialog, 0.90f, 0f, onResize);
-        dialog.show();
+        try {
+            dialog.show();
+        } catch (android.view.WindowManager.BadTokenException | IllegalArgumentException e) {
+            Log.w(TAG, "could not show extension dialog", e);
+            return null;
+        }
         trackDialog(activity, dialog, onDismiss);
         return dialog;
+    }
+
+    private boolean isActiveContextPrivate() {
+        final GeckoSession s = activeSession;
+        return s != null && s.getSettings() != null && s.getSettings().getUsePrivateMode();
+    }
+
+    private boolean isActiveContextIncognitoLocked(Activity activity) {
+        return activity != null
+                && isActiveContextPrivate()
+                && IncognitoLockController.isLocked(activity);
     }
 
     // ------------------------------------------------------------------
@@ -2657,6 +2780,7 @@ public final class ExtensionManager {
         for (final WebExtension ext : extensions) {
             final LinearLayout row = buildSubscriptionExtensionRow(activity, ext);
             row.setOnClickListener(v -> {
+                if (resolved[0]) return;
                 resolved[0] = true;
                 dialog.dismiss();
                 openSubscriptionInExtension(activity, ext, sub);
@@ -2682,6 +2806,7 @@ public final class ExtensionManager {
             for (final ExternalAppOpener.TargetApp app : nativeApps) {
                 final LinearLayout appRow = buildNativeAppRow(activity, app);
                 appRow.setOnClickListener(v -> {
+                    if (resolved[0]) return;
                     resolved[0] = true;
                     dialog.dismiss();
                     if (!ExternalAppOpener.launchInComponent(activity, Uri.parse(sub.rawUri), app.component)) {
@@ -2853,6 +2978,7 @@ public final class ExtensionManager {
         final boolean enabled = ext.metaData == null || ext.metaData.enabled;
         if (!enabled) {
             setExtensionEnabled(ext, true, updated -> {
+                if (!isUiAvailable(activity)) return;
                 if (updated == null) {
                     toast(activity.getString(R.string.ext_sub_enable_failed, displayName(ext)));
                     return;

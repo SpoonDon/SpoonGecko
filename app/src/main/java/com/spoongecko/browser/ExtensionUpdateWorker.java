@@ -40,7 +40,7 @@ public final class ExtensionUpdateWorker extends Worker {
             }
             try {
                 ExtensionManager em = ExtensionManager.get();
-                em.initialize(ctx);   // creates a headless runtime if the process was cold
+                em.initialize(ctx, false);   // creates a headless runtime without resetting own schedule
                 if (em.isAutoUpdateEnabled()) {
                     em.checkForUpdatesAll((updated, errCount, checked) -> {
                         if (checked > 0 && updated == 0 && errCount >= checked) {
@@ -48,7 +48,7 @@ public final class ExtensionUpdateWorker extends Worker {
                         }
                         completed.set(true);
                         latch.countDown();
-                    });
+                    }, true);
                 } else {
                     completed.set(true);
                     latch.countDown();

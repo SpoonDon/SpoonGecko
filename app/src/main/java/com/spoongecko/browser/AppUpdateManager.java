@@ -46,6 +46,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.lang.ref.WeakReference;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -59,6 +60,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -152,6 +154,9 @@ public final class AppUpdateManager {
     }
 
     private static final Object CHECK_LOCK = new Object();
+    private static final int MAX_WATCHDOG_RETRIES = 4;
+    private static final AtomicReference<HttpURLConnection> ACTIVE_DOWNLOAD_CONN =
+            new AtomicReference<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService CHECK_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         final Thread t = new Thread(r, "spoongecko-app-update-check");
@@ -325,24 +330,28 @@ public final class AppUpdateManager {
 
     static CheckOutcome checkNowSync(Context ctx, boolean isBackground) {
         final Context app = ctx.getApplicationContext();
+        final String installedVersion = getInstalledVersionName(app);
+        final AppUpdateClient.ReleaseInfo cachedRelease;
+        final String etag;
         synchronized (CHECK_LOCK) {
-            final String installedVersion = getInstalledVersionName(app);
-            final AppUpdateClient.ReleaseInfo cachedRelease =
-                    AppUpdateClient.ReleaseInfo.fromJsonString(BrowserSettings.getCachedReleaseJson(app));
-            final String etag = cachedRelease != null ? BrowserSettings.getCachedReleaseEtag(app) : "";
+            cachedRelease = AppUpdateClient.ReleaseInfo.fromJsonString(
+                    BrowserSettings.getCachedReleaseJson(app));
+            etag = cachedRelease != null ? BrowserSettings.getCachedReleaseEtag(app) : "";
+        }
 
-            AppUpdateClient.FetchResult fetch = AppUpdateClient.fetchLatestRelease(
-                    installedVersion, etag, Build.SUPPORTED_ABIS);
+        AppUpdateClient.FetchResult fetch = AppUpdateClient.fetchLatestRelease(
+                installedVersion, etag, Build.SUPPORTED_ABIS);
 
-            AppUpdateClient.ReleaseInfo latest = null;
-            if (fetch.status == AppUpdateClient.FetchResult.Status.NOT_MODIFIED) {
-                latest = cachedRelease;
-                if (latest == null) {
-                    fetch = AppUpdateClient.fetchLatestRelease(
-                            installedVersion, null, Build.SUPPORTED_ABIS);
-                }
+        AppUpdateClient.ReleaseInfo latest = null;
+        if (fetch.status == AppUpdateClient.FetchResult.Status.NOT_MODIFIED) {
+            latest = cachedRelease;
+            if (latest == null) {
+                fetch = AppUpdateClient.fetchLatestRelease(
+                        installedVersion, null, Build.SUPPORTED_ABIS);
             }
+        }
 
+        synchronized (CHECK_LOCK) {
             if (fetch.status == AppUpdateClient.FetchResult.Status.OK && fetch.release != null) {
                 latest = fetch.release;
                 final String serialized = latest.toJsonString();
@@ -708,7 +717,8 @@ public final class AppUpdateManager {
             dlp.topMargin = dp(activity, 12);
             downloadBtn.setLayoutParams(dlp);
             downloadBtn.setOnClickListener(v -> {
-                dialogRef[0].dismiss();
+                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                if (!isActivityUsable(activity)) return;
                 startApkUpdateDownload(activity, release, installedVersion, onStateChanged);
             });
             content.addView(downloadBtn);
@@ -725,7 +735,8 @@ public final class AppUpdateManager {
             githubBtn.setLayoutParams(glp);
         }
         githubBtn.setOnClickListener(v -> {
-            dialogRef[0].dismiss();
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            if (!isActivityUsable(activity)) return;
             openReleasePage(activity, release.htmlUrl);
         });
         content.addView(githubBtn);
@@ -734,14 +745,18 @@ public final class AppUpdateManager {
         skipBtn.setOnClickListener(v -> {
             BrowserSettings.setSkippedAppVersion(activity, release.tagName);
             cancelNotification(activity);
-            dialogRef[0].dismiss();
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
             if (onStateChanged != null) onStateChanged.run();
-            Toast.makeText(activity, "Skipped " + release.tagName, Toast.LENGTH_SHORT).show();
+            if (isActivityUsable(activity)) {
+                Toast.makeText(activity, "Skipped " + release.tagName, Toast.LENGTH_SHORT).show();
+            }
         });
         content.addView(skipBtn);
 
         final TextView laterBtn = button(activity, "Later", false);
-        laterBtn.setOnClickListener(v -> dialogRef[0].dismiss());
+        laterBtn.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+        });
         content.addView(laterBtn);
 
         dialogRef[0] = showGlassDialog(activity, content);
@@ -880,6 +895,7 @@ public final class AppUpdateManager {
                     installedVersionSnapshot,
                     partFile,
                     cancelFlag,
+                    ACTIVE_DOWNLOAD_CONN,
                     (bytesDone, totalBytes, speedBps) -> MAIN.post(() -> {
                         if (cancelFlag.get() || activeCancelFlag != cancelFlag) return;
                         currentPhase = Phase.DOWNLOADING;
@@ -925,6 +941,14 @@ public final class AppUpdateManager {
             final boolean verified = !cancelFlag.get()
                     && verifyApkMatchesInstalledApp(appCtx, partFile)
                     && promotePartToFinalApk(partFile, finalApk);
+
+            if (cancelFlag.get() || activeCancelFlag != cancelFlag) {
+                //noinspection ResultOfMethodCallIgnored
+                if (partFile != null) partFile.delete();
+                //noinspection ResultOfMethodCallIgnored
+                if (finalApk != null) finalApk.delete();
+                return;
+            }
 
             if (!verified) {
                 //noinspection ResultOfMethodCallIgnored
@@ -1080,8 +1104,15 @@ public final class AppUpdateManager {
         });
         cancelBtn.setOnClickListener(v -> {
             if (activeCancelFlag != null) activeCancelFlag.set(true);
+            disconnectActiveDownloadAsync();
+            cancelInstallCallbackWatchdog();
             currentPhase = Phase.IDLE;
             progressHiddenByUser = false;
+            verifiedApkFile = null;
+            verifiedApkTag = null;
+            pendingConfirmIntent = null;
+            pendingInstallOnResume = false;
+            activeRelease = null;
             cancelNotification(activity);
             dialog.dismiss();
         });
@@ -1284,11 +1315,46 @@ public final class AppUpdateManager {
         }
     }
 
+    private static void disconnectActiveDownloadAsync() {
+        final HttpURLConnection conn = ACTIVE_DOWNLOAD_CONN.getAndSet(null);
+        if (conn == null) return;
+        final Thread t = new Thread(() -> {
+            try { conn.disconnect(); } catch (Exception ignored) {}
+        }, "spoongecko-app-update-abort");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static void armInstallCallbackWatchdog(Context appCtx, File apkFile) {
+        armInstallCallbackWatchdog(appCtx, apkFile, 0);
+    }
+
+    private static void armInstallCallbackWatchdog(Context appCtx, File apkFile, int attempt) {
         cancelInstallCallbackWatchdog();
         installWatchdogRunnable = () -> {
             installWatchdogRunnable = null;
             if (currentPhase != Phase.INSTALLING) return;
+            final int sid = activePackageSessionId;
+            boolean sessionStillAlive = false;
+            if (sid != -1 && appCtx != null) {
+                try {
+                    sessionStillAlive = appCtx.getPackageManager()
+                            .getPackageInstaller().getSessionInfo(sid) != null;
+                } catch (Exception ignored) {}
+            }
+            if (sessionStillAlive && attempt < MAX_WATCHDOG_RETRIES) {
+                armInstallCallbackWatchdog(appCtx, apkFile, attempt + 1);
+                return;
+            }
+            if (sessionStillAlive) {
+                // Keep activePackageSessionId intact so late InstallReceiver callbacks still complete;
+                // notify user without launching a competing installer dialog on top of the active session.
+                if (apkFile != null && apkFile.isFile()) {
+                    pendingInstallOnResume = true;
+                    postReadyToInstallNotification(appCtx, verifiedApkTag != null ? verifiedApkTag : "");
+                }
+                return;
+            }
             currentPhase = Phase.IDLE;
             activePackageSessionId = -1;
             dismissProgressDialog();
@@ -1322,10 +1388,11 @@ public final class AppUpdateManager {
 
             switch (status) {
                 case PackageInstaller.STATUS_PENDING_USER_ACTION: {
-                    currentPhase = Phase.IDLE;
+                    currentPhase = Phase.AWAITING_USER_CONFIRM;
                     dismissProgressDialog();
                     cancelNotification(appCtx);
                     if (confirmIntent == null) {
+                        currentPhase = Phase.IDLE;
                         activePackageSessionId = -1;
                         final Activity act = getUsableForegroundActivity();
                         if (act != null && verifiedApkFile != null && verifiedApkFile.isFile()) {
@@ -1337,7 +1404,6 @@ public final class AppUpdateManager {
                     if (act != null && foregroundActivityResumed) {
                         launchConfirmIntentOrFallback(act, confirmIntent);
                     } else {
-                        currentPhase = Phase.AWAITING_USER_CONFIRM;
                         pendingConfirmIntent = confirmIntent;
                         postReadyToInstallNotification(appCtx,
                                 verifiedApkTag != null ? verifiedApkTag : "");
@@ -1414,6 +1480,8 @@ public final class AppUpdateManager {
             activity.startActivity(confirmIntent);
         } catch (Exception e) {
             Log.w(TAG, "could not start PackageInstaller confirmation activity", e);
+            currentPhase = Phase.IDLE;
+            activePackageSessionId = -1;
             if (verifiedApkFile != null && verifiedApkFile.isFile()) {
                 openVerifiedStagedApk(activity, verifiedApkFile);
             } else {
@@ -1452,8 +1520,7 @@ public final class AppUpdateManager {
             final PackageManager pm = appCtx.getPackageManager();
             final String expectedPkg = appCtx.getPackageName();
             final PackageInfo installedInfo = installedSignedPackageInfo(pm, expectedPkg);
-            final Set<String> installedDigests = extractCertDigests(installedInfo);
-            if (installedDigests.isEmpty()) return false;
+            if (installedInfo == null) return false;
 
             final PackageInfo archiveInfo = archivePackageInfo(pm, apkFile.getAbsolutePath());
             if (archiveInfo == null || !expectedPkg.equals(archiveInfo.packageName)) {
@@ -1463,12 +1530,71 @@ public final class AppUpdateManager {
                 Log.w(TAG, "update APK rejected: versionCode downgrade");
                 return false;
             }
-            final Set<String> archiveDigests = extractCertDigests(archiveInfo);
-            return !archiveDigests.isEmpty() && installedDigests.equals(archiveDigests);
+            return verifySigningLineageCompatible(installedInfo, archiveInfo);
         } catch (Exception e) {
             Log.w(TAG, "update APK signature check failed", e);
             return false;
         }
+    }
+
+    private static boolean verifySigningLineageCompatible(PackageInfo installedInfo,
+                                                          PackageInfo archiveInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && installedInfo.signingInfo != null
+                && archiveInfo.signingInfo != null) {
+            final SigningInfo instSi = installedInfo.signingInfo;
+            final SigningInfo archSi = archiveInfo.signingInfo;
+            if (instSi.hasMultipleSigners() || archSi.hasMultipleSigners()) {
+                final Set<String> instMulti = digestsOf(instSi.getApkContentsSigners());
+                final Set<String> archMulti = digestsOf(archSi.getApkContentsSigners());
+                return !instMulti.isEmpty() && instMulti.equals(archMulti);
+            }
+            final String instCurrent = currentSignerDigest(instSi);
+            final List<String> archHistory = orderedDigestsOf(archSi.getSigningCertificateHistory());
+            final String archCurrent = archHistory.isEmpty()
+                    ? currentSignerDigest(archSi)
+                    : archHistory.get(archHistory.size() - 1);
+            if (instCurrent == null || archCurrent == null) return false;
+            if (instCurrent.equals(archCurrent)) return true;
+            // Allow valid forward key rotation when the installed app's current key is in the archive lineage.
+            return archHistory.contains(instCurrent);
+        }
+        final Set<String> installedDigests = extractCertDigests(installedInfo);
+        final Set<String> archiveDigests = extractCertDigests(archiveInfo);
+        return !installedDigests.isEmpty() && installedDigests.equals(archiveDigests);
+    }
+
+    private static String currentSignerDigest(SigningInfo si) {
+        if (si == null) return null;
+        final Signature[] history = si.getSigningCertificateHistory();
+        if (history != null && history.length > 0) {
+            return sha256Hex(history[history.length - 1]);
+        }
+        final Signature[] signers = si.getApkContentsSigners();
+        if (signers != null && signers.length > 0) {
+            return sha256Hex(signers[signers.length - 1]);
+        }
+        return null;
+    }
+
+    private static Set<String> digestsOf(Signature[] signers) {
+        final Set<String> digests = new HashSet<>();
+        if (signers == null) return digests;
+        for (Signature sig : signers) {
+            final String hex = sha256Hex(sig);
+            if (hex != null) digests.add(hex);
+        }
+        return digests;
+    }
+
+    private static List<String> orderedDigestsOf(Signature[] signers) {
+        final List<String> digests = new ArrayList<>();
+        if (signers == null) return digests;
+        for (Signature sig : signers) {
+            final String hex = sha256Hex(sig);
+            if (hex != null) digests.add(hex);
+        }
+        return digests;
     }
 
     private static long packageVersionCode(PackageInfo info) {
@@ -1618,7 +1744,8 @@ public final class AppUpdateManager {
         final TextView settingsBtn = primaryButton(
                 activity, activity.getString(R.string.app_update_perm_open_settings));
         settingsBtn.setOnClickListener(v -> {
-            dialogRef[0].dismiss();
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            if (!isActivityUsable(activity)) return;
             awaitingPermissionFromSettings = true;
             if (!openUnknownAppSourcesSettings(activity)) {
                 awaitingPermissionFromSettings = false;
@@ -1632,7 +1759,8 @@ public final class AppUpdateManager {
         tryBtn.setOnClickListener(v -> {
             awaitingPermissionFromSettings = false;
             currentPhase = Phase.IDLE;
-            dialogRef[0].dismiss();
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            if (!isActivityUsable(activity)) return;
             openVerifiedStagedApk(activity, stagedApk);
         });
         content.addView(tryBtn);
@@ -1641,7 +1769,7 @@ public final class AppUpdateManager {
         cancelBtn.setOnClickListener(v -> {
             awaitingPermissionFromSettings = false;
             currentPhase = Phase.IDLE;
-            dialogRef[0].dismiss();
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
         });
         content.addView(cancelBtn);
 
@@ -1684,14 +1812,15 @@ public final class AppUpdateManager {
     }
 
     static void openReleasePage(Activity activity, String url) {
+        if (!isActivityUsable(activity)) return;
         final String raw = url == null ? "" : url.trim();
-        final String target = AppUpdateClient.isTrustedGitHubUrl(raw)
+        final String target = AppUpdateClient.isTrustedGitHubReleasePageUrl(raw)
                 ? raw : AppUpdateClient.GITHUB_RELEASES_PAGE_URL;
         if (activity instanceof MainActivity) {
             ((MainActivity) activity).onOpenInNewTab(target);
             return;
         }
-        final int sourceId = activity != null && activity.getIntent() != null
+        final int sourceId = activity.getIntent() != null
                 ? activity.getIntent().getIntExtra(MainActivity.EXTRA_SOURCE_WINDOW_ID, -1)
                 : -1;
         final MainActivity sourceWindow = MainActivity.findWindowById(sourceId);

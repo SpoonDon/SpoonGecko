@@ -14,6 +14,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Lightweight GitHub Releases API client for SpoonDon/SpoonGecko.
@@ -83,10 +84,10 @@ final class AppUpdateClient {
                 final String versionName = o.optString("versionName", "").trim();
                 if (tagName.isEmpty() || versionName.isEmpty()) return null;
                 final String rawHtmlUrl = o.optString("htmlUrl", "").trim();
-                final String htmlUrl = isTrustedGitHubUrl(rawHtmlUrl)
+                final String htmlUrl = isTrustedGitHubReleasePageUrl(rawHtmlUrl)
                         ? rawHtmlUrl : GITHUB_RELEASES_PAGE_URL;
                 final String rawApkUrl = o.optString("apkDownloadUrl", "").trim();
-                final String apkUrl = isTrustedGitHubUrl(rawApkUrl) ? rawApkUrl : null;
+                final String apkUrl = isTrustedGitHubAssetUrl(rawApkUrl) ? rawApkUrl : null;
                 final String apkName = o.optString("apkFileName", "").trim();
                 return new ReleaseInfo(
                         tagName,
@@ -185,7 +186,7 @@ final class AppUpdateClient {
             int redirects = 0;
             int code;
             while (true) {
-                if (!isTrustedGitHubUrl(currentUrl.toString())) {
+                if (!isTrustedGitHubApiUrl(currentUrl.toString())) {
                     return FetchResult.error("Untrusted release update URL rejected");
                 }
                 conn = (HttpURLConnection) currentUrl.openConnection();
@@ -213,7 +214,7 @@ final class AppUpdateClient {
                         return FetchResult.error("Invalid release redirect");
                     }
                     final URL nextUrl = new URL(currentUrl, location.trim());
-                    if (!isTrustedGitHubUrl(nextUrl.toString())) {
+                    if (!isTrustedGitHubApiUrl(nextUrl.toString())) {
                         return FetchResult.error("Untrusted release redirect rejected");
                     }
                     currentUrl = nextUrl;
@@ -275,7 +276,7 @@ final class AppUpdateClient {
 
             final String body = root.optString("body", "").trim();
             String htmlUrl = root.optString("html_url", "").trim();
-            if (!isTrustedGitHubUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
+            if (!isTrustedGitHubReleasePageUrl(htmlUrl)) htmlUrl = GITHUB_RELEASES_PAGE_URL;
             final String publishedAt = root.optString("published_at", "").trim();
 
             String bestApkUrl = null;
@@ -290,7 +291,7 @@ final class AppUpdateClient {
                     if (asset == null) continue;
                     final String name = asset.optString("name", "").trim();
                     final String dlUrl = asset.optString("browser_download_url", "").trim();
-                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isTrustedGitHubUrl(dlUrl)) {
+                    if (!name.toLowerCase(Locale.ROOT).endsWith(".apk") || !isTrustedGitHubAssetUrl(dlUrl)) {
                         continue;
                     }
                     final int score = scoreApkAsset(name, deviceAbis);
@@ -373,16 +374,56 @@ final class AppUpdateClient {
         return parseHttpsHost(url) != null;
     }
 
+    private static final String REPO_PATH_PREFIX =
+            "/" + GITHUB_OWNER.toLowerCase(Locale.ROOT) + "/" + GITHUB_REPO.toLowerCase(Locale.ROOT);
+    private static final String API_REPO_PATH_PREFIX = "/repos" + REPO_PATH_PREFIX + "/";
+
     static boolean isTrustedGitHubUrl(String url) {
-        final String host = parseHttpsHost(url);
-        if (host == null) return false;
+        return isTrustedGitHubReleasePageUrl(url)
+                || isTrustedGitHubAssetUrl(url)
+                || isTrustedGitHubApiUrl(url);
+    }
+
+    static boolean isTrustedGitHubApiUrl(String url) {
+        final URL parsed = parseHttpsUrl(url);
+        if (parsed == null) return false;
+        final String host = parsed.getHost().trim().toLowerCase(Locale.ROOT);
+        final String path = normalizedPath(parsed);
+        return "api.github.com".equals(host) && path.startsWith(API_REPO_PATH_PREFIX);
+    }
+
+    static boolean isTrustedGitHubReleasePageUrl(String url) {
+        final URL parsed = parseHttpsUrl(url);
+        if (parsed == null) return false;
+        final String host = parsed.getHost().trim().toLowerCase(Locale.ROOT);
+        final String path = normalizedPath(parsed);
         return "github.com".equals(host)
-                || host.endsWith(".github.com")
-                || "githubusercontent.com".equals(host)
-                || host.endsWith(".githubusercontent.com");
+                && (path.equals(REPO_PATH_PREFIX) || path.startsWith(REPO_PATH_PREFIX + "/"));
+    }
+
+    static boolean isTrustedGitHubAssetUrl(String url) {
+        final URL parsed = parseHttpsUrl(url);
+        if (parsed == null) return false;
+        final String host = parsed.getHost().trim().toLowerCase(Locale.ROOT);
+        final String path = normalizedPath(parsed);
+        if ("github.com".equals(host)) {
+            return path.startsWith(REPO_PATH_PREFIX + "/");
+        }
+        return "objects.githubusercontent.com".equals(host)
+                || "release-assets.githubusercontent.com".equals(host);
+    }
+
+    private static String normalizedPath(URL parsed) {
+        final String p = parsed.getPath();
+        return p == null ? "" : p.toLowerCase(Locale.ROOT);
     }
 
     private static String parseHttpsHost(String url) {
+        final URL parsed = parseHttpsUrl(url);
+        return parsed == null ? null : parsed.getHost().trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static URL parseHttpsUrl(String url) {
         if (url == null) return null;
         final String trimmed = url.trim();
         if (trimmed.isEmpty()) return null;
@@ -398,7 +439,7 @@ final class AppUpdateClient {
             if (host == null) return null;
             final String lower = host.trim().toLowerCase(Locale.ROOT);
             if (lower.isEmpty() || lower.endsWith(".")) return null;
-            return lower;
+            return parsed;
         } catch (Exception e) {
             return null;
         }
@@ -441,7 +482,20 @@ final class AppUpdateClient {
             File destPartFile,
             AtomicBoolean cancelled,
             ApkProgressListener progressListener) {
-        if (!isTrustedGitHubUrl(apkUrl)) {
+        return downloadApkToFile(apkUrl, expectedSizeBytes, maxBytes, installedVersion,
+                destPartFile, cancelled, null, progressListener);
+    }
+
+    static ApkDownloadResult downloadApkToFile(
+            String apkUrl,
+            long expectedSizeBytes,
+            long maxBytes,
+            String installedVersion,
+            File destPartFile,
+            AtomicBoolean cancelled,
+            AtomicReference<HttpURLConnection> activeConnRef,
+            ApkProgressListener progressListener) {
+        if (!isTrustedGitHubAssetUrl(apkUrl)) {
             return ApkDownloadResult.error("Untrusted update download URL rejected");
         }
         if (destPartFile == null) {
@@ -459,16 +513,18 @@ final class AppUpdateClient {
                 if (cancelled != null && cancelled.get()) {
                     return ApkDownloadResult.cancelled();
                 }
-                if (!isTrustedGitHubUrl(currentUrl.toString())) {
+                if (!isTrustedGitHubAssetUrl(currentUrl.toString())) {
                     return ApkDownloadResult.error("Untrusted update download redirect rejected");
                 }
                 conn = (HttpURLConnection) currentUrl.openConnection();
+                if (activeConnRef != null) activeConnRef.set(conn);
                 conn.setRequestMethod("GET");
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 conn.setReadTimeout(APK_READ_TIMEOUT_MS);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
                 conn.setRequestProperty("User-Agent", "SpoonGecko/" + uaVer + " (Android)");
 
                 code = conn.getResponseCode();
@@ -477,13 +533,14 @@ final class AppUpdateClient {
                         || code == HttpURLConnection.HTTP_SEE_OTHER
                         || code == 307 || code == 308) {
                     final String location = conn.getHeaderField("Location");
+                    if (activeConnRef != null) activeConnRef.compareAndSet(conn, null);
                     conn.disconnect();
                     conn = null;
                     if (location == null || location.trim().isEmpty() || redirects >= MAX_REDIRECTS) {
                         return ApkDownloadResult.error("Invalid update download redirect");
                     }
                     final URL nextUrl = new URL(currentUrl, location.trim());
-                    if (!isTrustedGitHubUrl(nextUrl.toString())) {
+                    if (!isTrustedGitHubAssetUrl(nextUrl.toString())) {
                         return ApkDownloadResult.error("Untrusted update download redirect rejected");
                     }
                     currentUrl = nextUrl;
@@ -498,6 +555,13 @@ final class AppUpdateClient {
             }
             if (code < 200 || code >= 300) {
                 return ApkDownloadResult.error("Download failed (HTTP " + code + ")");
+            }
+            final String contentType = conn.getContentType();
+            if (contentType != null) {
+                final String lowerType = contentType.trim().toLowerCase(Locale.ROOT);
+                if (lowerType.startsWith("text/") || lowerType.startsWith("application/json")) {
+                    return ApkDownloadResult.error("Server did not return an APK file");
+                }
             }
 
             final long contentLength = conn.getContentLengthLong();
@@ -577,6 +641,7 @@ final class AppUpdateClient {
             }
             return ApkDownloadResult.error("Update download failed");
         } finally {
+            if (activeConnRef != null && conn != null) activeConnRef.compareAndSet(conn, null);
             if (conn != null) conn.disconnect();
         }
     }

@@ -25,6 +25,9 @@ public final class AppUpdateWorker extends Worker {
         if (BrowserSettings.getAppUpdateInterval(ctx) == BrowserSettings.AppUpdateInterval.NEVER) {
             return Result.success();
         }
+        if (isStopped()) {
+            return Result.retry();
+        }
         try {
             final AppUpdateManager.CheckOutcome outcome = AppUpdateManager.checkNowSync(ctx, true);
             if (outcome.type == AppUpdateManager.CheckOutcome.Type.ERROR

@@ -102,6 +102,11 @@ public class ExtensionsActivity extends Activity {
         add.setOnClickListener(v -> showInstallDialog());
 
         checkButton = findViewById(R.id.btn_ext_check);
+        if (em.isUpdateCheckInProgress()) {
+            checkingUpdates = true;
+            checkButton.setEnabled(false);
+            checkButton.setAlpha(0.55f);
+        }
         checkButton.setOnClickListener(v -> {
             if (checkingUpdates) return;
             checkingUpdates = true;
@@ -521,19 +526,11 @@ public class ExtensionsActivity extends Activity {
         } else if (requestCode == REQ_RESTORE) {
             readRestore(uri);
         } else if (requestCode == REQ_INSTALL_FILE) {
-            // Open stream synchronously while transient Intent URI grants are active.
-            final FilePicker.ResolvedStream openedStream;
-            try {
-                openedStream = openResolvedStream(uri);
-            } catch (Exception e) {
-                Log.w(TAG, "file install open failed", e);
-                toast("Could not read the selected file");
-                return;
-            }
             toast("Preparing extension…");
             try {
                 ioExecutor.execute(() -> {
                     try {
+                        final FilePicker.ResolvedStream openedStream = openResolvedStream(uri);
                         final File xpi = copyStreamToCache(openedStream);
                         runOnUiThread(() -> {
                             if (!isFinishing() && !isDestroyed()) {
@@ -545,12 +542,18 @@ public class ExtensionsActivity extends Activity {
                         });
                     } catch (Exception e) {
                         Log.w(TAG, "file install failed", e);
-                        runOnUiThread(() -> toast("Could not read the selected file"));
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                toast("Could not read the selected file");
+                            }
+                        });
                     }
                 });
-            } catch (RuntimeException e) {
-                try { openedStream.close(); } catch (Exception ignored) {}
-                toast("Could not read the selected file");
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                Log.w(TAG, "file install executor unavailable", e);
+                if (!isFinishing() && !isDestroyed()) {
+                    toast("Could not read the selected file");
+                }
             }
         }
     }
@@ -567,26 +570,31 @@ public class ExtensionsActivity extends Activity {
     private void writeBackup(Uri uri) {
         final String json = ExtensionManager.get().buildBackupJson();
         if (json == null) { toast("Backup failed"); return; }
-        ioExecutor.execute(() -> {
-            try (OutputStream out = openTruncatingOutputStream(uri)) {
-                if (out == null) {
+        try {
+            ioExecutor.execute(() -> {
+                try (OutputStream out = openTruncatingOutputStream(uri)) {
+                    if (out == null) {
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) toast("Backup failed");
+                        });
+                        return;
+                    }
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
                     runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) toast("Backup failed");
+                        if (!isFinishing() && !isDestroyed()) toast("Backup saved");
                     });
-                    return;
+                } catch (Exception e) {
+                    Log.w(TAG, "backup failed", e);
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) toast("Backup failed: " + e.getMessage());
+                    });
                 }
-                out.write(json.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) toast("Backup saved");
-                });
-            } catch (Exception e) {
-                Log.w(TAG, "backup failed", e);
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) toast("Backup failed: " + e.getMessage());
-                });
-            }
-        });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            Log.w(TAG, "backup executor unavailable", e);
+            if (!isFinishing() && !isDestroyed()) toast("Backup failed");
+        }
     }
 
     private OutputStream openTruncatingOutputStream(Uri uri) throws Exception {
@@ -599,43 +607,40 @@ public class ExtensionsActivity extends Activity {
     }
 
     private void readRestore(Uri uri) {
-        final FilePicker.ResolvedStream opened;
         try {
-            opened = openResolvedStream(uri);
-        } catch (Exception e) {
-            Log.w(TAG, "restore failed", e);
-            toast("Restore failed: " + e.getMessage());
-            return;
-        }
-        ioExecutor.execute(() -> {
-            try (FilePicker.ResolvedStream stream = opened) {
-                final JSONObject root = new JSONObject(
-                        new String(readFully(stream.inputStream), StandardCharsets.UTF_8));
-                final JSONArray entries = root.optJSONArray("extensions");
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    if (entries == null || entries.length() == 0) {
-                        toast("The backup file contains no extensions");
-                        return;
-                    }
-                    toast("Restoring " + entries.length() + " extension(s)…");
-                    ExtensionManager.get().restoreFromBackup(entries, (restored, failed, failures) -> {
+            ioExecutor.execute(() -> {
+                try (FilePicker.ResolvedStream stream = openResolvedStream(uri)) {
+                    final JSONObject root = new JSONObject(
+                            new String(readFully(stream.inputStream), StandardCharsets.UTF_8));
+                    final JSONArray entries = root.optJSONArray("extensions");
+                    runOnUiThread(() -> {
                         if (isFinishing() || isDestroyed()) return;
-                        if (failures != null && !failures.isEmpty()) {
-                            showRestoreFailures(restored, failed, failures);
-                        } else {
-                            toast(restored + " extension(s) restored"
-                                    + (failed > 0 ? ", " + failed + " failed" : ""));
+                        if (entries == null || entries.length() == 0) {
+                            toast("The backup file contains no extensions");
+                            return;
                         }
+                        toast("Restoring " + entries.length() + " extension(s)…");
+                        ExtensionManager.get().restoreFromBackup(entries, (restored, failed, failures) -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (failures != null && !failures.isEmpty()) {
+                                showRestoreFailures(restored, failed, failures);
+                            } else {
+                                toast(restored + " extension(s) restored"
+                                        + (failed > 0 ? ", " + failed + " failed" : ""));
+                            }
+                        });
                     });
-                });
-            } catch (Exception e) {
-                Log.w(TAG, "restore failed", e);
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) toast("Restore failed: " + e.getMessage());
-                });
-            }
-        });
+                } catch (Exception e) {
+                    Log.w(TAG, "restore failed", e);
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) toast("Restore failed: " + e.getMessage());
+                    });
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            Log.w(TAG, "restore executor unavailable", e);
+            if (!isFinishing() && !isDestroyed()) toast("Restore failed");
+        }
     }
 
     private FilePicker.ResolvedStream openResolvedStream(Uri uri) throws Exception {
@@ -674,7 +679,7 @@ public class ExtensionsActivity extends Activity {
     private File copyStreamToCache(FilePicker.ResolvedStream resolved) throws Exception {
         File file = null;
         try (FilePicker.ResolvedStream stream = resolved) {
-            file = new File(getCacheDir(), "ext-" + System.currentTimeMillis() + ".xpi");
+            file = File.createTempFile("ext-", ".xpi", getCacheDir());
             try (OutputStream out = new FileOutputStream(file)) {
                 byte[] buf = new byte[8192];
                 long total = 0L;
@@ -773,6 +778,7 @@ public class ExtensionsActivity extends Activity {
             h.icon.setImageResource(R.drawable.ic_extension);
             if (ext.metaData != null && ext.metaData.icon != null) {
                 ext.metaData.icon.getBitmap(64).accept(bitmap -> runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (bitmap != null && ext.id.equals(h.icon.getTag())) {
                         h.icon.setImageBitmap(bitmap);
                     }

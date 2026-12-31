@@ -86,6 +86,10 @@ final class DownloadRequest {
     }
 
     static DownloadRequest forWebExtension(WebExtension.DownloadRequest extRequest) {
+        return forWebExtension(extRequest, false);
+    }
+
+    static DownloadRequest forWebExtension(WebExtension.DownloadRequest extRequest, boolean isPrivate) {
         final WebRequest wr = extRequest != null ? extRequest.request : null;
         final String uri = wr != null ? wr.uri : "";
         final String referrer = wr != null ? wr.referrer : null;
@@ -95,7 +99,7 @@ final class DownloadRequest {
         final String filename = extRequest != null ? extRequest.filename : null;
         final boolean allowHttpErrors = extRequest != null && extRequest.allowHttpErrors;
         return new DownloadRequest(uri, referrer, null, null, filename, method, headers,
-                body, allowHttpErrors, -1L, null, null, false);
+                body, allowHttpErrors, -1L, null, null, isPrivate);
     }
 
     /** Returns a replayable copy for retries (no one-shot stream/callback; duplicates body buffer). */

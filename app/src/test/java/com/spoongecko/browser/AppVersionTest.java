@@ -34,6 +34,9 @@ public class AppVersionTest {
         assertNull(AppVersion.parse(""));
         assertNull(AppVersion.parse("alpha"));
         assertNull(AppVersion.parse("1..2"));
+        assertNull(AppVersion.parse("1. 2.3"));
+        assertNull(AppVersion.parse("1.2.3-"));
+        assertNull(AppVersion.parse("1.2.3-alpha..1"));
         assertNull(AppVersion.parse("99999999999999.0.0"));
     }
 
@@ -45,6 +48,9 @@ public class AppVersionTest {
         assertTrue(AppVersion.compareVersions("1.0.0-alpha.2", "1.0.0-alpha.10") < 0);
         assertTrue(AppVersion.compareVersions("1.0.0-alpha.1", "1.0.0-alpha.beta") < 0);
         assertTrue(AppVersion.compareVersions("1.0.0-alpha", "1.0.0-alpha.1") < 0);
+        assertTrue(AppVersion.compareVersions(
+                "1.0.0-99999999999999999999",
+                "1.0.0-100000000000000000000") < 0);
     }
 
     @Test
@@ -72,5 +78,27 @@ public class AppVersionTest {
         final int x64Mismatch = AppUpdateClient.scoreApkAsset("SpoonGecko-v1.0.0-x86_64.apk", x86Only);
         assertTrue(x86Match > universal);
         assertTrue(universal > x64Mismatch);
+    }
+
+    @Test
+    public void trustedGitHubUrls_arePinnedToSpoonGeckoRepoAndAssetHosts() {
+        assertTrue(AppUpdateClient.isTrustedGitHubApiUrl(
+                "https://api.github.com/repos/SpoonDon/SpoonGecko/releases/latest"));
+        assertFalse(AppUpdateClient.isTrustedGitHubApiUrl(
+                "https://api.github.com/repos/attacker/other/releases/latest"));
+        assertTrue(AppUpdateClient.isTrustedGitHubReleasePageUrl(
+                "https://github.com/SpoonDon/SpoonGecko/releases/tag/v1.0.0"));
+        assertFalse(AppUpdateClient.isTrustedGitHubReleasePageUrl(
+                "https://github.com/attacker/SpoonGecko/releases/tag/v1.0.0"));
+        assertFalse(AppUpdateClient.isTrustedGitHubUrl(
+                "https://attacker.github.com/SpoonDon/SpoonGecko/releases"));
+        assertTrue(AppUpdateClient.isTrustedGitHubAssetUrl(
+                "https://github.com/SpoonDon/SpoonGecko/releases/download/v1.0.0/app.apk"));
+        assertTrue(AppUpdateClient.isTrustedGitHubAssetUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset/123"));
+        assertTrue(AppUpdateClient.isTrustedGitHubAssetUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/123"));
+        assertFalse(AppUpdateClient.isTrustedGitHubAssetUrl(
+                "https://raw.githubusercontent.com/attacker/repo/main/evil.apk"));
     }
 }
