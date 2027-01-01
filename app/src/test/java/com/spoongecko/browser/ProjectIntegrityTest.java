@@ -115,6 +115,10 @@ public class ProjectIntegrityTest {
         budgets.put("FilePickerDialogs.java", 710);
         budgets.put("FilePickerStorage.java", 920);
         budgets.put("FilePickerIntents.java", 200);
+        budgets.put("AppUpdateManager.java", 1280);
+        budgets.put("AppUpdateDialogs.java", 580);
+        budgets.put("AppUpdateApkUtils.java", 340);
+        budgets.put("AppUpdateNotifications.java", 200);
 
         final StringBuilder errors = new StringBuilder();
         for (Map.Entry<String, Integer> entry : budgets.entrySet()) {
