@@ -174,7 +174,7 @@ final class ExtensionToolbar {
                     button.setBackground(new android.graphics.drawable.RippleDrawable(
                             android.content.res.ColorStateList.valueOf(c.getColor(R.color.glass_ripple)), null, null));
                     button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    button.setPadding(dp(c, 12), dp(c, 12), dp(c, 12), dp(c, 12));
+                    button.setPadding(dp(c, 9), dp(c, 9), dp(c, 9), dp(c, 9));
                     button.setMinimumWidth(dp(c, 48));
                     button.setMinimumHeight(dp(c, 48));
                     button.setContentDescription("Extensions");

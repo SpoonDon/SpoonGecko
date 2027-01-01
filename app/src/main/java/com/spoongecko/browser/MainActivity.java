@@ -523,7 +523,7 @@ public class MainActivity extends Activity
                 final int w = r - l;
                 final boolean vis = v.getVisibility() == View.VISIBLE && w > 0;
                 final float density = getResources().getDisplayMetrics().density;
-                final int expectedExtW = Math.round((isCompactToolbarWidth() ? 38f : 40f) * density);
+                final int expectedExtW = Math.round((isCompactToolbarWidth() ? 42f : 48f) * density);
                 final boolean visChanged = vis != lastExtensionBarVisible;
                 final boolean singleChild = v instanceof ViewGroup && ((ViewGroup) v).getChildCount() == 1;
                 final boolean sizeMismatchNeedsSync = vis
@@ -3826,25 +3826,27 @@ public class MainActivity extends Activity
         if (lastCrampedUrlBar == null || lastCrampedUrlBar != crampedUrlBar) {
             lastCrampedUrlBar = crampedUrlBar;
             if (urlInputContainer != null) {
+                final int edgePad = Math.round((crampedUrlBar ? 4f : 6f) * density);
                 urlInputContainer.setPaddingRelative(
-                        Math.round((crampedUrlBar ? 6f : 8f) * density),
+                        edgePad,
                         urlInputContainer.getPaddingTop(),
-                        Math.round((crampedUrlBar ? 2f : 4f) * density),
+                        edgePad,
                         urlInputContainer.getPaddingBottom());
             }
             if (urlSecurityIcon != null && urlSecurityIcon.getLayoutParams() != null) {
                 final ViewGroup.LayoutParams slp = urlSecurityIcon.getLayoutParams();
-                slp.width = Math.round((crampedUrlBar ? 24f : 28f) * density);
+                slp.width = Math.round((crampedUrlBar ? 28f : 32f) * density);
                 urlSecurityIcon.setLayoutParams(slp);
-                final int secPad = Math.round((crampedUrlBar ? 4f : 6f) * density);
-                urlSecurityIcon.setPadding(secPad, secPad, secPad, secPad);
+                final int secPadH = Math.round((crampedUrlBar ? 6f : 8f) * density);
+                final int secPadV = Math.round(16f * density);
+                urlSecurityIcon.setPadding(secPadH, secPadV, secPadH, secPadV);
             }
             if (urlActionButton != null && urlActionButton.getLayoutParams() != null) {
                 final ViewGroup.LayoutParams alp = urlActionButton.getLayoutParams();
-                alp.width = Math.round((crampedUrlBar ? 34f : 40f) * density);
+                alp.width = Math.round((crampedUrlBar ? 32f : 36f) * density);
                 urlActionButton.setLayoutParams(alp);
-                final int actPadH = Math.round((crampedUrlBar ? 8f : 10f) * density);
-                final int actPadV = Math.round(10f * density);
+                final int actPadH = Math.round((crampedUrlBar ? 6f : 8f) * density);
+                final int actPadV = Math.round(14f * density);
                 urlActionButton.setPadding(actPadH, actPadV, actPadH, actPadV);
             }
             touchDelegateDirty = true;

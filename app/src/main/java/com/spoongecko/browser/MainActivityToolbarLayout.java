@@ -88,17 +88,16 @@ final class MainActivityToolbarLayout {
         }
         final float panelDp = availableToolbarWidthDp();
         final boolean compact = panelDp < 400f;
-        final float outerPad = compact ? 12f : 20f;
-        final float sideW = (compact ? 42f : 48f) + (compact ? 4f : 6f);
+        final float slotDp = compact ? 42f : 48f;
         final ViewGroup extensionActions = host.getExtensionActions();
         final boolean extVis = extensionActions != null
                 && extensionActions.getVisibility() == View.VISIBLE;
-        final float extW = extVis ? ((compact ? 38f : 40f) + (compact ? 4f : 6f)) : 0f;
         final View forwardButton = host.getForwardButton();
         final boolean fwdVis = forwardButton != null
                 && forwardButton.getVisibility() == View.VISIBLE;
-        final float fwdW = fwdVis ? ((compact ? 40f : 48f) + (compact ? 4f : 6f)) : 0f;
-        return Math.max(0f, panelDp - outerPad - sideW - sideW - extW - fwdW);
+        final float fixedDp = 16f + slotDp + slotDp
+                + (extVis ? slotDp : 0f) + (fwdVis ? slotDp : 0f);
+        return Math.max(0f, panelDp - fixedDp);
     }
 
     void applyResponsiveToolbarLayout() {
@@ -111,11 +110,13 @@ final class MainActivityToolbarLayout {
             screen.setCompactToolbarInsets(compact);
         }
 
-        final int gapPx = Math.round((compact ? 4f : 6f) * density);
-        final int sideBtnW = Math.round((compact ? 42f : 48f) * density);
-        final int fwdBtnW = Math.round((compact ? 40f : 48f) * density);
-        final int extBtnW = Math.round((compact ? 38f : 40f) * density);
-        final int extBtnH = Math.round((compact ? 42f : 40f) * density);
+        final int slotW = Math.round((compact ? 42f : 48f) * density);
+        final int slotH = Math.round(48f * density);
+        final int pillMarginPx = Math.round(4f * density);
+        final int iconPadH = Math.round((compact ? 9f : 12f) * density);
+        final int iconPadV = Math.round(12f * density);
+        final int extPadH = Math.round((compact ? 6f : 9f) * density);
+        final int extPadV = Math.round(9f * density);
 
         final boolean modeChanged = lastCompactToolbar == null || lastCompactToolbar != compact;
         lastCompactToolbar = compact;
@@ -123,35 +124,44 @@ final class MainActivityToolbarLayout {
         final View tabButton = host.getTabButton();
         final View forwardButton = host.getForwardButton();
         final View menuButton = host.getMenuButton();
+        final View urlInputContainer = host.getUrlInputContainer();
         final ViewGroup extensionActions = host.getExtensionActions();
         final EditText urlBar = host.getUrlBar();
 
         if (modeChanged) {
             if (tabButton != null && tabButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) tabButton.getLayoutParams();
-                lp.width = sideBtnW;
-                lp.setMarginEnd(gapPx);
+                lp.width = slotW;
+                lp.height = slotH;
+                lp.setMarginEnd(0);
                 tabButton.setLayoutParams(lp);
             }
             if (forwardButton != null && forwardButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) forwardButton.getLayoutParams();
-                lp.width = fwdBtnW;
-                lp.setMarginEnd(gapPx);
-                final int pad = Math.round((compact ? 10f : 12f) * density);
-                forwardButton.setPadding(pad, pad, pad, pad);
+                lp.width = slotW;
+                lp.height = slotH;
+                lp.setMarginEnd(0);
+                forwardButton.setPadding(iconPadH, iconPadV, iconPadH, iconPadV);
                 forwardButton.setLayoutParams(lp);
+            }
+            if (urlInputContainer != null && urlInputContainer.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) urlInputContainer.getLayoutParams();
+                lp.setMarginStart(pillMarginPx);
+                lp.setMarginEnd(pillMarginPx);
+                urlInputContainer.setLayoutParams(lp);
             }
             if (menuButton != null && menuButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) menuButton.getLayoutParams();
-                lp.width = sideBtnW;
-                lp.setMarginStart(gapPx);
-                final int pad = Math.round((compact ? 10f : 12f) * density);
-                menuButton.setPadding(pad, pad, pad, pad);
+                lp.width = slotW;
+                lp.height = slotH;
+                lp.setMarginStart(0);
+                menuButton.setPadding(iconPadH, iconPadV, iconPadH, iconPadV);
                 menuButton.setLayoutParams(lp);
             }
             if (extensionActions != null && extensionActions.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                 final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) extensionActions.getLayoutParams();
-                lp.setMarginStart(gapPx);
+                lp.height = slotH;
+                lp.setMarginStart(0);
                 extensionActions.setLayoutParams(lp);
             }
             if (urlBar != null) {
@@ -169,11 +179,14 @@ final class MainActivityToolbarLayout {
             final View extChild = extensionActions.getChildAt(0);
             if (extChild != null && extChild.getLayoutParams() != null) {
                 final ViewGroup.LayoutParams clp = extChild.getLayoutParams();
-                if (clp.width != extBtnW || clp.height != extBtnH) {
-                    clp.width = extBtnW;
-                    clp.height = extBtnH;
+                if (clp.width != slotW || clp.height != slotH) {
+                    clp.width = slotW;
+                    clp.height = slotH;
                     extChild.setLayoutParams(clp);
                     extChildChanged = true;
+                }
+                if (extChild.getPaddingLeft() != extPadH || extChild.getPaddingTop() != extPadV) {
+                    extChild.setPadding(extPadH, extPadV, extPadH, extPadV);
                 }
             }
         }
@@ -196,16 +209,12 @@ final class MainActivityToolbarLayout {
         } else if (!fwd) {
             showForward = false;
         } else {
-            final float outerPad = compact ? 12f : 20f;
-            final float gapDp = compact ? 4f : 6f;
-            final float sideDp = (compact ? 42f : 48f) + gapDp;
+            final float slotDp = compact ? 42f : 48f;
             final ViewGroup extensionActions = host.getExtensionActions();
             final boolean extVis = extensionActions != null
                     && extensionActions.getVisibility() == View.VISIBLE;
-            final float extDp = extVis ? ((compact ? 38f : 40f) + gapDp) : 0f;
-            final float fwdCostDp = (compact ? 40f : 48f) + gapDp;
-            final float projectedUrlDp = panelDp - outerPad - sideDp - sideDp - extDp - fwdCostDp;
-            showForward = projectedUrlDp >= 156f;
+            final float fixedDp = 16f + slotDp * (extVis ? 4f : 3f);
+            showForward = (panelDp - fixedDp) >= 156f;
         }
 
         final int targetVis = showForward ? View.VISIBLE : View.GONE;
