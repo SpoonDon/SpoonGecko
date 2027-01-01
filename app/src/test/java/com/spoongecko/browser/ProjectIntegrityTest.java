@@ -111,6 +111,10 @@ public class ProjectIntegrityTest {
         budgets.put("TabSwitcherDrag.java", 1150);
         budgets.put("TabSwitcherGrid.java", 760);
         budgets.put("TabSwitcherMenus.java", 420);
+        budgets.put("FilePicker.java", 1360);
+        budgets.put("FilePickerDialogs.java", 710);
+        budgets.put("FilePickerStorage.java", 920);
+        budgets.put("FilePickerIntents.java", 200);
 
         final StringBuilder errors = new StringBuilder();
         for (Map.Entry<String, Integer> entry : budgets.entrySet()) {
