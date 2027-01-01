@@ -411,4 +411,52 @@ public class BrowserSettingsAndRoutingTest {
         assertFalse(PopupsController.isSafeContextNavScheme("", true));
         assertFalse(PopupsController.isSafeContextNavScheme(null, false));
     }
+
+    @Test
+    public void httpsBypassToken_requiresExactSingleUseWindowNavigation() {
+        final Tab tab = new Tab(null);
+        final String token = "abcdef0123456789abcdef0123456789";
+        final String bypassUri = ErrorPageHtml.HTTPS_BYPASS_PREFIX + token;
+        tab.pendingHttpsBypassUrl = "http://example.org/login";
+        tab.pendingHttpsBypassHost = "example.org";
+        tab.pendingHttpsBypassToken = token;
+
+        // Wrong token, redirect, and non-window navigation must all fail without installing an exception.
+        assertNull(BrowserDelegates.consumeHttpsBypass(
+                tab, ErrorPageHtml.HTTPS_BYPASS_PREFIX + "00000000000000000000000000000000", true, false));
+        assertNull(BrowserDelegates.consumeHttpsBypass(tab, bypassUri, true, true));
+        assertNull(BrowserDelegates.consumeHttpsBypass(tab, bypassUri, false, false));
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("http://example.org/login", false));
+
+        // Direct navigation to the target HTTP URL is never pre-authorized by pendingHttpsBypassUrl.
+        assertTrue(HttpsOnlyController.isPublicHttpUrl("http://example.org/login"));
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("http://example.org/login", false));
+
+        // Valid top-level non-redirect navigation consumes the token once and allows the host for the session.
+        assertEquals("http://example.org/login",
+                BrowserDelegates.consumeHttpsBypass(tab, bypassUri, true, false));
+        assertTrue(HttpsOnlyController.isHostAllowedForSession("http://example.org/login", false));
+        assertNull(tab.pendingHttpsBypassToken);
+        assertNull(tab.pendingHttpsBypassUrl);
+        assertNull(tab.pendingHttpsBypassHost);
+
+        // Replay must fail.
+        assertNull(BrowserDelegates.consumeHttpsBypass(tab, bypassUri, true, false));
+    }
+
+    @Test
+    public void httpsBypassToken_privateTabStaysIsolatedFromNormalSession() {
+        final Tab privateTab = new Tab(null);
+        privateTab.isPrivate = true;
+        final String token = "11112222333344445555666677778888";
+        final String bypassUri = ErrorPageHtml.HTTPS_BYPASS_PREFIX + token;
+        privateTab.pendingHttpsBypassUrl = "http://priv.example/page";
+        privateTab.pendingHttpsBypassHost = "priv.example";
+        privateTab.pendingHttpsBypassToken = token;
+
+        assertEquals("http://priv.example/page",
+                BrowserDelegates.consumeHttpsBypass(privateTab, bypassUri, true, false));
+        assertTrue(HttpsOnlyController.isHostAllowedForSession("http://priv.example/page", true));
+        assertFalse(HttpsOnlyController.isHostAllowedForSession("http://priv.example/page", false));
+    }
 }

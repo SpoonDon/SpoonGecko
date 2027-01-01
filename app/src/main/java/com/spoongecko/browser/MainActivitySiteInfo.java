@@ -185,7 +185,7 @@ final class MainActivitySiteInfo {
                 dismissQuietly(dialogRef[0]);
                 final SiteSettingsDialogs siteSettingsDialogs = host.getSiteSettingsDialogs();
                 if (siteSettingsDialogs != null) {
-                    siteSettingsDialogs.showSiteSettings(rawHost, t.isPrivate, newPref -> {
+                    siteSettingsDialogs.showSiteSettings(url, t.isPrivate, newPref -> {
                         if (newPref == SitePermissionsStore.DesktopPref.DEFAULT) return;
                         final boolean desired = newPref == SitePermissionsStore.DesktopPref.DESKTOP;
                         if (t.desktopMode == desired) return;

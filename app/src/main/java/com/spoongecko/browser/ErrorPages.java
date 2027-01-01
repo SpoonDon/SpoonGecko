@@ -50,6 +50,8 @@ final class ErrorPages {
             TITLE_HTTPS_ONLY, TITLE_GENERIC));
 
     static final String DATA_PREFIX = "data:text/html;charset=utf-8;base64,";
+    static final String HTTPS_BYPASS_SCHEME = ErrorPageHtml.HTTPS_BYPASS_SCHEME;
+    static final String HTTPS_BYPASS_PREFIX = ErrorPageHtml.HTTPS_BYPASS_PREFIX;
     private static final int MAX_ISSUED_URIS = 64;
     private static final SecureRandom NONCE_RNG = new SecureRandom();
     private static final Map<String, Boolean> ISSUED_URI_DIGESTS =
@@ -103,29 +105,44 @@ final class ErrorPages {
                 && LocalAddress.needsLocalNetworkPermission(LocalAddress.hostOf(uri));
     }
 
+    static String generateHttpsBypassToken() {
+        final byte[] token = new byte[16];
+        NONCE_RNG.nextBytes(token);
+        return toHex(token);
+    }
+
     /** The data: URI to hand back from onLoadError(). */
     static String build(String uri, WebRequestError e, boolean localNetworkBlocked) {
-        return build(uri, e, localNetworkBlocked, null);
+        return build(uri, e, localNetworkBlocked, null, null);
     }
 
     static String build(String uri, WebRequestError e, boolean localNetworkBlocked,
                         String httpFallbackUrl) {
+        return build(uri, e, localNetworkBlocked, httpFallbackUrl, null);
+    }
+
+    static String build(String uri, WebRequestError e, boolean localNetworkBlocked,
+                        String httpFallbackUrl, String httpsBypassToken) {
         final byte[] nonce = new byte[16];
         NONCE_RNG.nextBytes(nonce);
         final String html = ErrorPageHtml.render(
-                model(uri, e, localNetworkBlocked, httpFallbackUrl))
+                model(uri, e, localNetworkBlocked, httpFallbackUrl, httpsBypassToken))
                 + "\n<!-- sg-err:" + toHex(nonce) + " -->";
         return dataUri(html);
     }
 
     static String buildHttpsOnly(String httpUrl) {
-        return buildHttpsOnly(httpUrl, null);
+        return buildHttpsOnly(httpUrl, null, null);
     }
 
     static String buildHttpsOnly(String httpUrl, String retryHttpsUrl) {
+        return buildHttpsOnly(httpUrl, retryHttpsUrl, null);
+    }
+
+    static String buildHttpsOnly(String httpUrl, String retryHttpsUrl, String httpsBypassToken) {
         final byte[] nonce = new byte[16];
         NONCE_RNG.nextBytes(nonce);
-        final String html = ErrorPageHtml.render(httpsOnlyModel(httpUrl, retryHttpsUrl, null))
+        final String html = ErrorPageHtml.render(httpsOnlyModel(httpUrl, retryHttpsUrl, null, httpsBypassToken))
                 + "\n<!-- sg-err:" + toHex(nonce) + " -->";
         return dataUri(html);
     }
@@ -166,18 +183,23 @@ final class ErrorPages {
     // ------------------------------------------------------------------
 
     static ErrorPageHtml.Model model(String uri, WebRequestError e, boolean localNetworkBlocked) {
-        return model(uri, e, localNetworkBlocked, null);
+        return model(uri, e, localNetworkBlocked, null, null);
     }
 
     static ErrorPageHtml.Model model(String uri, WebRequestError e, boolean localNetworkBlocked,
                                      String httpFallbackUrl) {
+        return model(uri, e, localNetworkBlocked, httpFallbackUrl, null);
+    }
+
+    static ErrorPageHtml.Model model(String uri, WebRequestError e, boolean localNetworkBlocked,
+                                     String httpFallbackUrl, String httpsBypassToken) {
         if (!localNetworkBlocked
                 && ((e != null && e.code == WebRequestError.ERROR_HTTPS_ONLY)
                     || (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()))) {
             final String targetHttp = (httpFallbackUrl != null && !httpFallbackUrl.isEmpty())
                     ? httpFallbackUrl
                     : HttpsOnlyController.toHttp(uri == null ? "" : uri);
-            return httpsOnlyModel(targetHttp, uri, e);
+            return httpsOnlyModel(targetHttp, uri, e, httpsBypassToken);
         }
         final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
         final String url = uri == null ? "" : uri;
@@ -317,7 +339,7 @@ final class ErrorPages {
     }
 
     private static ErrorPageHtml.Model httpsOnlyModel(String httpUrl, String retryHttpsUrl,
-                                                      WebRequestError e) {
+                                                      WebRequestError e, String httpsBypassToken) {
         final ErrorPageHtml.Model m = new ErrorPageHtml.Model();
         m.visual = ErrorPageHtml.VisualKind.HTTPS_ONLY;
         final String safeUrl = httpUrl == null ? "" : httpUrl;
@@ -329,6 +351,12 @@ final class ErrorPages {
         m.paragraphs.add("HTTPS-Only mode is turned on. If you continue without encryption, others on the network could see or modify information you send or receive.");
         if (!safeUrl.isEmpty()) {
             m.altUrl = safeUrl;
+            if (httpsBypassToken != null && !httpsBypassToken.isEmpty()) {
+                final String candidate = HTTPS_BYPASS_PREFIX + httpsBypassToken;
+                if (ErrorPageHtml.isSafeHttpsBypassUrl(candidate)) {
+                    m.altBypassUrl = candidate;
+                }
+            }
             m.altLabel = "Continue to HTTP site (unencrypted)";
             m.confirmAlt = true;
             m.confirmTitle = "Open unencrypted HTTP site?";

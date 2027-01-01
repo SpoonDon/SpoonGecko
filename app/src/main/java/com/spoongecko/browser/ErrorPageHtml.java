@@ -14,6 +14,9 @@ import java.util.Locale;
  */
 final class ErrorPageHtml {
 
+    static final String HTTPS_BYPASS_SCHEME = "spoongecko-https-bypass";
+    static final String HTTPS_BYPASS_PREFIX = HTTPS_BYPASS_SCHEME + "://proceed/";
+
     private ErrorPageHtml() {}
 
     /**
@@ -221,6 +224,7 @@ final class ErrorPageHtml {
         final List<String> paragraphs = new ArrayList<>();
         final List<String> details = new ArrayList<>();   // monospace lines
         String altUrl;                            // optional "try the other scheme" link
+        String altBypassUrl;                      // optional one-shot token URI for confirmed bypass
         String altLabel;
         String retryUrl;                          // optional exact URL for "Try again"
         boolean offerProceed;                     // certificate override button
@@ -239,6 +243,7 @@ final class ErrorPageHtml {
         final VisualKind v = m.visual == null ? VisualKind.GENERIC : m.visual;
         final boolean hasSafeAlt = isSafeHttpUrl(m.altUrl);
         final boolean needAltConfirm = m.confirmAlt && hasSafeAlt;
+        final boolean hasSafeBypass = needAltConfirm && isSafeHttpsBypassUrl(m.altBypassUrl);
         final boolean showConfirmModal = m.offerProceed || needAltConfirm;
         final StringBuilder h = new StringBuilder(8192);
         h.append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
@@ -365,7 +370,11 @@ final class ErrorPageHtml {
         if (hasSafeAlt) {
             final String safeAlt = m.altUrl.trim();
             h.append("<a class=\"b\"").append(needAltConfirm ? " id=\"alt\"" : "")
-             .append(" href=\"").append(escape(safeAlt)).append("\">")
+             .append(" href=\"").append(escape(safeAlt)).append("\"");
+            if (hasSafeBypass) {
+                h.append(" data-bypass=\"").append(escape(m.altBypassUrl.trim())).append("\"");
+            }
+            h.append(">")
              .append(escape(m.altLabel == null ? safeAlt : m.altLabel)).append("</a>");
         }
         final boolean safeRetry = isSafeHttpUrl(m.retryUrl);
@@ -436,7 +445,7 @@ final class ErrorPageHtml {
             h.append("ok.addEventListener('click',function(){")
              .append("if(!ack.checked)return;")
              .append("var cur=mode;closeCfm();")
-             .append("if(cur==='alt'){var a=document.getElementById('alt');if(a)location.href=a.getAttribute('href');return;}")
+             .append("if(cur==='alt'){var a=document.getElementById('alt');if(a)location.href=a.getAttribute('data-bypass')||a.getAttribute('href');return;}")
              .append("if(cur==='cert'){var gBtn=document.getElementById('g'),err=document.getElementById('e');")
              .append("if(gBtn)gBtn.disabled=true;if(err)err.hidden=true;")
              .append("var k=document.getElementById('k');")
@@ -462,6 +471,20 @@ final class ErrorPageHtml {
         }
         final String lower = trimmed.toLowerCase(Locale.ROOT);
         return lower.startsWith("https://") || lower.startsWith("http://");
+    }
+
+    static boolean isSafeHttpsBypassUrl(String url) {
+        if (url == null) return false;
+        final String trimmed = url.trim();
+        if (!trimmed.startsWith(HTTPS_BYPASS_PREFIX)) return false;
+        final String token = trimmed.substring(HTTPS_BYPASS_PREFIX.length());
+        if (token.length() != 32) return false;
+        for (int i = 0; i < token.length(); i++) {
+            final char c = token.charAt(i);
+            final boolean isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!isHex) return false;
+        }
+        return true;
     }
 
     static String escape(String s) {

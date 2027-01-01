@@ -16,6 +16,8 @@ import org.mozilla.geckoview.WebResponse;
 
 import java.io.File;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -218,8 +220,7 @@ public final class BrowserDelegates {
                     tab.httpsUpgradeTargetUrl = null;
                     tab.httpsUpgradeFromPage = false;
                     tab.httpsUpgradeTriggerUrl = null;
-                    tab.pendingHttpsBypassUrl = null;
-                    tab.pendingHttpsBypassHost = null;
+                    clearPendingHttpsBypass(tab);
                     tab.externalAppBypassUntilMs = 0L;
                 }
                 tab.downloadBypassUrl = null;
@@ -464,6 +465,23 @@ public final class BrowserDelegates {
                     activity.runOnUiThread(() -> host.onNavigationDenied(tab));
                     return GeckoResult.deny();
                 }
+                if (ErrorPages.HTTPS_BYPASS_SCHEME.equals(scheme)) {
+                    final String approvedUrl = consumeHttpsBypass(tab, uri, isWindowNav, request.isRedirect);
+                    if (approvedUrl != null) {
+                        tab.pendingLoadUrl = approvedUrl;
+                        tab.url = approvedUrl;
+                        activity.runOnUiThread(() -> {
+                            if (sess == tab.session) {
+                                sess.loadUri(approvedUrl);
+                            }
+                        });
+                    } else {
+                        tab.pendingLoadUrl = null;
+                        tab.isLoading = false;
+                        activity.runOnUiThread(() -> host.onNavigationDenied(tab));
+                    }
+                    return GeckoResult.deny();
+                }
                 if (BROWSER_SCHEMES.contains(scheme)) {
                     if ("file".equals(scheme)) {
                         if (!request.isDirectNavigation) {
@@ -493,20 +511,8 @@ public final class BrowserDelegates {
                         activity.runOnUiThread(() -> host.requestLocalNetworkAccess(uri));
                         return GeckoResult.deny();
                     }
-                    // [HTTPS-ONLY] Consume explicit HTTP bypass or upgrade public HTTP URLs to HTTPS.
-                    if (tab.pendingHttpsBypassUrl != null && uri != null
-                            && uri.equals(tab.pendingHttpsBypassUrl)) {
-                        final String bypassHost = tab.pendingHttpsBypassHost != null
-                                ? tab.pendingHttpsBypassHost : HttpsOnlyController.extractExceptionKey(uri);
-                        HttpsOnlyController.allowHostForSession(bypassHost, tab.isPrivate);
-                        tab.pendingHttpsBypassUrl = null;
-                        tab.pendingHttpsBypassHost = null;
-                        tab.httpsUpgradeSourceUrl = null;
-                        tab.httpsUpgradeTargetUrl = null;
-                        tab.httpsUpgradeFromPage = false;
-                        tab.httpsUpgradeTriggerUrl = null;
-                        return null;
-                    }
+                    // [HTTPS-ONLY] Upgrade public HTTP URLs to HTTPS; bypasses are accepted only via
+                    // the one-shot HTTPS_BYPASS_SCHEME capability token embedded in the error page.
                     if (BrowserSettings.isHttpsOnlyMode(activity)
                             && "http".equals(scheme)
                             && request.isRedirect
@@ -520,15 +526,17 @@ public final class BrowserDelegates {
                         tab.httpsUpgradeTargetUrl = null;
                         tab.httpsUpgradeFromPage = false;
                         tab.httpsUpgradeTriggerUrl = null;
+                        final String bypassToken = ErrorPages.generateHttpsBypassToken();
                         tab.pendingHttpsBypassUrl = uri;
                         tab.pendingHttpsBypassHost = HttpsOnlyController.extractExceptionKey(uri);
+                        tab.pendingHttpsBypassToken = bypassToken;
                         tab.hasLoadError = true;
                         tab.failedUrl = retryHttpsUrl;
                         tab.pendingLoadUrl = null;
                         tab.url = uri;
                         activity.runOnUiThread(() -> {
                             if (sess == tab.session) {
-                                sess.loadUri(ErrorPages.buildHttpsOnly(uri, retryHttpsUrl));
+                                sess.loadUri(ErrorPages.buildHttpsOnly(uri, retryHttpsUrl, bypassToken));
                                 host.onTabLoadError(tab, uri);
                             }
                         });
@@ -551,8 +559,7 @@ public final class BrowserDelegates {
                         tab.httpsUpgradeFromPage = !request.isDirectNavigation;
                         tab.httpsUpgradeTriggerUrl = request.triggerUri != null
                                 ? request.triggerUri : tab.url;
-                        tab.pendingHttpsBypassUrl = null;
-                        tab.pendingHttpsBypassHost = null;
+                        clearPendingHttpsBypass(tab);
                         tab.pendingLoadUrl = upgraded;
                         tab.url = uri;
                         activity.runOnUiThread(() -> {
@@ -688,9 +695,14 @@ public final class BrowserDelegates {
                     tab.httpsUpgradeTargetUrl = null;
                     tab.httpsUpgradeFromPage = false;
                     tab.httpsUpgradeTriggerUrl = null;
+                    String bypassToken = null;
                     if (httpFallbackUrl != null && !httpFallbackUrl.isEmpty()) {
+                        bypassToken = ErrorPages.generateHttpsBypassToken();
                         tab.pendingHttpsBypassUrl = httpFallbackUrl;
                         tab.pendingHttpsBypassHost = HttpsOnlyController.extractExceptionKey(httpFallbackUrl);
+                        tab.pendingHttpsBypassToken = bypassToken;
+                    } else {
+                        clearPendingHttpsBypass(tab);
                     }
                     if (failedTarget != null) {
                         tab.failedUrl = failedTarget;
@@ -702,8 +714,9 @@ public final class BrowserDelegates {
                         });
                     }
                     return GeckoResult.fromValue(
-                            ErrorPages.build(failedTarget, error, blocked, httpFallbackUrl));
+                            ErrorPages.build(failedTarget, error, blocked, httpFallbackUrl, bypassToken));
                 } catch (Exception e) {
+                    clearPendingHttpsBypass(tab);
                     if (failedTarget != null) {
                         tab.failedUrl = failedTarget;
                         tab.url = failedTarget;
@@ -715,7 +728,7 @@ public final class BrowserDelegates {
                     }
                     Log.w(TAG, "onLoadError failed", e);
                     return GeckoResult.fromValue(
-                            ErrorPages.build(failedTarget, null, false, null));
+                            ErrorPages.build(failedTarget, null, false, null, null));
                 }
             }
 
@@ -739,6 +752,45 @@ public final class BrowserDelegates {
                 return result;
             }
         });
+    }
+
+    static void clearPendingHttpsBypass(Tab tab) {
+        if (tab == null) return;
+        tab.pendingHttpsBypassUrl = null;
+        tab.pendingHttpsBypassHost = null;
+        tab.pendingHttpsBypassToken = null;
+    }
+
+    /**
+     * Validates and atomically consumes a one-shot HTTPS-Only bypass capability URI.
+     * Returns the approved http(s) URL (and records the session exception) only when
+     * the navigation is top-level, non-redirect, and presents the exact pending token.
+     */
+    static String consumeHttpsBypass(Tab tab, String uri, boolean isWindowNav, boolean isRedirect) {
+        if (tab == null || !isWindowNav || isRedirect) return null;
+        if (!ErrorPageHtml.isSafeHttpsBypassUrl(uri)) return null;
+        final String expectedToken = tab.pendingHttpsBypassToken;
+        final String approvedUrl = tab.pendingHttpsBypassUrl;
+        if (expectedToken == null || expectedToken.isEmpty()
+                || !ErrorPageHtml.isSafeHttpUrl(approvedUrl)) {
+            return null;
+        }
+        final String suppliedToken = uri.substring(ErrorPages.HTTPS_BYPASS_PREFIX.length());
+        if (!MessageDigest.isEqual(
+                suppliedToken.getBytes(StandardCharsets.UTF_8),
+                expectedToken.getBytes(StandardCharsets.UTF_8))) {
+            return null;
+        }
+        final String bypassHost = tab.pendingHttpsBypassHost != null
+                ? tab.pendingHttpsBypassHost
+                : HttpsOnlyController.extractExceptionKey(approvedUrl);
+        clearPendingHttpsBypass(tab);
+        tab.httpsUpgradeSourceUrl = null;
+        tab.httpsUpgradeTargetUrl = null;
+        tab.httpsUpgradeFromPage = false;
+        tab.httpsUpgradeTriggerUrl = null;
+        HttpsOnlyController.allowHostForSession(bypassHost, tab.isPrivate);
+        return approvedUrl;
     }
 
     private static boolean isHttpsUpgradeFailure(WebRequestError e) {

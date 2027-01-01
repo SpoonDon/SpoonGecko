@@ -97,6 +97,47 @@ final class SitePermissionsStore {
         return host;
     }
 
+    /**
+     * Canonical permission scope isolating scheme, host, and non-default port
+     * (e.g. "https://example.com", "https://example.com:8443", "http://[::1]:8080").
+     * Bare hosts without a scheme stay distinct from http:// and https:// origins;
+     * non-http(s) URLs and malformed inputs return "" (failing closed to ASK).
+     */
+    static String normalizePermissionScope(String urlOrHost) {
+        if (urlOrHost == null) return "";
+        final String trimmed = urlOrHost.trim();
+        if (trimmed.isEmpty()) return "";
+        final int schemeIdx = trimmed.indexOf("://");
+        if (schemeIdx >= 0) {
+            final String scheme = trimmed.substring(0, schemeIdx).toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) return "";
+            final LocalAddress.Authority a = LocalAddress.parseAuthority(trimmed.substring(schemeIdx + 3));
+            if (a == null || a.host == null || a.host.isEmpty() || a.port == 0) return "";
+            final String host = stripBrackets(a.host.trim().toLowerCase(Locale.ROOT));
+            if (host.isEmpty()) return "";
+            final int defaultPort = "https".equals(scheme) ? 443 : 80;
+            final String hostPart = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
+            final String portPart = (a.port > 0 && a.port != defaultPort) ? ":" + a.port : "";
+            return scheme + "://" + hostPart + portPart;
+        }
+        final LocalAddress.Authority a = LocalAddress.parseAuthority(trimmed);
+        if (a == null || a.host == null || a.host.isEmpty() || a.port == 0) return "";
+        final String host = stripBrackets(a.host.trim().toLowerCase(Locale.ROOT));
+        if (host.isEmpty()) return "";
+        if (a.port > 0) {
+            final String hostPart = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
+            return hostPart + ":" + a.port;
+        }
+        return host;
+    }
+
+    private static String stripBrackets(String host) {
+        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
+            return host.substring(1, host.length() - 1);
+        }
+        return host;
+    }
+
     static String contentKey(int geckoPermissionType) {
         switch (geckoPermissionType) {
             case GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION:
@@ -178,34 +219,34 @@ final class SitePermissionsStore {
 
     static Decision getDecision(Context ctx, String urlOrHost, String key, boolean isPrivate) {
         if (ctx == null || key == null || key.isEmpty()) return Decision.ASK;
-        final String host = normalizeHost(urlOrHost);
-        if (host.isEmpty()) return Decision.ASK;
+        final String scope = normalizePermissionScope(urlOrHost);
+        if (scope.isEmpty()) return Decision.ASK;
         if (isPrivate) {
             synchronized (PRIVATE_OVERRIDES) {
-                final Map<String, Integer> map = PRIVATE_OVERRIDES.get(host);
+                final Map<String, Integer> map = PRIVATE_OVERRIDES.get(scope);
                 if (map == null) return Decision.ASK;
                 final Integer v = map.get(key);
                 return v == null ? Decision.ASK : Decision.fromCode(v);
             }
         }
-        return Decision.fromCode(prefs(ctx).getInt(prefKey(host, key), Decision.ASK.code));
+        return Decision.fromCode(prefs(ctx).getInt(prefKey(scope, key), Decision.ASK.code));
     }
 
     static void setDecision(Context ctx, String urlOrHost, String key, Decision d, boolean isPrivate) {
         if (ctx == null || key == null || key.isEmpty()) return;
-        final String host = normalizeHost(urlOrHost);
-        if (host.isEmpty()) return;
+        final String scope = normalizePermissionScope(urlOrHost);
+        if (scope.isEmpty()) return;
         final Decision safe = d == null ? Decision.ASK : d;
         if (isPrivate) {
             synchronized (PRIVATE_OVERRIDES) {
                 if (safe == Decision.ASK) {
-                    final Map<String, Integer> map = PRIVATE_OVERRIDES.get(host);
+                    final Map<String, Integer> map = PRIVATE_OVERRIDES.get(scope);
                     if (map != null) {
                         map.remove(key);
-                        if (map.isEmpty()) PRIVATE_OVERRIDES.remove(host);
+                        if (map.isEmpty()) PRIVATE_OVERRIDES.remove(scope);
                     }
                 } else {
-                    PRIVATE_OVERRIDES.computeIfAbsent(host, h -> new HashMap<>())
+                    PRIVATE_OVERRIDES.computeIfAbsent(scope, h -> new HashMap<>())
                             .put(key, safe.code);
                 }
             }
@@ -214,11 +255,11 @@ final class SitePermissionsStore {
         final SharedPreferences sp = prefs(ctx);
         final SharedPreferences.Editor ed = sp.edit();
         if (safe == Decision.ASK) {
-            ed.remove(prefKey(host, key));
+            ed.remove(prefKey(scope, key));
         } else {
-            ed.putInt(prefKey(host, key), safe.code);
+            ed.putInt(prefKey(scope, key), safe.code);
         }
-        updateHostIndex(sp, ed, host, key, safe != Decision.ASK);
+        updateHostIndex(sp, ed, scope, key, safe != Decision.ASK);
         ed.apply();
     }
 
@@ -336,36 +377,41 @@ final class SitePermissionsStore {
                                                  Set<String> httpsAllowed, String host,
                                                  boolean isPrivate) {
         final String normHost = normalizeHost(host);
+        final String permScope = normalizePermissionScope(host);
         final String httpsKey = HttpsOnlyController.extractExceptionKey(host);
         final List<String> parts = new ArrayList<>();
-        final DesktopPref desk;
-        if (isPrivate) {
-            desk = getDesktopPref(ctx, normHost, true);
-        } else {
-            desk = DesktopPref.fromCode(intValue(
-                    all != null ? all.get(prefKey(normHost, KEY_DESKTOP)) : null,
-                    DesktopPref.DEFAULT.code));
+        if (host.equals(normHost)) {
+            final DesktopPref desk;
+            if (isPrivate) {
+                desk = getDesktopPref(ctx, normHost, true);
+            } else {
+                desk = DesktopPref.fromCode(intValue(
+                        all != null ? all.get(prefKey(normHost, KEY_DESKTOP)) : null,
+                        DesktopPref.DEFAULT.code));
+            }
+            if (desk == DesktopPref.DESKTOP) parts.add(ctx.getString(R.string.site_settings_desktop_desktop));
+            else if (desk == DesktopPref.MOBILE) parts.add(ctx.getString(R.string.site_settings_desktop_mobile));
         }
-        if (desk == DesktopPref.DESKTOP) parts.add(ctx.getString(R.string.site_settings_desktop_desktop));
-        else if (desk == DesktopPref.MOBILE) parts.add(ctx.getString(R.string.site_settings_desktop_mobile));
 
-        if (!httpsKey.isEmpty() && httpsAllowed.contains(httpsKey)) {
+        if (!httpsKey.isEmpty() && host.equals(httpsKey) && httpsAllowed.contains(httpsKey)) {
             parts.add(ctx.getString(R.string.site_settings_https_exception_short));
         }
 
         int allowed = 0;
         int blocked = 0;
-        for (String k : managedPermissionKeys()) {
-            final Decision d;
-            if (isPrivate) {
-                d = getDecision(ctx, normHost, k, true);
-            } else {
-                d = Decision.fromCode(intValue(
-                        all != null ? all.get(prefKey(normHost, k)) : null,
-                        Decision.ASK.code));
+        if (!permScope.isEmpty()) {
+            for (String k : managedPermissionKeys()) {
+                final Decision d;
+                if (isPrivate) {
+                    d = getDecision(ctx, permScope, k, true);
+                } else {
+                    d = Decision.fromCode(intValue(
+                            all != null ? all.get(prefKey(permScope, k)) : null,
+                            Decision.ASK.code));
+                }
+                if (d == Decision.ALLOW) allowed++;
+                else if (d == Decision.BLOCK) blocked++;
             }
-            if (d == Decision.ALLOW) allowed++;
-            else if (d == Decision.BLOCK) blocked++;
         }
         if (allowed > 0) parts.add(ctx.getString(R.string.site_settings_summary_allowed, allowed));
         if (blocked > 0) parts.add(ctx.getString(R.string.site_settings_summary_blocked, blocked));
@@ -373,24 +419,28 @@ final class SitePermissionsStore {
     }
 
     static void clearHost(Context ctx, String urlOrHost, boolean isPrivate) {
-        final String scopedKey = HttpsOnlyController.extractExceptionKey(urlOrHost);
-        final String host = scopedKey.isEmpty() ? normalizeHost(urlOrHost) : scopedKey;
-        if (host.isEmpty()) return;
+        final String permScope = normalizePermissionScope(urlOrHost);
+        final String normHost = normalizeHost(urlOrHost);
+        final String scope = permScope.isEmpty() ? normHost : permScope;
+        if (scope.isEmpty()) return;
+        final boolean isBareHost = scope.equals(normHost);
         HttpsOnlyController.disallowHostForSession(urlOrHost, isPrivate);
         if (isPrivate) {
-            PRIVATE_OVERRIDES.remove(host);
+            PRIVATE_OVERRIDES.remove(scope);
             return;
         }
         if (ctx == null) return;
         final SharedPreferences sp = prefs(ctx);
         final SharedPreferences.Editor ed = sp.edit();
         for (String k : managedPermissionKeys()) {
-            ed.remove(prefKey(host, k));
+            ed.remove(prefKey(scope, k));
         }
-        ed.remove(prefKey(host, "tracking"));
-        ed.remove(prefKey(host, KEY_DESKTOP));
+        ed.remove(prefKey(scope, "tracking"));
+        if (isBareHost) {
+            ed.remove(prefKey(scope, KEY_DESKTOP));
+        }
         final Set<String> hosts = new HashSet<>(sp.getStringSet(KEY_HOSTS, Collections.emptySet()));
-        hosts.remove(host);
+        hosts.remove(scope);
         ed.putStringSet(KEY_HOSTS, hosts);
         ed.apply();
     }

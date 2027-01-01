@@ -106,6 +106,7 @@ public class Tab {
     public String httpsUpgradeTriggerUrl;
     public String pendingHttpsBypassUrl;
     public String pendingHttpsBypassHost;
+    public String pendingHttpsBypassToken;
     /** Host explicitly kept in-browser after "Continue in browser" on an external-app link prompt. */
     public String externalAppBypassHost;
     public long externalAppBypassUntilMs = 0L;

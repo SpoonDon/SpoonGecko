@@ -232,14 +232,16 @@ final class SiteSettingsDialogs {
         safeShow(d);
     }
 
-    void showSiteSettings(String rawHost,
+    void showSiteSettings(String rawTarget,
                           boolean isPrivate,
                           Consumer<SitePermissionsStore.DesktopPref> onDesktopChanged,
                           Runnable onChanged) {
-        final String host = SitePermissionsStore.normalizeHost(rawHost);
-        final String httpsKeyRaw = HttpsOnlyController.extractExceptionKey(rawHost);
+        final String host = SitePermissionsStore.normalizeHost(rawTarget);
+        final String permScopeRaw = SitePermissionsStore.normalizePermissionScope(rawTarget);
+        final String permScope = permScopeRaw.isEmpty() ? host : permScopeRaw;
+        final String httpsKeyRaw = HttpsOnlyController.extractExceptionKey(rawTarget);
         final String httpsKey = httpsKeyRaw.isEmpty() ? host : httpsKeyRaw;
-        final String displayHost = httpsKey;
+        final String displayHost = permScope;
         if (host.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
 
         final LinearLayout content = BrowserDialogs.glassContent(activity);
@@ -418,7 +420,7 @@ final class SiteSettingsDialogs {
 
             final Runnable updateBadge = () -> {
                 final SitePermissionsStore.Decision cur =
-                        SitePermissionsStore.getDecision(activity, host, key, isPrivate);
+                        SitePermissionsStore.getDecision(activity, permScope, key, isPrivate);
                 if (cur == SitePermissionsStore.Decision.ALLOW) {
                     badge.setText(activity.getString(R.string.site_settings_state_allow));
                     badge.setTextColor(0xFF4ADE80);
@@ -441,7 +443,7 @@ final class SiteSettingsDialogs {
             row.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 final SitePermissionsStore.Decision cur =
-                        SitePermissionsStore.getDecision(activity, host, key, isPrivate);
+                        SitePermissionsStore.getDecision(activity, permScope, key, isPrivate);
                 final SitePermissionsStore.Decision next;
                 if (cur == SitePermissionsStore.Decision.ASK) {
                     next = SitePermissionsStore.Decision.ALLOW;
@@ -450,7 +452,7 @@ final class SiteSettingsDialogs {
                 } else {
                     next = SitePermissionsStore.Decision.ASK;
                 }
-                SitePermissionsStore.setDecision(activity, host, key, next, isPrivate);
+                SitePermissionsStore.setDecision(activity, permScope, key, next, isPrivate);
                 updateBadge.run();
                 if (onChanged != null) onChanged.run();
             });
@@ -474,8 +476,12 @@ final class SiteSettingsDialogs {
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.90f);
         resetBtn.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            SitePermissionsStore.clearHost(activity, host, isPrivate);
-            if (!httpsKey.equals(host)) {
+            SitePermissionsStore.clearHost(activity, permScope, isPrivate);
+            if (httpsKey.equals(host) && !permScope.equals(host)) {
+                SitePermissionsStore.setDesktopPref(activity, host,
+                        SitePermissionsStore.DesktopPref.DEFAULT, isPrivate);
+            }
+            if (!httpsKey.equals(permScope)) {
                 HttpsOnlyController.disallowHostForSession(httpsKey, isPrivate);
             }
             updateDeskChips.run();

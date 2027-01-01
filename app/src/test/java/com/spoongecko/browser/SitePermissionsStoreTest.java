@@ -51,6 +51,29 @@ public class SitePermissionsStoreTest {
     }
 
     @Test
+    public void normalizePermissionScope_preservesSchemeAndNonDefaultPort() {
+        assertEquals("https://example.com", SitePermissionsStore.normalizePermissionScope("https://Example.COM/path?q=1"));
+        assertEquals("https://example.com", SitePermissionsStore.normalizePermissionScope("https://Example.COM:443/path"));
+        assertEquals("https://example.com:8443", SitePermissionsStore.normalizePermissionScope("https://Example.COM:8443/path"));
+        assertEquals("http://example.com", SitePermissionsStore.normalizePermissionScope("http://Example.COM:80/path"));
+        assertEquals("http://example.com:8080", SitePermissionsStore.normalizePermissionScope("http://Example.COM:8080/path"));
+        assertEquals("https://example.com:80", SitePermissionsStore.normalizePermissionScope("https://Example.COM:80/path"));
+        assertEquals("http://example.com:443", SitePermissionsStore.normalizePermissionScope("http://Example.COM:443/path"));
+        assertEquals("https://[::1]:8443", SitePermissionsStore.normalizePermissionScope("https://[::1]:8443/x"));
+        assertEquals("https://[::1]", SitePermissionsStore.normalizePermissionScope("https://[::1]:443/x"));
+        assertEquals("example.com", SitePermissionsStore.normalizePermissionScope("Example.COM"));
+        assertEquals("example.com:8080", SitePermissionsStore.normalizePermissionScope("Example.COM:8080"));
+        assertEquals("[::1]:8080", SitePermissionsStore.normalizePermissionScope("[::1]:8080"));
+        assertEquals("::1", SitePermissionsStore.normalizePermissionScope("  [::1]  "));
+        assertEquals("", SitePermissionsStore.normalizePermissionScope("about:blank"));
+        assertEquals("", SitePermissionsStore.normalizePermissionScope("javascript:alert(1)"));
+        assertEquals("", SitePermissionsStore.normalizePermissionScope("file:///sdcard/a.html"));
+        assertEquals("", SitePermissionsStore.normalizePermissionScope("moz-extension://abc/page.html"));
+        assertEquals("", SitePermissionsStore.normalizePermissionScope(null));
+        assertEquals("", SitePermissionsStore.normalizePermissionScope("   "));
+    }
+
+    @Test
     public void contentKey_mapsKnownTypesAndRejectsUnknown() {
         assertEquals("geo", SitePermissionsStore.contentKey(GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION));
         assertEquals("notif", SitePermissionsStore.contentKey(GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION));
@@ -71,16 +94,23 @@ public class SitePermissionsStoreTest {
         SitePermissionsStore.setDecision(ctx, url, SitePermissionsStore.KEY_CAMERA,
                 SitePermissionsStore.Decision.ALLOW, false);
         assertEquals(SitePermissionsStore.Decision.ALLOW,
+                SitePermissionsStore.getDecision(ctx, "https://example.com:443/other", SitePermissionsStore.KEY_CAMERA, false));
+        // Different scheme, port, or bare hostname must NOT inherit the grant.
+        assertEquals(SitePermissionsStore.Decision.ASK,
+                SitePermissionsStore.getDecision(ctx, "http://example.com/app", SitePermissionsStore.KEY_CAMERA, false));
+        assertEquals(SitePermissionsStore.Decision.ASK,
+                SitePermissionsStore.getDecision(ctx, "https://example.com:8443/app", SitePermissionsStore.KEY_CAMERA, false));
+        assertEquals(SitePermissionsStore.Decision.ASK,
                 SitePermissionsStore.getDecision(ctx, "example.com", SitePermissionsStore.KEY_CAMERA, false));
-        assertEquals(Collections.singletonList("example.com"),
+        assertEquals(Collections.singletonList("https://example.com"),
                 SitePermissionsStore.getConfiguredHosts(ctx));
         assertEquals(1, SitePermissionsStore.countConfiguredHosts(ctx));
 
         // Reverting the only setting back to ASK must prune the host index.
-        SitePermissionsStore.setDecision(ctx, "example.com", SitePermissionsStore.KEY_CAMERA,
+        SitePermissionsStore.setDecision(ctx, "https://example.com", SitePermissionsStore.KEY_CAMERA,
                 SitePermissionsStore.Decision.ASK, false);
         assertEquals(SitePermissionsStore.Decision.ASK,
-                SitePermissionsStore.getDecision(ctx, "example.com", SitePermissionsStore.KEY_CAMERA, false));
+                SitePermissionsStore.getDecision(ctx, url, SitePermissionsStore.KEY_CAMERA, false));
         assertEquals(0, SitePermissionsStore.countConfiguredHosts(ctx));
         assertTrue(SitePermissionsStore.getConfiguredHosts(ctx).isEmpty());
     }
@@ -114,31 +144,37 @@ public class SitePermissionsStoreTest {
         SitePermissionsStore.setDesktopPref(ctx, "secret.example",
                 SitePermissionsStore.DesktopPref.DESKTOP, true);
 
-        // Private view sees the overrides.
+        // Private view sees the override only on the exact origin.
         assertEquals(SitePermissionsStore.Decision.ALLOW,
+                SitePermissionsStore.getDecision(ctx, "https://secret.example:443/mic", SitePermissionsStore.KEY_MIC, true));
+        assertEquals(SitePermissionsStore.Decision.ASK,
+                SitePermissionsStore.getDecision(ctx, "https://secret.example:8443/mic", SitePermissionsStore.KEY_MIC, true));
+        assertEquals(SitePermissionsStore.Decision.ASK,
+                SitePermissionsStore.getDecision(ctx, "http://secret.example/mic", SitePermissionsStore.KEY_MIC, true));
+        assertEquals(SitePermissionsStore.Decision.ASK,
                 SitePermissionsStore.getDecision(ctx, "secret.example", SitePermissionsStore.KEY_MIC, true));
         assertEquals(SitePermissionsStore.DesktopPref.DESKTOP,
                 SitePermissionsStore.getDesktopPref(ctx, "secret.example", true));
 
         // Normal view and disk prefs remain untouched.
         assertEquals(SitePermissionsStore.Decision.ASK,
-                SitePermissionsStore.getDecision(ctx, "secret.example", SitePermissionsStore.KEY_MIC, false));
+                SitePermissionsStore.getDecision(ctx, "https://secret.example", SitePermissionsStore.KEY_MIC, false));
         assertEquals(SitePermissionsStore.DesktopPref.DEFAULT,
                 SitePermissionsStore.getDesktopPref(ctx, "secret.example", false));
         assertTrue(SitePermissionsStore.getConfiguredHosts(ctx).isEmpty());
         assertTrue(sp.getAll().isEmpty());
 
         // Clearing private overrides drops them without affecting persistent rules.
-        SitePermissionsStore.setDecision(ctx, "normal.example", SitePermissionsStore.KEY_CAMERA,
+        SitePermissionsStore.setDecision(ctx, "https://normal.example", SitePermissionsStore.KEY_CAMERA,
                 SitePermissionsStore.Decision.BLOCK, false);
         SitePermissionsStore.clearPrivateSessionOverrides();
 
         assertEquals(SitePermissionsStore.Decision.ASK,
-                SitePermissionsStore.getDecision(ctx, "secret.example", SitePermissionsStore.KEY_MIC, true));
+                SitePermissionsStore.getDecision(ctx, "https://secret.example", SitePermissionsStore.KEY_MIC, true));
         assertEquals(SitePermissionsStore.DesktopPref.DEFAULT,
                 SitePermissionsStore.getDesktopPref(ctx, "secret.example", true));
         assertEquals(SitePermissionsStore.Decision.BLOCK,
-                SitePermissionsStore.getDecision(ctx, "normal.example", SitePermissionsStore.KEY_CAMERA, false));
+                SitePermissionsStore.getDecision(ctx, "https://normal.example", SitePermissionsStore.KEY_CAMERA, false));
     }
 
     @Test
@@ -173,9 +209,13 @@ public class SitePermissionsStoreTest {
     }
 
     @Test
-    public void clearHost_clearsOnlyTargetHostAndItsHttpsException() {
-        SitePermissionsStore.setDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA,
+    public void clearHost_clearsOnlyTargetOriginAndItsHttpsException() {
+        SitePermissionsStore.setDecision(ctx, "https://one.example", SitePermissionsStore.KEY_CAMERA,
                 SitePermissionsStore.Decision.ALLOW, false);
+        SitePermissionsStore.setDecision(ctx, "https://one.example:8443", SitePermissionsStore.KEY_CAMERA,
+                SitePermissionsStore.Decision.ALLOW, false);
+        SitePermissionsStore.setDecision(ctx, "http://one.example", SitePermissionsStore.KEY_MIC,
+                SitePermissionsStore.Decision.BLOCK, false);
         HttpsOnlyController.allowHostForSession("one.example", false);
         SitePermissionsStore.setDecision(ctx, "two.example", SitePermissionsStore.KEY_MIC,
                 SitePermissionsStore.Decision.BLOCK, false);
@@ -183,29 +223,37 @@ public class SitePermissionsStoreTest {
         SitePermissionsStore.clearHost(ctx, "https://one.example/page", false);
 
         assertEquals(SitePermissionsStore.Decision.ASK,
-                SitePermissionsStore.getDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA, false));
+                SitePermissionsStore.getDecision(ctx, "https://one.example", SitePermissionsStore.KEY_CAMERA, false));
+        assertEquals(SitePermissionsStore.Decision.ALLOW,
+                SitePermissionsStore.getDecision(ctx, "https://one.example:8443", SitePermissionsStore.KEY_CAMERA, false));
+        assertEquals(SitePermissionsStore.Decision.BLOCK,
+                SitePermissionsStore.getDecision(ctx, "http://one.example", SitePermissionsStore.KEY_MIC, false));
         assertTrue(!HttpsOnlyController.isHostAllowedForSession("one.example", false));
         assertEquals(SitePermissionsStore.Decision.BLOCK,
                 SitePermissionsStore.getDecision(ctx, "two.example", SitePermissionsStore.KEY_MIC, false));
-        assertEquals(Collections.singletonList("two.example"),
+        assertEquals(Arrays.asList("http://one.example", "https://one.example:8443", "two.example"),
                 SitePermissionsStore.getConfiguredHosts(ctx));
     }
 
     @Test
     public void countConfiguredHostsFast_andPortScopedClearHost() {
-        SitePermissionsStore.setDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA,
+        SitePermissionsStore.setDecision(ctx, "https://one.example", SitePermissionsStore.KEY_CAMERA,
                 SitePermissionsStore.Decision.ALLOW, false);
+        SitePermissionsStore.setDecision(ctx, "http://one.example:8080/app", SitePermissionsStore.KEY_MIC,
+                SitePermissionsStore.Decision.BLOCK, false);
         HttpsOnlyController.allowHostForSession("http://one.example:8080/app", false);
         HttpsOnlyController.allowHostForSession("http://only-https.example/", false);
 
         assertEquals(SitePermissionsStore.countConfiguredHosts(ctx),
                 SitePermissionsStore.countConfiguredHostsFast(ctx));
-        assertEquals(3, SitePermissionsStore.countConfiguredHostsFast(ctx));
+        assertEquals(4, SitePermissionsStore.countConfiguredHostsFast(ctx));
 
         SitePermissionsStore.clearHost(ctx, "http://one.example:8080/other", false);
         assertTrue(!HttpsOnlyController.isHostAllowedForSession("http://one.example:8080/", false));
+        assertEquals(SitePermissionsStore.Decision.ASK,
+                SitePermissionsStore.getDecision(ctx, "http://one.example:8080", SitePermissionsStore.KEY_MIC, false));
         assertEquals(SitePermissionsStore.Decision.ALLOW,
-                SitePermissionsStore.getDecision(ctx, "one.example", SitePermissionsStore.KEY_CAMERA, false));
+                SitePermissionsStore.getDecision(ctx, "https://one.example", SitePermissionsStore.KEY_CAMERA, false));
 
         // Stale index key with no actual settings must not inflate countConfiguredHostsFast.
         final SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -217,8 +265,8 @@ public class SitePermissionsStoreTest {
                 SitePermissionsStore.countConfiguredHostsFast(ctx));
 
         final java.util.Map<String, String> summaries = SitePermissionsStore.summariesForHosts(
-                ctx, Arrays.asList("one.example", "only-https.example"), false);
-        assertTrue(summaries.get("one.example").contains(ctx.getString(R.string.site_settings_summary_allowed, 1)));
+                ctx, Arrays.asList("https://one.example", "only-https.example"), false);
+        assertTrue(summaries.get("https://one.example").contains(ctx.getString(R.string.site_settings_summary_allowed, 1)));
         assertTrue(summaries.get("only-https.example").contains(ctx.getString(R.string.site_settings_https_exception_short)));
     }
 }

@@ -101,6 +101,29 @@ public class DataUriAndErrorPageTest {
         assertTrue(html.contains("No encryption &lt;script&gt;alert(1)&lt;/script&gt;"));
         assertFalse(html.contains("<script>alert(1)</script>"));
         assertTrue(html.contains("alt.addEventListener('click',function(ev){ev.preventDefault();openCfm('alt');});"));
+        assertTrue(html.contains("location.href=a.getAttribute('data-bypass')||a.getAttribute('href');"));
+        assertFalse(html.contains("data-bypass="));
+
+        final String token = "0123456789abcdef0123456789abcdef";
+        m.altBypassUrl = ErrorPageHtml.HTTPS_BYPASS_PREFIX + token;
+        final String withToken = ErrorPageHtml.render(m);
+        assertTrue(withToken.contains("href=\"http://example.org/\""));
+        assertTrue(withToken.contains("data-bypass=\"spoongecko-https-bypass://proceed/" + token + "\""));
+
+        // Invalid tokens must never be emitted into data-bypass.
+        m.altBypassUrl = ErrorPageHtml.HTTPS_BYPASS_PREFIX + "not-a-valid-token";
+        assertFalse(ErrorPageHtml.render(m).contains("data-bypass="));
+    }
+
+    @Test
+    public void httpsBypassUrl_acceptsOnlyExactLowercaseHexToken() {
+        assertTrue(ErrorPageHtml.isSafeHttpsBypassUrl(
+                ErrorPageHtml.HTTPS_BYPASS_PREFIX + "0123456789abcdef0123456789abcdef"));
+        assertFalse(ErrorPageHtml.isSafeHttpsBypassUrl(
+                ErrorPageHtml.HTTPS_BYPASS_PREFIX + "0123456789ABCDEF0123456789ABCDEF"));
+        assertFalse(ErrorPageHtml.isSafeHttpsBypassUrl(
+                ErrorPageHtml.HTTPS_BYPASS_PREFIX + "short"));
+        assertFalse(ErrorPageHtml.isSafeHttpsBypassUrl("http://example.org/"));
     }
 
     @Test
