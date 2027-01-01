@@ -523,7 +523,7 @@ public class MainActivity extends Activity
                 final int w = r - l;
                 final boolean vis = v.getVisibility() == View.VISIBLE && w > 0;
                 final float density = getResources().getDisplayMetrics().density;
-                final int expectedExtW = Math.round((isCompactToolbarWidth() ? 42f : 48f) * density);
+                final int expectedExtW = Math.round((isCompactToolbarWidth() ? 40f : 44f) * density);
                 final boolean visChanged = vis != lastExtensionBarVisible;
                 final boolean singleChild = v instanceof ViewGroup && ((ViewGroup) v).getChildCount() == 1;
                 final boolean sizeMismatchNeedsSync = vis

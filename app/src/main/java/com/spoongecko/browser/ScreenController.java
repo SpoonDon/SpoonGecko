@@ -374,7 +374,7 @@ public final class ScreenController {
             final int horizRight = fullScreenMode ? 0 : rightInset;
             lastHorizontalInsetPx = horizLeft + horizRight;
             final int panelBaseLeft = compactToolbarInsets ? Math.round(4f * density) : originalPaddingLeft;
-            final int panelBaseRight = compactToolbarInsets ? Math.round(4f * density) : originalPaddingRight;
+            final int panelBaseRight = 0;
             final int groupBaseLeft = compactToolbarInsets ? Math.round(6f * density) : groupBarBasePadLeft;
             final int groupBaseRight = compactToolbarInsets ? Math.round(2f * density) : groupBarBasePadRight;
             final int bottomInset = Math.max(imeBottom, fullScreenMode ? 0 : navBottom);

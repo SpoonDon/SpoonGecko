@@ -174,14 +174,14 @@ final class ExtensionToolbar {
                     button.setBackground(new android.graphics.drawable.RippleDrawable(
                             android.content.res.ColorStateList.valueOf(c.getColor(R.color.glass_ripple)), null, null));
                     button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    button.setPadding(dp(c, 9), dp(c, 9), dp(c, 9), dp(c, 9));
-                    button.setMinimumWidth(dp(c, 48));
+                    button.setPadding(dp(c, 13), dp(c, 10), dp(c, 3), dp(c, 10));
+                    button.setMinimumWidth(dp(c, 44));
                     button.setMinimumHeight(dp(c, 48));
                     button.setContentDescription("Extensions");
                     button.setImageResource(R.drawable.ic_extension);
                     button.setOnClickListener(this::toggleExtensionMenu);
                     container.addView(button, new LinearLayout.LayoutParams(
-                            dp(c, 48), dp(c, 48)));
+                            dp(c, 44), dp(c, 48)));
                     if (container.getVisibility() != View.VISIBLE) {
                         container.setVisibility(View.VISIBLE);
                     }
