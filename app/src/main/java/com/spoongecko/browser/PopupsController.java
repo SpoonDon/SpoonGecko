@@ -548,10 +548,8 @@ public final class PopupsController {
         final int availH = Math.max(dp(48), safeBottom - safeTop);
         final int popupH = Math.min(wantedH, availH);
 
-        if (contextMenuPopup != null) {
-            safeDismiss(contextMenuPopup);
-            contextMenuPopup = null;
-        }
+        dismissAll();
+        menuActionFired = false;
         final PopupWindow popup = new PopupWindow(card, popupW, popupH, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         popup.setOutsideTouchable(true);
