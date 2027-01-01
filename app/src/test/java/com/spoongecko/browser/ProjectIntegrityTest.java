@@ -119,6 +119,10 @@ public class ProjectIntegrityTest {
         budgets.put("AppUpdateDialogs.java", 580);
         budgets.put("AppUpdateApkUtils.java", 340);
         budgets.put("AppUpdateNotifications.java", 200);
+        budgets.put("DownloadEngine.java", 1320);
+        budgets.put("DownloadNotifications.java", 250);
+        budgets.put("DownloadSinks.java", 210);
+        budgets.put("DownloadFileActions.java", 270);
 
         final StringBuilder errors = new StringBuilder();
         for (Map.Entry<String, Integer> entry : budgets.entrySet()) {

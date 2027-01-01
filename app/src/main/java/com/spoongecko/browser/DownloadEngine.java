@@ -1,30 +1,13 @@
 package com.spoongecko.browser;
 
-import android.app.Activity;
-import android.app.DownloadManager;
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.content.ClipData;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Context;
-import android.content.Intent;
-import android.database.Cursor;
-import android.graphics.drawable.Icon;
 import android.net.Uri;
-import android.os.Build;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.provider.DocumentsContract;
-import android.provider.MediaStore;
-import android.service.notification.StatusBarNotification;
-import android.text.format.Formatter;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
 import android.widget.Toast;
@@ -37,10 +20,8 @@ import org.mozilla.geckoview.WebResponse;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,12 +39,14 @@ import java.util.function.Consumer;
 
 /**
  * Persistent Download Manager engine: owns queued/active/paused/completed/failed records,
- * staged partial files with HTTP Range resume, notifications, wake lock, and DownloadService.
+ * staged partial files with HTTP Range resume, wake lock, and DownloadService coordination.
+ *
+ * <p>Notification builders live in {@link DownloadNotifications}, storage sinks in
+ * {@link DownloadSinks}, and file open/share/delete/MIME utilities in {@link DownloadFileActions}.
  */
 final class DownloadEngine {
 
     private static final String TAG = "SpoonGecko";
-    private static final String APK_MIME = "application/vnd.android.package-archive";
 
     static final String CHANNEL_ID = "spoongecko_downloads";
     static final String ACTION_PAUSE = "com.spoongecko.browser.action.DOWNLOAD_PAUSE";
@@ -71,11 +54,6 @@ final class DownloadEngine {
     static final String ACTION_RETRY = "com.spoongecko.browser.action.DOWNLOAD_RETRY";
     static final String EXTRA_ID = "download_id";
 
-    private static final int PROGRESS_BASE = 0x100000;
-    private static final int DONE_BASE = 0x120000;
-    private static final int ID_MASK = 0x0FFFF;
-    private static final int MANAGER_PI_CODE = 0x140000;
-    private static final int ACTION_BASE = 0x200000;
     private static final int MAX_PARALLEL = 3;
     private static final int MAX_IN_MEMORY_ENTRIES = 250;
     private static final long MAX_RETRY_BODY_BYTES = 1024L * 1024L;
@@ -139,7 +117,7 @@ final class DownloadEngine {
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final NotificationManager nm;
+    private final DownloadNotifications notifications;
     private final ExecutorService pool;
     private final DownloadStore store;
     private final Map<Long, DownloadEntry> entries = new LinkedHashMap<>();
@@ -156,7 +134,7 @@ final class DownloadEngine {
 
     private DownloadEngine(Context app) {
         this.app = app;
-        this.nm = app.getSystemService(NotificationManager.class);
+        this.notifications = new DownloadNotifications(app, app.getSystemService(NotificationManager.class));
         this.store = new DownloadStore(app);
 
         final DownloadStore.Loaded loaded = store.load();
@@ -175,11 +153,7 @@ final class DownloadEngine {
         exec.allowCoreThreadTimeOut(true);
         this.pool = exec;
 
-        final NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID, "Downloads", NotificationManager.IMPORTANCE_LOW);
-        ch.setDescription("Progress and results of file downloads");
-        ch.setShowBadge(false);
-        if (nm != null) nm.createNotificationChannel(ch);
+        notifications.ensureChannel();
     }
 
     // ------------------------------------------------------------------
@@ -246,12 +220,14 @@ final class DownloadEngine {
 
     int firstPinnedNotificationId() {
         final ActiveJob j = firstRunningJob();
-        return j != null ? PROGRESS_BASE + (int) (j.entry.id & ID_MASK) : PROGRESS_BASE;
+        return j != null
+                ? DownloadNotifications.progressId(j.entry.id)
+                : DownloadNotifications.progressId(0L);
     }
 
     Notification firstPinnedNotification() {
         final ActiveJob j = firstRunningJob();
-        return j != null ? buildProgress(j.entry) : null;
+        return j != null ? notifications.buildProgress(j.entry) : null;
     }
 
     private boolean isCurrentJob(ActiveJob job) {
@@ -274,13 +250,15 @@ final class DownloadEngine {
     }
 
     static DownloadRequest requestFromResponse(WebResponse r, Runnable onStreamDone, boolean isPrivate) {
-        final String encoding = header(r.headers, "content-encoding");
+        final String encoding = DownloadFileActions.header(r.headers, "content-encoding");
         long length = -1;
         if (encoding == null || encoding.trim().isEmpty() || encoding.trim().equalsIgnoreCase("identity")) {
-            length = parseLong(header(r.headers, "content-length"));
+            length = DownloadFileActions.parseLong(DownloadFileActions.header(r.headers, "content-length"));
         }
-        return new DownloadRequest(r.uri, null, header(r.headers, "content-type"),
-                header(r.headers, "content-disposition"), length, r.body, onStreamDone, isPrivate);
+        return new DownloadRequest(r.uri, null,
+                DownloadFileActions.header(r.headers, "content-type"),
+                DownloadFileActions.header(r.headers, "content-disposition"),
+                length, r.body, onStreamDone, isPrivate);
     }
 
     long enqueue(GeckoRuntime runtime, DownloadRequest request) {
@@ -298,7 +276,7 @@ final class DownloadEngine {
         final boolean resumable = request.stream == null
                 && request.body == null
                 && (request.method == null || "GET".equalsIgnoreCase(request.method))
-                && isHttpUrl(request.url);
+                && DownloadFileActions.isHttpUrl(request.url);
 
         final DownloadEntry entry = new DownloadEntry(
                 id, request.url, request.referrer, mime, request.dispositionHint,
@@ -349,7 +327,7 @@ final class DownloadEngine {
         if (entry == null) return;
         if (activeJobs.containsKey(id)) return;
         if (!entry.canResume() && !entry.canRetry()) return;
-        if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
+        notifications.cancelDone(id);
 
         final boolean saveOnlyRetry = entry.status == DownloadEntry.Status.FAILED
                 && entry.resumable && entry.totalBytes > 0;
@@ -383,7 +361,7 @@ final class DownloadEngine {
             activeJobs.put(entry.id, job);
             entry.status = DownloadEntry.Status.SAVING;
             entry.updatedAt = System.currentTimeMillis();
-            postProgress(job);
+            notifications.postProgress(entry);
             pinIfNeeded(job);
             updateWakeLock();
             persistNow();
@@ -422,7 +400,7 @@ final class DownloadEngine {
             entry.speedBytesPerSec = 0;
             entry.errorMessage = null;
             entry.updatedAt = System.currentTimeMillis();
-            if (nm != null) nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
+            notifications.cancelProgress(id);
             persistNow();
             notifyObserver(entry);
             notifyListeners();
@@ -456,21 +434,18 @@ final class DownloadEngine {
         try {
             pool.execute(() -> {
                 if (deleteFile) {
-                    deleteBackedFile(entryCopy);
+                    DownloadFileActions.deleteBackedFile(app, entryCopy);
                 }
                 store.deletePartFile(id);
             });
         } catch (RuntimeException ignored) {
-            if (deleteFile) deleteBackedFile(entryCopy);
+            if (deleteFile) DownloadFileActions.deleteBackedFile(app, entryCopy);
             store.deletePartFile(id);
         }
         entries.remove(id);
         retryRequests.remove(id);
         observers.remove(id);
-        if (nm != null) {
-            nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
-            nm.cancel(DONE_BASE + (int) (id & ID_MASK));
-        }
+        notifications.cancelBoth(id);
         persistNow();
         notifyListeners();
     }
@@ -488,7 +463,7 @@ final class DownloadEngine {
                 entries.remove(id);
                 retryRequests.remove(id);
                 observers.remove(id);
-                if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
+                notifications.cancelDone(id);
                 changed = true;
             }
         }
@@ -526,10 +501,7 @@ final class DownloadEngine {
             entries.remove(id);
             retryRequests.remove(id);
             observers.remove(id);
-            if (nm != null) {
-                nm.cancel(PROGRESS_BASE + (int) (id & ID_MASK));
-                nm.cancel(DONE_BASE + (int) (id & ID_MASK));
-            }
+            notifications.cancelBoth(id);
             changed = true;
         }
         if (changed) {
@@ -549,7 +521,7 @@ final class DownloadEngine {
                 entries.remove(id);
                 retryRequests.remove(id);
                 observers.remove(id);
-                if (nm != null) nm.cancel(DONE_BASE + (int) (id & ID_MASK));
+                notifications.cancelDone(id);
                 changed = true;
             }
         }
@@ -572,23 +544,11 @@ final class DownloadEngine {
     }
 
     void clearStaleNotifications() {
-        if (!activeJobs.isEmpty() || nm == null) return;
-        try {
-            for (StatusBarNotification n : nm.getActiveNotifications()) {
-                final int id = n.getId();
-                if (id >= PROGRESS_BASE && id <= PROGRESS_BASE + ID_MASK) nm.cancel(id);
-            }
-        } catch (RuntimeException e) {
-            Log.w(TAG, "clearing stale download notifications failed", e);
-        }
+        notifications.clearStaleNotifications(!activeJobs.isEmpty());
     }
 
     Notification placeholderNotification() {
-        return new Notification.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Downloads")
-                .setContentIntent(managerPendingIntent())
-                .build();
+        return notifications.placeholderNotification();
     }
 
     // ------------------------------------------------------------------
@@ -600,7 +560,7 @@ final class DownloadEngine {
         if (immediateStream || runningCount() < MAX_PARALLEL) {
             job.entry.status = DownloadEntry.Status.RUNNING;
             job.entry.updatedAt = System.currentTimeMillis();
-            postProgress(job);
+            notifications.postProgress(job.entry);
             pinIfNeeded(job);
             updateWakeLock();
             persistNow();
@@ -611,7 +571,7 @@ final class DownloadEngine {
             job.entry.status = DownloadEntry.Status.QUEUED;
             job.entry.updatedAt = System.currentTimeMillis();
             waitingQueue.add(job);
-            postProgress(job);
+            notifications.postProgress(job.entry);
             updateWakeLock();
             persistNow();
             notifyObserver(job.entry);
@@ -639,7 +599,7 @@ final class DownloadEngine {
             next.entry.updatedAt = System.currentTimeMillis();
             next.lastSpeedTimeMs = SystemClock.elapsedRealtime();
             next.lastSpeedBytes = next.entry.bytesDone;
-            postProgress(next);
+            notifications.postProgress(next.entry);
             pinIfNeeded(next);
             updateWakeLock();
             persistNow();
@@ -669,7 +629,7 @@ final class DownloadEngine {
                     e.fileName = fileName;
                     e.mimeType = mimeType;
                     e.totalBytes = totalBytes;
-                    postProgress(job);
+                    notifications.postProgress(e);
                     notifyObserver(e);
                     notifyListeners();
                 });
@@ -691,7 +651,7 @@ final class DownloadEngine {
 
     private void fetch(final ActiveJob job) {
         final DownloadEntry e = job.entry;
-        if (job.request == null || !isHttpUrl(job.request.url)) {
+        if (job.request == null || !DownloadFileActions.isHttpUrl(job.request.url)) {
             fail(job, "Unsupported download URL");
             return;
         }
@@ -773,15 +733,17 @@ final class DownloadEngine {
                         boolean append = false;
                         long totalLength = -1L;
 
-                        final String encoding = header(resp.headers, "content-encoding");
+                        final String encoding = DownloadFileActions.header(resp.headers, "content-encoding");
                         final boolean identityEncoding = encoding == null || encoding.trim().isEmpty()
                                 || encoding.trim().equalsIgnoreCase("identity");
                         final long contentLen = identityEncoding
-                                ? parseLong(header(resp.headers, "content-length")) : -1L;
+                                ? DownloadFileActions.parseLong(
+                                        DownloadFileActions.header(resp.headers, "content-length"))
+                                : -1L;
 
                         if (isPartial) {
-                            final DownloadCore.ContentRange cr =
-                                    DownloadCore.parseContentRange(header(resp.headers, "content-range"));
+                            final DownloadCore.ContentRange cr = DownloadCore.parseContentRange(
+                                    DownloadFileActions.header(resp.headers, "content-range"));
                             if (cr != null && cr.start == existingBytes) {
                                 append = true;
                                 initialDone = existingBytes;
@@ -798,15 +760,15 @@ final class DownloadEngine {
                             }
                         } else {
                             totalLength = contentLen;
-                            final String acceptRanges = header(resp.headers, "accept-ranges");
+                            final String acceptRanges = DownloadFileActions.header(resp.headers, "accept-ranges");
                             if (acceptRanges != null && "none".equalsIgnoreCase(acceptRanges.trim())) {
                                 e.resumable = false;
                             }
                         }
 
-                        final String mimeHint = header(resp.headers, "content-type");
-                        final String disp = header(resp.headers, "content-disposition");
-                        final String etag = header(resp.headers, "etag");
+                        final String mimeHint = DownloadFileActions.header(resp.headers, "content-type");
+                        final String disp = DownloadFileActions.header(resp.headers, "content-disposition");
+                        final String etag = DownloadFileActions.header(resp.headers, "etag");
                         if (!append) {
                             if (job.request.suggestedFileName == null) {
                                 e.fileName = DownloadNames.fileName(
@@ -823,7 +785,7 @@ final class DownloadEngine {
                         job.lastSpeedTimeMs = SystemClock.elapsedRealtime();
                         job.lastSpeedBytes = initialDone;
                         try { resp.setReadTimeoutMillis(120_000); } catch (RuntimeException ignored) {}
-                        postProgress(job);
+                        notifications.postProgress(e);
                         persistAsync();
                         notifyObserver(e);
                         notifyListeners();
@@ -837,11 +799,11 @@ final class DownloadEngine {
                         } else if (job.paused.get()) {
                             finishPaused(job, existingBytes);
                         } else {
-                            fail(job, describe(error));
+                            fail(job, DownloadFileActions.describe(error));
                         }
                     });
         } catch (RuntimeException ex) {
-            fail(job, describe(ex));
+            fail(job, DownloadFileActions.describe(ex));
         }
     }
 
@@ -862,12 +824,12 @@ final class DownloadEngine {
 
     private void workDirect(final ActiveJob job, final InputStream in, final long total,
                             final String targetName, final String targetMime) {
-        final AndroidSink sink;
+        final DownloadSinks.AndroidSink sink;
         try {
-            sink = createSink(targetName, targetMime);
+            sink = DownloadSinks.createSink(app, targetName, targetMime);
         } catch (RuntimeException ex) {
             DownloadCore.closeQuietly(in);
-            main.post(() -> fail(job, describe(ex)));
+            main.post(() -> fail(job, DownloadFileActions.describe(ex)));
             postStreamDone(job);
             return;
         }
@@ -890,7 +852,7 @@ final class DownloadEngine {
             main.post(() -> finishCancelled(job));
         } catch (IOException | RuntimeException ex) {
             if (job.cancelled.get()) main.post(() -> finishCancelled(job));
-            else main.post(() -> fail(job, describe(ex)));
+            else main.post(() -> fail(job, DownloadFileActions.describe(ex)));
         } finally {
             postStreamDone(job);
         }
@@ -900,7 +862,7 @@ final class DownloadEngine {
                             final boolean append, final long initialDone, final long total,
                             final String targetName, final String targetMime) {
         final DownloadEntry e = job.entry;
-        final PartFileSink partSink = new PartFileSink(partFile, append);
+        final DownloadSinks.PartFileSink partSink = new DownloadSinks.PartFileSink(partFile, append);
         final DownloadCore.Result r;
         try {
             r = DownloadCore.run(
@@ -920,7 +882,7 @@ final class DownloadEngine {
             } else if (job.paused.get()) {
                 main.post(() -> finishPaused(job, partFile.exists() ? partFile.length() : initialDone));
             } else {
-                main.post(() -> fail(job, describe(ex)));
+                main.post(() -> fail(job, DownloadFileActions.describe(ex)));
             }
             return;
         }
@@ -943,7 +905,7 @@ final class DownloadEngine {
     private void saveCompletedPart(final ActiveJob job, final File partFile, final long expectedBytes,
                                    final String targetName, final String targetMime) {
         try {
-            final AndroidSink dest = createSink(targetName, targetMime);
+            final DownloadSinks.AndroidSink dest = DownloadSinks.createSink(app, targetName, targetMime);
             final DownloadCore.Result saved;
             try (InputStream partIn = new FileInputStream(partFile)) {
                 saved = DownloadCore.run(
@@ -972,7 +934,7 @@ final class DownloadEngine {
             }
             main.post(() -> finishCancelled(job));
         } catch (IOException | RuntimeException ex) {
-            main.post(() -> fail(job, describe(ex)));
+            main.post(() -> fail(job, DownloadFileActions.describe(ex)));
         }
     }
 
@@ -1003,7 +965,7 @@ final class DownloadEngine {
         e.bytesDone = done;
         if (total > 0) e.totalBytes = total;
         e.updatedAt = System.currentTimeMillis();
-        postProgress(job);
+        notifications.postProgress(e);
         if (nowMono - job.lastPersistMs >= PERSIST_INTERVAL_MS) {
             job.lastPersistMs = nowMono;
             persistAsync();
@@ -1018,7 +980,7 @@ final class DownloadEngine {
         e.bytesDone = done;
         if (total > 0) e.totalBytes = total;
         e.updatedAt = System.currentTimeMillis();
-        postProgress(job);
+        notifications.postProgress(e);
         notifyObserver(e);
         notifyListeners();
     }
@@ -1046,17 +1008,7 @@ final class DownloadEngine {
         e.localPath = localPath;
         e.updatedAt = System.currentTimeMillis();
         if (e.isPrivate) {
-            notifyObserver(e);
-            store.deletePartFile(e.id);
-            entries.remove(e.id);
-            observers.remove(e.id);
-            if (nm != null) {
-                nm.cancel(PROGRESS_BASE + (int) (e.id & ID_MASK));
-                nm.cancel(DONE_BASE + (int) (e.id & ID_MASK));
-            }
-            notifyListeners();
-            toast("Downloaded " + shown);
-            pumpQueue();
+            removePrivateEntryAfterFinish(e, "Downloaded " + shown);
             return;
         }
         pruneMemoryEntries();
@@ -1064,15 +1016,7 @@ final class DownloadEngine {
         notifyObserver(e);
         notifyListeners();
 
-        if (nm != null) {
-            nm.notify(DONE_BASE + (int) (e.id & ID_MASK), new Notification.Builder(app, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentTitle(shown)
-                    .setContentText("Download complete \u00b7 " + Formatter.formatShortFileSize(app, finalBytes))
-                    .setAutoCancel(true)
-                    .setContentIntent(openPending(e, uri))
-                    .build());
-        }
+        notifications.postCompleted(e, shown, finalBytes, uri);
         toast("Downloaded " + shown);
         pumpQueue();
     }
@@ -1110,18 +1054,7 @@ final class DownloadEngine {
         e.errorMessage = reason;
         e.updatedAt = System.currentTimeMillis();
         if (e.isPrivate) {
-            notifyObserver(e);
-            store.deletePartFile(e.id);
-            entries.remove(e.id);
-            retryRequests.remove(e.id);
-            observers.remove(e.id);
-            if (nm != null) {
-                nm.cancel(PROGRESS_BASE + (int) (e.id & ID_MASK));
-                nm.cancel(DONE_BASE + (int) (e.id & ID_MASK));
-            }
-            notifyListeners();
-            toast("Download failed: " + reason);
-            pumpQueue();
+            removePrivateEntryAfterFinish(e, "Download failed: " + reason);
             return;
         }
         pruneMemoryEntries();
@@ -1129,18 +1062,7 @@ final class DownloadEngine {
         notifyObserver(e);
         notifyListeners();
 
-        if (nm != null) {
-            final Notification.Builder b = new Notification.Builder(app, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle("Download failed")
-                    .setContentText(e.fileName + " \u2013 " + reason)
-                    .setContentIntent(managerPendingIntent())
-                    .setAutoCancel(true);
-            if (e.canRetry()) {
-                b.addAction(action(android.R.drawable.ic_popup_sync, "Retry", ACTION_RETRY, e.id));
-            }
-            nm.notify(DONE_BASE + (int) (e.id & ID_MASK), b.build());
-        }
+        notifications.postFailed(e, reason);
         toast("Download failed: " + reason);
         pumpQueue();
     }
@@ -1162,17 +1084,7 @@ final class DownloadEngine {
         e.errorMessage = null;
         e.updatedAt = System.currentTimeMillis();
         if (e.isPrivate) {
-            notifyObserver(e);
-            entries.remove(e.id);
-            retryRequests.remove(e.id);
-            observers.remove(e.id);
-            if (nm != null) {
-                nm.cancel(PROGRESS_BASE + (int) (e.id & ID_MASK));
-                nm.cancel(DONE_BASE + (int) (e.id & ID_MASK));
-            }
-            notifyListeners();
-            toast("Download cancelled");
-            pumpQueue();
+            removePrivateEntryAfterFinish(e, "Download cancelled");
             return;
         }
         pruneMemoryEntries();
@@ -1180,6 +1092,18 @@ final class DownloadEngine {
         notifyObserver(e);
         notifyListeners();
         toast("Download cancelled");
+        pumpQueue();
+    }
+
+    private void removePrivateEntryAfterFinish(DownloadEntry e, String toastMessage) {
+        notifyObserver(e);
+        store.deletePartFile(e.id);
+        entries.remove(e.id);
+        retryRequests.remove(e.id);
+        observers.remove(e.id);
+        notifications.cancelBoth(e.id);
+        notifyListeners();
+        toast(toastMessage);
         pumpQueue();
     }
 
@@ -1209,7 +1133,7 @@ final class DownloadEngine {
             if (next != null) pin(next);
             else DownloadService.release();
         }
-        if (nm != null) nm.cancel(PROGRESS_BASE + (int) (job.entry.id & ID_MASK));
+        notifications.cancelProgress(job.entry.id);
         postStreamDone(job);
         updateWakeLock();
     }
@@ -1233,7 +1157,8 @@ final class DownloadEngine {
 
     private void pin(ActiveJob job) {
         job.pinned = true;
-        DownloadService.pin(app, PROGRESS_BASE + (int) (job.entry.id & ID_MASK), buildProgress(job.entry));
+        DownloadService.pin(app, DownloadNotifications.progressId(job.entry.id),
+                notifications.buildProgress(job.entry));
     }
 
     private ActiveJob firstRunningJob() {
@@ -1266,160 +1191,31 @@ final class DownloadEngine {
     }
 
     // ------------------------------------------------------------------
-    // Notifications
+    // Forwarding helpers (preserve caller signatures)
     // ------------------------------------------------------------------
-
-    private void postProgress(ActiveJob job) {
-        if (nm != null) {
-            nm.notify(PROGRESS_BASE + (int) (job.entry.id & ID_MASK), buildProgress(job.entry));
-        }
-    }
-
-    private Notification buildProgress(DownloadEntry e) {
-        final boolean known = e.totalBytes > 0;
-        final int percent = e.progressPercent();
-        final String text;
-        if (e.status == DownloadEntry.Status.QUEUED) {
-            text = "Queued";
-        } else if (e.status == DownloadEntry.Status.SAVING) {
-            text = known ? "Saving to Downloads\u2026 " + percent + "%" : "Saving to Downloads\u2026";
-        } else if (known) {
-            final String speed = e.speedBytesPerSec > 0
-                    ? " \u00b7 " + Formatter.formatShortFileSize(app, e.speedBytesPerSec) + "/s"
-                    : "";
-            text = percent + "% \u00b7 " + Formatter.formatShortFileSize(app, e.bytesDone)
-                    + " of " + Formatter.formatShortFileSize(app, e.totalBytes) + speed;
-        } else {
-            final String speed = e.speedBytesPerSec > 0
-                    ? " \u00b7 " + Formatter.formatShortFileSize(app, e.speedBytesPerSec) + "/s"
-                    : "";
-            text = e.bytesDone > 0
-                    ? Formatter.formatShortFileSize(app, e.bytesDone) + speed
-                    : "Starting\u2026";
-        }
-
-        final Notification.Builder b = new Notification.Builder(app, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(e.fileName)
-                .setContentText(text)
-                .setContentIntent(managerPendingIntent())
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .setProgress(known ? 100 : 0, percent,
-                        !known || e.status == DownloadEntry.Status.QUEUED);
-        if (e.isPrivate) {
-            b.setVisibility(Notification.VISIBILITY_PRIVATE);
-            b.setPublicVersion(new Notification.Builder(app, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle("Downloading file")
-                    .setOngoing(true)
-                    .setShowWhen(false)
-                    .build());
-        }
-        if (e.canPause()) {
-            b.addAction(action(android.R.drawable.ic_media_pause, "Pause", ACTION_PAUSE, e.id));
-        }
-        b.addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", ACTION_CANCEL, e.id));
-        if (Build.VERSION.SDK_INT >= 31) {
-            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-        }
-        return b.build();
-    }
-
-    private Notification.Action action(int iconRes, String title, String action, long id) {
-        final Intent i = new Intent(app, DownloadService.ActionReceiver.class)
-                .setAction(action)
-                .putExtra(EXTRA_ID, id);
-        final int op;
-        if (ACTION_CANCEL.equals(action)) op = 1;
-        else if (ACTION_RETRY.equals(action)) op = 2;
-        else op = 3;
-        final PendingIntent pi = PendingIntent.getBroadcast(
-                app,
-                ACTION_BASE + (int) ((id & 0xFFFF) * 4 + op),
-                i,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Action.Builder(Icon.createWithResource(app, iconRes), title, pi).build();
-    }
-
-    private PendingIntent managerPendingIntent() {
-        final Intent i = new Intent(app, DownloadsActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        return PendingIntent.getActivity(app, MANAGER_PI_CODE, i,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    }
-
-    private PendingIntent openPending(DownloadEntry e, Uri uri) {
-        final Intent open;
-        if (uri != null) {
-            open = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, effectiveViewMime(e))
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            open.setClipData(ClipData.newRawUri("", uri));
-        } else {
-            open = new Intent(app, DownloadsActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        }
-        return PendingIntent.getActivity(app, DONE_BASE + (int) (e.id & ID_MASK), open,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    }
-
-    // ------------------------------------------------------------------
-    // Open / Share / Delete / Folder helpers
-    // ------------------------------------------------------------------
-
-    private static final String TORRENT_MIME = "application/x-bittorrent";
 
     static boolean isApkEntry(DownloadEntry e) {
-        if (e == null) return false;
-        if (APK_MIME.equalsIgnoreCase(e.mimeType)) return true;
-        return e.fileName != null && e.fileName.toLowerCase(Locale.ROOT).endsWith(".apk");
+        return DownloadFileActions.isApkEntry(e);
     }
 
     static boolean isTorrentEntry(DownloadEntry e) {
-        if (e == null) return false;
-        if (TORRENT_MIME.equalsIgnoreCase(e.mimeType)) return true;
-        return e.fileName != null && e.fileName.toLowerCase(Locale.ROOT).endsWith(".torrent");
+        return DownloadFileActions.isTorrentEntry(e);
     }
 
     static String effectiveViewMime(DownloadEntry e) {
-        if (isApkEntry(e)) return APK_MIME;
-        if (isTorrentEntry(e)) return TORRENT_MIME;
-        return (e != null && e.mimeType != null && !e.mimeType.isEmpty())
-                ? e.mimeType : DownloadNames.GENERIC_MIME;
+        return DownloadFileActions.effectiveViewMime(e);
     }
 
     static boolean canRequestPackageInstalls(Context ctx) {
-        try {
-            return ctx.getPackageManager().canRequestPackageInstalls();
-        } catch (RuntimeException e) {
-            return true;
-        }
+        return DownloadFileActions.canRequestPackageInstalls(ctx);
     }
 
     Uri resolveViewUri(DownloadEntry e) {
-        if (e == null) return null;
-        if (e.contentUri != null && !e.contentUri.isEmpty()) {
-            return Uri.parse(e.contentUri);
-        }
-        if (e.localPath != null && !e.localPath.isEmpty()) {
-            try {
-                final File f = new File(e.localPath);
-                if (f.exists()) return UploadFileProvider.uriForDownloadFile(app, f);
-            } catch (IOException | RuntimeException ignored) {}
-        }
-        return null;
+        return DownloadFileActions.resolveViewUri(app, e);
     }
 
     boolean isBackedFilePresent(DownloadEntry e) {
-        final Uri uri = resolveViewUri(e);
-        if (uri == null) return false;
-        try (ParcelFileDescriptor pfd = app.getContentResolver().openFileDescriptor(uri, "r")) {
-            return pfd != null;
-        } catch (Exception ex) {
-            return false;
-        }
+        return DownloadFileActions.isBackedFilePresent(app, e);
     }
 
     void checkBackedFilePresentAsync(DownloadEntry e, Consumer<Boolean> callback) {
@@ -1431,7 +1227,7 @@ final class DownloadEngine {
         }
         try {
             pool.execute(() -> {
-                final boolean present = isBackedFilePresent(copy);
+                final boolean present = DownloadFileActions.isBackedFilePresent(app, copy);
                 main.post(() -> callback.accept(present));
             });
         } catch (RuntimeException ignored) {
@@ -1440,111 +1236,27 @@ final class DownloadEngine {
     }
 
     boolean openDownloadedFile(Context ctx, DownloadEntry e) {
-        return openDownloadedFile(ctx, e, false);
+        return DownloadFileActions.openDownloadedFile(app, ctx, e, false);
     }
 
     boolean openDownloadedFileVerified(Context ctx, DownloadEntry e) {
-        return openDownloadedFile(ctx, e, true);
-    }
-
-    private boolean openDownloadedFile(Context ctx, DownloadEntry e, boolean alreadyVerified) {
-        final Uri uri = resolveViewUri(e);
-        if (uri == null || (!alreadyVerified && !isBackedFilePresent(e))) {
-            Toast.makeText(ctx, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
-            return false;
-        }
-        final String mime = effectiveViewMime(e);
-        final int baseFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-                | (ctx instanceof Activity ? 0 : Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            final Intent view = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, mime)
-                    .addFlags(baseFlags);
-            view.setClipData(ClipData.newRawUri("", uri));
-            ctx.startActivity(view);
-            return true;
-        } catch (Exception ex) {
-            if (isTorrentEntry(e)) {
-                Toast.makeText(ctx, R.string.open_torrent_none, Toast.LENGTH_LONG).show();
-                return false;
-            }
-            try {
-                final Intent generic = new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "*/*")
-                        .addFlags(baseFlags);
-                generic.setClipData(ClipData.newRawUri("", uri));
-                final Intent chooser = Intent.createChooser(generic, "Open with")
-                        .addFlags(baseFlags);
-                ctx.startActivity(chooser);
-                return true;
-            } catch (Exception ex2) {
-                Toast.makeText(ctx, "No app available to open this file", Toast.LENGTH_SHORT).show();
-                return false;
-            }
-        }
+        return DownloadFileActions.openDownloadedFile(app, ctx, e, true);
     }
 
     boolean shareDownloadedFile(Context ctx, DownloadEntry e) {
-        final Uri uri = resolveViewUri(e);
-        if (uri == null || !isBackedFilePresent(e)) {
-            Toast.makeText(ctx, "File was moved or deleted from device", Toast.LENGTH_SHORT).show();
-            return false;
-        }
-        try {
-            final Intent share = new Intent(Intent.ACTION_SEND)
-                    .setType(effectiveViewMime(e))
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            ctx.startActivity(Intent.createChooser(share, "Share " + e.fileName));
-            return true;
-        } catch (Exception ex) {
-            Toast.makeText(ctx, "No share app available", Toast.LENGTH_SHORT).show();
-            return false;
-        }
-    }
-
-    private void deleteBackedFile(DownloadEntry e) {
-        if (e.contentUri != null && !e.contentUri.isEmpty()) {
-            try {
-                final Uri uri = Uri.parse(e.contentUri);
-                if (ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
-                    app.getContentResolver().delete(uri, null, null);
-                }
-            } catch (RuntimeException ex) {
-                Log.w(TAG, "could not delete MediaStore file", ex);
-            }
-        }
-        if (e.localPath != null && !e.localPath.isEmpty()) {
-            try {
-                //noinspection ResultOfMethodCallIgnored
-                new File(e.localPath).delete();
-            } catch (RuntimeException ignored) {}
-        }
+        return DownloadFileActions.shareDownloadedFile(app, ctx, e);
     }
 
     static void openDownloadsFolder(Context ctx) {
-        final String docId;
-        if (Build.VERSION.SDK_INT >= 29) {
-            docId = "primary:" + Environment.DIRECTORY_DOWNLOADS;
-        } else {
-            final File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-            docId = dir == null
-                    ? "primary:" + Environment.DIRECTORY_DOWNLOADS
-                    : "primary:Android/data/" + ctx.getPackageName()
-                    + "/files/" + Environment.DIRECTORY_DOWNLOADS;
-        }
-        try {
-            ctx.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(
-                    DocumentsContract.buildDocumentUri(
-                            "com.android.externalstorage.documents", docId),
-                    DocumentsContract.Document.MIME_TYPE_DIR));
-            return;
-        } catch (Exception ignored) {}
-        try {
-            ctx.startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
-        } catch (Exception e) {
-            Toast.makeText(ctx, "No app can open the Downloads folder", Toast.LENGTH_SHORT).show();
-        }
+        DownloadFileActions.openDownloadsFolder(ctx);
+    }
+
+    static File uniqueFile(File dir, String name) {
+        return DownloadSinks.uniqueFile(dir, name);
+    }
+
+    static boolean isHttpUrl(String url) {
+        return DownloadFileActions.isHttpUrl(url);
     }
 
     private void toast(String message) {
@@ -1553,189 +1265,5 @@ final class DownloadEngine {
         } catch (RuntimeException e) {
             Log.w(TAG, "toast failed", e);
         }
-    }
-
-    // ------------------------------------------------------------------
-    // Storage Sinks
-    // ------------------------------------------------------------------
-
-    private AndroidSink createSink(String name, String mime) {
-        if (Build.VERSION.SDK_INT >= 29) return new MediaStoreSink(app.getContentResolver(), name, mime);
-        return new LegacySink(UploadFileProvider.downloadsRoot(app), name);
-    }
-
-    private static final class PartFileSink implements DownloadCore.Sink {
-        private final File partFile;
-        private final boolean append;
-
-        PartFileSink(File partFile, boolean append) {
-            this.partFile = partFile;
-            this.append = append;
-        }
-
-        @Override public OutputStream open() throws IOException {
-            final File parent = partFile.getParentFile();
-            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-                throw new IOException("Could not create partial downloads folder");
-            }
-            return new FileOutputStream(partFile, append);
-        }
-
-        @Override public String commit() {
-            return partFile.getName();
-        }
-
-        @Override public void abort() {
-            if (partFile.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                partFile.delete();
-            }
-        }
-    }
-
-    private abstract static class AndroidSink implements DownloadCore.Sink {
-        abstract Uri viewUri(Context ctx);
-        String localPath() { return null; }
-    }
-
-    @android.annotation.TargetApi(29)
-    private static final class MediaStoreSink extends AndroidSink {
-        private final ContentResolver resolver;
-        private final String name;
-        private final String mime;
-        private Uri uri;
-
-        MediaStoreSink(ContentResolver resolver, String name, String mime) {
-            this.resolver = resolver;
-            this.name = name;
-            this.mime = mime;
-        }
-
-        @Override public OutputStream open() throws IOException {
-            final ContentValues v = new ContentValues();
-            v.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            v.put(MediaStore.Downloads.MIME_TYPE, mime);
-            v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-            v.put(MediaStore.Downloads.IS_PENDING, 1);
-            uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-            if (uri == null) throw new IOException("Could not create the file in Downloads");
-            final OutputStream out = resolver.openOutputStream(uri);
-            if (out == null) throw new IOException("Could not open the file for writing");
-            return out;
-        }
-
-        @Override public String commit() {
-            final ContentValues v = new ContentValues();
-            v.put(MediaStore.Downloads.IS_PENDING, 0);
-            resolver.update(uri, v, null, null);
-            try (Cursor c = resolver.query(uri, new String[]{MediaStore.Downloads.DISPLAY_NAME}, null, null, null)) {
-                if (c != null && c.moveToFirst()) return c.getString(0);
-            } catch (RuntimeException ignored) {}
-            return name;
-        }
-
-        @Override public void abort() {
-            if (uri == null) return;
-            try { resolver.delete(uri, null, null); } catch (RuntimeException ignored) {}
-        }
-
-        @Override Uri viewUri(Context ctx) {
-            return uri;
-        }
-    }
-
-    private static final class LegacySink extends AndroidSink {
-        private final File dir;
-        private final String name;
-        private File file;
-
-        LegacySink(File dir, String name) {
-            this.dir = dir;
-            this.name = name;
-        }
-
-        @Override public OutputStream open() throws IOException {
-            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Could not create the Downloads folder");
-            file = uniqueFile(dir, name);
-            return new FileOutputStream(file);
-        }
-
-        @Override public String commit() {
-            return file.getName();
-        }
-
-        @Override public void abort() {
-            if (file != null) //noinspection ResultOfMethodCallIgnored
-                file.delete();
-        }
-
-        @Override Uri viewUri(Context ctx) {
-            if (file == null) return null;
-            try {
-                return UploadFileProvider.uriForDownloadFile(ctx, file);
-            } catch (IOException | RuntimeException e) {
-                return null;
-            }
-        }
-
-        @Override String localPath() {
-            return file == null ? null : file.getAbsolutePath();
-        }
-    }
-
-    static File uniqueFile(File dir, String name) {
-        File f = new File(dir, name);
-        if (!f.exists()) return f;
-        final int dot = name.lastIndexOf('.');
-        final String stem = dot > 0 ? name.substring(0, dot) : name;
-        final String ext = dot > 0 ? name.substring(dot) : "";
-        for (int i = 1; i < 1000; i++) {
-            f = new File(dir, stem + " (" + i + ")" + ext);
-            if (!f.exists()) return f;
-        }
-        return new File(dir, stem + " (" + System.currentTimeMillis() + ")" + ext);
-    }
-
-    // ------------------------------------------------------------------
-    // Small helpers
-    // ------------------------------------------------------------------
-
-    static boolean isHttpUrl(String url) {
-        if (url == null) return false;
-        final String trimmed = url.trim();
-        if (trimmed.isEmpty()) return false;
-        for (int i = 0; i < trimmed.length(); i++) {
-            final char c = trimmed.charAt(i);
-            if (c <= 0x20 || c == 0x7f) return false;
-        }
-        final Uri parsed = Uri.parse(trimmed);
-        final String scheme = parsed.getScheme();
-        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
-        final String host = parsed.getHost();
-        return host != null && !host.trim().isEmpty();
-    }
-
-    private static String header(Map<String, String> headers, String lowerCaseName) {
-        if (headers == null) return null;
-        for (Map.Entry<String, String> e : headers.entrySet()) {
-            if (e.getKey() != null && e.getKey().toLowerCase(Locale.ROOT).equals(lowerCaseName)) return e.getValue();
-        }
-        return null;
-    }
-
-    private static long parseLong(String s) {
-        if (s == null) return -1;
-        try {
-            final long v = Long.parseLong(s.trim());
-            return v >= 0 ? v : -1;
-        } catch (NumberFormatException e) {
-            return -1;
-        }
-    }
-
-    private static String describe(Throwable t) {
-        final String m = t == null ? null : t.getMessage();
-        if (m != null && !m.trim().isEmpty()) return m.trim();
-        return t == null ? "unknown error" : t.getClass().getSimpleName();
     }
 }
