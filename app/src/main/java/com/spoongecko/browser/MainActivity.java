@@ -3993,6 +3993,17 @@ public class MainActivity extends Activity
             }
         }
 
+        final boolean hasLeadingIcon = (urlFavicon != null && urlFavicon.getVisibility() == View.VISIBLE)
+                || (urlSecurityIcon != null && urlSecurityIcon.getVisibility() == View.VISIBLE);
+        final boolean hasTrailingIcon = urlActionButton != null && urlActionButton.getVisibility() == View.VISIBLE;
+        final int edgeTextPad = Math.round((crampedUrlBar ? 10f : 12f) * density);
+        final int compactTextPad = Math.round(2f * density);
+        final int wantStart = hasLeadingIcon ? compactTextPad : edgeTextPad;
+        final int wantEnd = hasTrailingIcon ? compactTextPad : edgeTextPad;
+        if (urlBar.getPaddingStart() != wantStart || urlBar.getPaddingEnd() != wantEnd) {
+            urlBar.setPaddingRelative(wantStart, urlBar.getPaddingTop(), wantEnd, urlBar.getPaddingBottom());
+        }
+
         if (touchDelegateDirty) {
             refreshUrlContainerTouchDelegates();
         }
