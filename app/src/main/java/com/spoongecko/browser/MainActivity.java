@@ -2157,20 +2157,14 @@ public class MainActivity extends Activity
         lastTabButtonGroupColor = accent;
         lastTabButtonPrivate = priv;
 
-        if (useGroupTint) {
-            final float density = getResources().getDisplayMetrics().density;
-            final GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(getResources().getDimension(R.dimen.glass_radius_button));
-            bg.setColor(group.fillColor(0x36));
-            bg.setStroke(Math.max(1, Math.round(1.5f * density)), group.fillColor(0xCC));
-            tabButton.setBackground(new android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(group.fillColor(0x48)), bg, null));
-        } else {
-            tabButton.setBackgroundResource(priv
-                    ? R.drawable.bg_glass_tab_button_incognito
-                    : R.drawable.bg_glass_button);
-        }
-        tabCountText.setTextColor(priv ? INCOGNITO_ACCENT : 0xF5FFFFFF);
+        final int rippleColor = useGroupTint
+                ? group.fillColor(0x48)
+                : (priv ? 0x38A78BFA : getColor(R.color.glass_ripple));
+        tabButton.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(rippleColor), null, null));
+        tabCountText.setTextColor(useGroupTint
+                ? group.accentColor()
+                : (priv ? INCOGNITO_ACCENT : 0xF5FFFFFF));
     }
 
     /**

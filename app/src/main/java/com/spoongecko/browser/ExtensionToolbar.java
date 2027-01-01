@@ -171,7 +171,8 @@ final class ExtensionToolbar {
                     }
                     container.removeAllViews();
                     final ImageButton button = new ImageButton(c);
-                    button.setBackgroundResource(R.drawable.bg_glass_button);
+                    button.setBackground(new android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(c.getColor(R.color.glass_ripple)), null, null));
                     button.setScaleType(ImageView.ScaleType.FIT_CENTER);
                     button.setPadding(dp(c, 12), dp(c, 12), dp(c, 12), dp(c, 12));
                     button.setMinimumWidth(dp(c, 48));
