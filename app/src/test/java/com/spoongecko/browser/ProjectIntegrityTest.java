@@ -123,6 +123,11 @@ public class ProjectIntegrityTest {
         budgets.put("DownloadNotifications.java", 250);
         budgets.put("DownloadSinks.java", 210);
         budgets.put("DownloadFileActions.java", 270);
+        budgets.put("MainActivity.java", 5320);
+        budgets.put("MainActivitySiteInfo.java", 310);
+        budgets.put("MainActivityHomeShortcuts.java", 310);
+        budgets.put("MainActivityToolbarLayout.java", 380);
+        budgets.put("MainActivitySelection.java", 460);
 
         final StringBuilder errors = new StringBuilder();
         for (Map.Entry<String, Integer> entry : budgets.entrySet()) {

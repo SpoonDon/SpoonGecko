@@ -239,16 +239,13 @@ public class MainActivity extends Activity
     private int lastUrlActionIconRes = 0;
     private int lastSecBadgeState = -1;
     private int lastFaviconIdentity = 0;
-    private Boolean lastCompactToolbar = null;
     private Boolean lastCrampedUrlBar = null;
     private int lastToolbarPanelWidthPx = -1;
     private int lastUrlContainerWidthPx = -1;
     private boolean lastExtensionBarVisible = false;
-    private boolean lastExtensionTouchVis = false;
     private int lastExtensionSyncWidthPx = -1;
     private int lastExtensionExpectedWidthPx = -1;
-    private Runnable pendingToolbarTouchDelegateRunnable;
-    private Runnable pendingUrlTouchDelegateRunnable;
+    private MainActivityToolbarLayout toolbarLayout;
     private Runnable pendingFlashGuardRemoval;
     private Runnable pendingUpdateAutoCheck;
     private Runnable pendingIncognitoUnlockPrompt;
@@ -283,22 +280,7 @@ public class MainActivity extends Activity
     private static Boolean sLowRamTier;
     private boolean backgroundPriorityRetained = false;
     private Runnable pendingBgPriorityRelease;
-    private static final String PREF_SCRIPT_CHANGE_UPDATE_MODE =
-            "layout.accessiblecaret.script_change_update_mode";
-    private Runnable pendingSyntheticLongPressStart;
-    private Runnable pendingSyntheticLongPressUp;
-    private Runnable pendingSelectTextStep;
-    private Runnable pendingSelectTextFallback;
-    private Runnable pendingRestoreCaretPrefTask;
-    private long selectTextAttemptSeq = 0L;
-    private long waitingSelectionAttemptId = 0L;
-    private GeckoSession waitingSelectionSession;
-    private boolean scriptCaretPrefModified = false;
-    private boolean dispatchingSyntheticTouch = false;
-    private boolean syntheticTouchDown = false;
-    private long syntheticTouchDownTime = 0L;
-    private float syntheticTouchX = 0f;
-    private float syntheticTouchY = 0f;
+    private MainActivitySelection selectionHelper;
     /** [PERF] Cached toolbar chrome state to avoid re-applying identical insets/backgrounds on resume. */
     private Boolean appliedBottomToolbar;
     private Boolean appliedPrivateChrome;
@@ -510,10 +492,10 @@ public class MainActivity extends Activity
             @Override public void askForIncognitoNotificationPermissionOnce() { MainActivity.this.askForIncognitoNotificationPermissionOnce(); }
             @Override public void closeDialog(Dialog d) { MainActivity.this.closeDialog(d); }
             @Override public void addExpandedTouchDelegate(List<TouchDelegate> list, View parent, View target, int minSize) {
-                MainActivity.addExpandedTouchDelegate(list, parent, target, minSize);
+                MainActivityToolbarLayout.addExpandedTouchDelegate(list, parent, target, minSize);
             }
             @Override public TouchDelegate makeTouchDelegateComposite(View parent, List<TouchDelegate> list) {
-                return new TouchDelegateComposite(parent, list);
+                return new MainActivityToolbarLayout.TouchDelegateComposite(parent, list);
             }
         });
 
@@ -599,7 +581,7 @@ public class MainActivity extends Activity
 
         if (geckoView instanceof BrowserGeckoView) {
             ((BrowserGeckoView) geckoView).setOnTouchStartListener(() -> {
-                if (!dispatchingSyntheticTouch) {
+                if (selectionHelper == null || !selectionHelper.isDispatchingSyntheticTouch()) {
                     cancelSyntheticLongPress();
                 }
                 clearBarFocusIfFocused();
@@ -1186,8 +1168,8 @@ public class MainActivity extends Activity
         delegates.attach(tab);
         tab.session.setSelectionActionDelegate(
                 new SearchSelectionDelegate(this, this::searchSelectedText, (session, selection) -> {
-                    if (waitingSelectionAttemptId != 0L && session == waitingSelectionSession) {
-                        onNativeSelectionActionShown();
+                    if (selectionHelper != null) {
+                        selectionHelper.handleNativeSelectionActionShown(session);
                     }
                 }));
         PageTranslator.get().attach(tab);   // [TRANSLATE]
@@ -3087,345 +3069,37 @@ public class MainActivity extends Activity
         popups.showContextMenu(x, y, element);
     }
 
+    private MainActivitySelection selectionHelper() {
+        if (selectionHelper == null) {
+            selectionHelper = new MainActivitySelection(this, uiHandler, new MainActivitySelection.Host() {
+                @Override public boolean isUsable() {
+                    return !destroying && !isFinishing() && !isDestroyed();
+                }
+                @Override public GeckoView getGeckoView() { return geckoView; }
+                @Override public Tab getActiveTab() {
+                    return tabManager == null ? null : tabManager.getActiveTab();
+                }
+                @Override public DragDropController getDragDrop() { return dragDrop; }
+                @Override public BrowserDialogs getDialogs() { return dialogs; }
+                @Override public void searchSelectedText(String text) {
+                    MainActivity.this.searchSelectedText(text);
+                }
+            });
+        }
+        return selectionHelper;
+    }
+
     @Override public void onSelectTextAt(int screenX, int screenY, String fallbackText) {
-        if (destroying || isFinishing() || isDestroyed()
-                || geckoView == null || !geckoView.isAttachedToWindow()
-                || tabManager == null) {
-            return;
-        }
-        final Tab active = tabManager.getActiveTab();
-        if (active == null || active.session == null || !active.session.isOpen()) {
-            return;
-        }
-        final int[] onScreen = new int[2];
-        geckoView.getLocationOnScreen(onScreen);
-        final int w = Math.max(1, geckoView.getWidth());
-        final int h = Math.max(1, geckoView.getHeight());
-        final float localX = Math.max(1f, Math.min(w - 1f, screenX - onScreen[0]));
-        final float localY = Math.max(1f, Math.min(h - 1f, screenY - onScreen[1]));
-        final float xRatio = Math.max(0f, Math.min(1f, localX / w));
-        final float yRatio = Math.max(0f, Math.min(1f, localY / h));
-
-        final Runnable fallback = () -> {
-            if (destroying || isFinishing() || isDestroyed()) return;
-            if (!TextUtils.isEmpty(fallbackText) && dialogs != null) {
-                dialogs.showSelectableTextDialog(fallbackText,
-                        () -> searchSelectedText(fallbackText));
-            } else {
-                Toast.makeText(this, "No selectable text here", Toast.LENGTH_SHORT).show();
-            }
-        };
-
-        if (dragDrop == null) {
-            fallback.run();
-            return;
-        }
-
-        cancelSyntheticLongPress();
-        final long attemptId = ++selectTextAttemptSeq;
-        waitingSelectionAttemptId = attemptId;
-        waitingSelectionSession = active.session;
-
-        final boolean[] stepStarted = {false};
-        final Runnable beginStep = new Runnable() {
-            @Override
-            public void run() {
-                if (stepStarted[0]) return;
-                stepStarted[0] = true;
-                uiHandler.removeCallbacks(this);
-                if (geckoView != null) geckoView.removeCallbacks(this);
-                if (destroying || isFinishing() || isDestroyed()
-                        || geckoView == null || !geckoView.isAttachedToWindow()
-                        || tabManager == null || tabManager.getActiveTab() != active
-                        || waitingSelectionAttemptId != attemptId) {
-                    return;
-                }
-                geckoView.requestFocus();
-                active.session.setFocused(true);
-
-                dragDrop.prepareTextSelect(active.session, xRatio, yRatio, true, result -> {
-                    if (destroying || isFinishing() || isDestroyed()
-                            || tabManager == null || tabManager.getActiveTab() != active
-                            || waitingSelectionAttemptId != attemptId) {
-                        return;
-                    }
-                    if (result == null || !result.armed) {
-                        waitingSelectionAttemptId = 0L;
-                        waitingSelectionSession = null;
-                        scheduleRestoreScriptCaretPref(0L);
-                        fallback.run();
-                        return;
-                    }
-
-                    final int curW = Math.max(1, geckoView.getWidth());
-                    final int curH = Math.max(1, geckoView.getHeight());
-                    final float targetX = result.hasExactPoint
-                            ? Math.max(1f, Math.min(curW - 1f, result.exactXRatio * curW))
-                            : localX;
-                    final float targetY = result.hasExactPoint
-                            ? Math.max(1f, Math.min(curH - 1f, result.exactYRatio * curH))
-                            : localY;
-
-                    if (result.selected) {
-                        // Wait briefly for GeckoView AccessibleCaret + ShowSelectionAction from JS selection;
-                        // if the native selection toolbar does not appear, fall through to synthetic long-press.
-                        pendingSelectTextStep = () -> {
-                            pendingSelectTextStep = null;
-                            if (waitingSelectionAttemptId != attemptId
-                                    || destroying || isFinishing() || isDestroyed()
-                                    || tabManager == null || tabManager.getActiveTab() != active) {
-                                return;
-                            }
-                            scheduleRestoreScriptCaretPref(0L);
-                            dragDrop.clearTextSelection(active.session);
-                            pendingSelectTextStep = () -> {
-                                pendingSelectTextStep = null;
-                                if (waitingSelectionAttemptId != attemptId) return;
-                                startSyntheticLongPress(active, targetX, targetY, attemptId, fallback);
-                            };
-                            uiHandler.postDelayed(pendingSelectTextStep, 40L);
-                        };
-                        uiHandler.postDelayed(pendingSelectTextStep, 240L);
-                    } else {
-                        scheduleRestoreScriptCaretPref(0L);
-                        startSyntheticLongPress(active, targetX, targetY, attemptId, fallback);
-                    }
-                });
-            }
-        };
-
-        enableScriptSelectionCarets(() -> uiHandler.post(() -> {
-            if (waitingSelectionAttemptId != attemptId || stepStarted[0]) return;
-            if (geckoView != null) geckoView.postDelayed(beginStep, 35L);
-            else uiHandler.postDelayed(beginStep, 35L);
-        }));
-        pendingSelectTextStep = beginStep;
-        uiHandler.postDelayed(beginStep, 120L);
-    }
-
-    private void startSyntheticLongPress(Tab active, float localX, float localY,
-                                         long attemptId, Runnable fallback) {
-        if (destroying || isFinishing() || isDestroyed()
-                || geckoView == null || !geckoView.isAttachedToWindow()
-                || tabManager == null || tabManager.getActiveTab() != active
-                || waitingSelectionAttemptId != attemptId) {
-            return;
-        }
-        pendingSyntheticLongPressStart = () -> {
-            pendingSyntheticLongPressStart = null;
-            if (destroying || isFinishing() || isDestroyed()
-                    || geckoView == null || !geckoView.isAttachedToWindow()
-                    || tabManager == null || tabManager.getActiveTab() != active
-                    || waitingSelectionAttemptId != attemptId) {
-                return;
-            }
-            geckoView.requestFocus();
-            active.session.setFocused(true);
-
-            final int[] onScreen = new int[2];
-            geckoView.getLocationOnScreen(onScreen);
-            final long downTime = SystemClock.uptimeMillis();
-            syntheticTouchDownTime = downTime;
-            syntheticTouchX = localX;
-            syntheticTouchY = localY;
-            syntheticTouchDown = true;
-
-            final MotionEvent down = obtainFingerTouchEvent(
-                    downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, onScreen);
-            dispatchingSyntheticTouch = true;
-            try {
-                geckoView.dispatchTouchEvent(down);
-            } finally {
-                dispatchingSyntheticTouch = false;
-                down.recycle();
-            }
-
-            final long holdMs = Math.max(ViewConfiguration.getLongPressTimeout() + 250L, 750L);
-            pendingSyntheticLongPressUp = () -> {
-                pendingSyntheticLongPressUp = null;
-                if (!syntheticTouchDown) return;
-                syntheticTouchDown = false;
-                if (destroying || isFinishing() || isDestroyed()
-                        || geckoView == null || !geckoView.isAttachedToWindow()) {
-                    return;
-                }
-                final int[] upOnScreen = new int[2];
-                geckoView.getLocationOnScreen(upOnScreen);
-                final MotionEvent up = obtainFingerTouchEvent(
-                        downTime, downTime + holdMs, MotionEvent.ACTION_UP,
-                        localX, localY, upOnScreen);
-                dispatchingSyntheticTouch = true;
-                try {
-                    geckoView.dispatchTouchEvent(up);
-                } finally {
-                    dispatchingSyntheticTouch = false;
-                    up.recycle();
-                }
-            };
-            uiHandler.postDelayed(pendingSyntheticLongPressUp, holdMs);
-
-            pendingSelectTextFallback = () -> {
-                pendingSelectTextFallback = null;
-                if (waitingSelectionAttemptId != attemptId) return;
-                waitingSelectionAttemptId = 0L;
-                waitingSelectionSession = null;
-                scheduleRestoreScriptCaretPref(0L);
-                fallback.run();
-            };
-            uiHandler.postDelayed(pendingSelectTextFallback, holdMs + 350L);
-        };
-        geckoView.post(pendingSyntheticLongPressStart);
-    }
-
-    private static MotionEvent obtainFingerTouchEvent(long downTime, long eventTime, int action,
-                                                      float localX, float localY, int[] onScreen) {
-        final int offX = onScreen != null ? onScreen[0] : 0;
-        final int offY = onScreen != null ? onScreen[1] : 0;
-        final MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
-        props[0] = new MotionEvent.PointerProperties();
-        props[0].id = 0;
-        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
-
-        final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
-        coords[0] = new MotionEvent.PointerCoords();
-        coords[0].x = offX + localX;
-        coords[0].y = offY + localY;
-        coords[0].pressure = 1.0f;
-        coords[0].size = 0.1f;
-        coords[0].touchMajor = 24f;
-        coords[0].touchMinor = 24f;
-
-        final MotionEvent ev = MotionEvent.obtain(
-                downTime, eventTime, action,
-                1, props, coords,
-                0, 0, 1.0f, 1.0f, 0, 0,
-                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-        if (offX != 0 || offY != 0) {
-            ev.offsetLocation(-offX, -offY);
-        }
-        return ev;
-    }
-
-    private void onNativeSelectionActionShown() {
-        waitingSelectionAttemptId = 0L;
-        waitingSelectionSession = null;
-        if (pendingSelectTextStep != null) {
-            if (geckoView != null) geckoView.removeCallbacks(pendingSelectTextStep);
-            uiHandler.removeCallbacks(pendingSelectTextStep);
-            pendingSelectTextStep = null;
-        }
-        if (pendingSelectTextFallback != null) {
-            uiHandler.removeCallbacks(pendingSelectTextFallback);
-            pendingSelectTextFallback = null;
-        }
-        if (pendingSyntheticLongPressStart != null) {
-            if (geckoView != null) geckoView.removeCallbacks(pendingSyntheticLongPressStart);
-            uiHandler.removeCallbacks(pendingSyntheticLongPressStart);
-            pendingSyntheticLongPressStart = null;
-        }
-        scheduleRestoreScriptCaretPref(150L);
-    }
-
-    private void enableScriptSelectionCarets(Runnable onDone) {
-        if (pendingRestoreCaretPrefTask != null) {
-            uiHandler.removeCallbacks(pendingRestoreCaretPrefTask);
-            pendingRestoreCaretPrefTask = null;
-        }
-        scriptCaretPrefModified = true;
-        try {
-            GeckoPreferenceController.setGeckoPref(
-                    PREF_SCRIPT_CHANGE_UPDATE_MODE, 2,
-                    GeckoPreferenceController.PREF_BRANCH_USER)
-                    .accept(v -> {
-                        if (!scriptCaretPrefModified || destroying || isFinishing() || isDestroyed()) {
-                            try {
-                                GeckoPreferenceController.clearGeckoUserPref(PREF_SCRIPT_CHANGE_UPDATE_MODE);
-                            } catch (RuntimeException ignored) {
-                            }
-                            return;
-                        }
-                        onDone.run();
-                    }, err -> {
-                        if (!scriptCaretPrefModified || destroying || isFinishing() || isDestroyed()) {
-                            return;
-                        }
-                        onDone.run();
-                    });
-        } catch (RuntimeException e) {
-            onDone.run();
-        }
-    }
-
-    private void scheduleRestoreScriptCaretPref(long delayMs) {
-        if (!scriptCaretPrefModified) return;
-        if (pendingRestoreCaretPrefTask != null) {
-            uiHandler.removeCallbacks(pendingRestoreCaretPrefTask);
-            pendingRestoreCaretPrefTask = null;
-        }
-        if (delayMs <= 0L) {
-            restoreScriptCaretPref();
-            return;
-        }
-        pendingRestoreCaretPrefTask = () -> {
-            pendingRestoreCaretPrefTask = null;
-            restoreScriptCaretPref();
-        };
-        uiHandler.postDelayed(pendingRestoreCaretPrefTask, delayMs);
+        selectionHelper().onSelectTextAt(screenX, screenY, fallbackText);
     }
 
     private void restoreScriptCaretPref() {
-        scriptCaretPrefModified = false;
-        if (pendingRestoreCaretPrefTask != null) {
-            uiHandler.removeCallbacks(pendingRestoreCaretPrefTask);
-            pendingRestoreCaretPrefTask = null;
-        }
-        try {
-            GeckoPreferenceController.clearGeckoUserPref(PREF_SCRIPT_CHANGE_UPDATE_MODE);
-        } catch (RuntimeException ignored) {
-        }
+        selectionHelper().restoreScriptCaretPref();
     }
 
     private void cancelSyntheticLongPress() {
-        waitingSelectionAttemptId = 0L;
-        waitingSelectionSession = null;
-        if (pendingSelectTextStep != null) {
-            if (geckoView != null) geckoView.removeCallbacks(pendingSelectTextStep);
-            uiHandler.removeCallbacks(pendingSelectTextStep);
-            pendingSelectTextStep = null;
-        }
-        if (pendingSelectTextFallback != null) {
-            uiHandler.removeCallbacks(pendingSelectTextFallback);
-            pendingSelectTextFallback = null;
-        }
-        if (pendingSyntheticLongPressStart != null) {
-            if (geckoView != null) geckoView.removeCallbacks(pendingSyntheticLongPressStart);
-            uiHandler.removeCallbacks(pendingSyntheticLongPressStart);
-            pendingSyntheticLongPressStart = null;
-        }
-        if (pendingSyntheticLongPressUp != null) {
-            uiHandler.removeCallbacks(pendingSyntheticLongPressUp);
-            pendingSyntheticLongPressUp = null;
-        }
-        if (scriptCaretPrefModified) {
-            restoreScriptCaretPref();
-        }
-        if (syntheticTouchDown && geckoView != null && geckoView.isAttachedToWindow()) {
-            syntheticTouchDown = false;
-            final int[] onScreen = new int[2];
-            geckoView.getLocationOnScreen(onScreen);
-            final long now = SystemClock.uptimeMillis();
-            final MotionEvent cancel = obtainFingerTouchEvent(
-                    syntheticTouchDownTime, now, MotionEvent.ACTION_CANCEL,
-                    syntheticTouchX, syntheticTouchY, onScreen);
-            dispatchingSyntheticTouch = true;
-            try {
-                geckoView.dispatchTouchEvent(cancel);
-            } finally {
-                dispatchingSyntheticTouch = false;
-                cancel.recycle();
-            }
-        } else {
-            syntheticTouchDown = false;
+        if (selectionHelper != null) {
+            selectionHelper.cancelSyntheticLongPress();
         }
     }
     @Override public void setFullScreen(boolean fullScreen) {
@@ -4328,246 +4002,47 @@ public class MainActivity extends Activity
         }
     }
 
-    private static final int HOME_BOOKMARK_LIMIT = 10;
-
-    private static final int[] QUICK_TILE_COLORS = {
-            0xFF5E5CE6, 0xFF0A84FF, 0xFF30B0C7, 0xFF32A852,
-            0xFFD99A00, 0xFFE8590C, 0xFFD6336C, 0xFF7048E8
-    };
+    private final MainActivityHomeShortcuts.Host homeShortcutsHost =
+            new MainActivityHomeShortcuts.Host() {
+                @Override public boolean isUsable() {
+                    return !destroying && !isFinishing() && !isDestroyed();
+                }
+                @Override public HomeBookmarkDialogs getHomeBookmarkDialogs() {
+                    return homeBookmarkDialogs;
+                }
+                @Override public void clearBarFocusIfFocused() {
+                    MainActivity.this.clearBarFocusIfFocused();
+                }
+                @Override public void navigateToUrl(String url) {
+                    MainActivity.this.navigateToUrl(url);
+                }
+                @Override public void openUrlInNewTab(String url, boolean privateMode) {
+                    MainActivity.this.openUrlInNewTab(url, privateMode);
+                }
+                @Override public void openNewWindow(boolean privateMode, String url) {
+                    MainActivity.this.openNewWindow(privateMode, url);
+                }
+                @Override public void refreshHomeBookmarks() {
+                    MainActivity.this.refreshHomeBookmarks();
+                }
+            };
 
     private void refreshHomeBookmarks() {
         if (bookmarks == null || destroying || isFinishing() || isDestroyed()) return;
-        bookmarks.loadTop(HOME_BOOKMARK_LIMIT, items -> {
+        bookmarks.loadTop(MainActivityHomeShortcuts.HOME_BOOKMARK_LIMIT, items -> {
             if (destroying || isFinishing() || isDestroyed()) return;
             homeBookmarksCache = items == null
                     ? new ArrayList<>()
-                    : new ArrayList<>(items.subList(0, Math.min(HOME_BOOKMARK_LIMIT, items.size())));
+                    : new ArrayList<>(items.subList(
+                            0, Math.min(MainActivityHomeShortcuts.HOME_BOOKMARK_LIMIT, items.size())));
             renderHomeBookmarks();
         });
     }
 
     private void renderHomeBookmarks() {
-        if (homeBookmarksSection == null || homeBookmarksGrid == null) return;
-        if (privateUiShown || homeBookmarksCache.isEmpty()) {
-            homeBookmarksSection.setVisibility(View.GONE);
-            return;
-        }
-        final List<BookmarkEntity> valid = new ArrayList<>();
-        for (final BookmarkEntity item : homeBookmarksCache) {
-            if (item != null && !TextUtils.isEmpty(item.url)) {
-                valid.add(item);
-            }
-        }
-        if (valid.isEmpty()) {
-            homeBookmarksSection.setVisibility(View.GONE);
-            return;
-        }
-
-        homeBookmarksSection.setVisibility(View.VISIBLE);
-        homeBookmarksGrid.removeAllViews();
-
-        final float density = getResources().getDisplayMetrics().density;
-        final int gapH = Math.round(4f * density);
-        final int rowGap = Math.round(8f * density);
-
-        final List<View> tiles = new ArrayList<>(valid.size() + 1);
-        for (final BookmarkEntity item : valid) {
-            tiles.add(buildQuickAccessTile(item, density));
-        }
-        if (valid.size() < HOME_BOOKMARK_LIMIT) {
-            tiles.add(buildAddShortcutTile(density));
-        }
-
-        final int columns = 4;
-        final int total = tiles.size();
-        for (int start = 0; start < total; start += columns) {
-            final int end = Math.min(total, start + columns);
-            final int rowCount = end - start;
-
-            final LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setWeightSum(columns);
-            row.setBaselineAligned(false);
-
-            final boolean centerPartialSingleRow = (start == 0 && total < columns);
-            if (centerPartialSingleRow) {
-                final float sideWeight = (columns - rowCount) / 2f;
-                addRowSpacer(row, sideWeight);
-            }
-
-            for (int i = start; i < end; i++) {
-                final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                lp.setMargins(gapH, 0, gapH, 0);
-                row.addView(tiles.get(i), lp);
-            }
-
-            if (centerPartialSingleRow) {
-                final float sideWeight = (columns - rowCount) / 2f;
-                addRowSpacer(row, sideWeight);
-            } else if (rowCount < columns) {
-                addRowSpacer(row, columns - rowCount);
-            }
-
-            final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (start > 0) rlp.topMargin = rowGap;
-            homeBookmarksGrid.addView(row, rlp);
-        }
-    }
-
-    private void addRowSpacer(LinearLayout row, float weight) {
-        if (weight <= 0f) return;
-        final View spacer = new View(this);
-        row.addView(spacer, new LinearLayout.LayoutParams(0, 0, weight));
-    }
-
-    private View buildQuickAccessTile(final BookmarkEntity item, float density) {
-        final int tilePadH = Math.round(6f * density);
-        final int tilePadV = Math.round(9f * density);
-        final int badgeSize = Math.round(42f * density);
-        final int badgeRadius = Math.round(12f * density);
-
-        final String host = HomeBookmarkDialogs.hostLabel(item.url);
-        final String displayLabel = HomeBookmarkDialogs.displayTitle(item);
-        final String key = host.isEmpty() ? displayLabel : host;
-        final char firstChar = key.isEmpty() ? '?' : key.charAt(0);
-        final int bgColor = QUICK_TILE_COLORS[Math.abs(key.hashCode()) % QUICK_TILE_COLORS.length];
-
-        final LinearLayout tile = new LinearLayout(this);
-        tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setGravity(Gravity.CENTER_HORIZONTAL);
-        tile.setBackgroundResource(R.drawable.bg_glass_quick_tile);
-        tile.setPadding(tilePadH, tilePadV, tilePadH, tilePadV);
-        tile.setClickable(true);
-        tile.setFocusable(true);
-        tile.setLongClickable(true);
-        tile.setContentDescription(displayLabel);
-        MotionPolish.attachPressScale(tile, 0.93f);
-
-        final FrameLayout iconBox = new FrameLayout(this);
-        final GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setCornerRadius(badgeRadius);
-        badgeBg.setColor((bgColor & 0x00FFFFFF) | 0x38000000);
-        badgeBg.setStroke(Math.max(1, Math.round(density)), (bgColor & 0x00FFFFFF) | 0x66000000);
-
-        final TextView letterView = new TextView(this);
-        letterView.setGravity(Gravity.CENTER);
-        letterView.setText(Character.isLetterOrDigit(firstChar)
-                ? String.valueOf(firstChar).toUpperCase(Locale.ROOT) : "\u2022");
-        letterView.setTextColor(0xF5FFFFFF);
-        letterView.setTextSize(16);
-        letterView.setTypeface(letterView.getTypeface(), android.graphics.Typeface.BOLD);
-        letterView.setBackground(badgeBg);
-        iconBox.addView(letterView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        final ImageView faviconView = new ImageView(this);
-        faviconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        FaviconStore.applyRoundedOutline(faviconView, 12f);
-        iconBox.addView(faviconView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        FaviconStore.get(this).bindInto(faviconView, item.url, 0, true);
-
-        tile.addView(iconBox, new LinearLayout.LayoutParams(badgeSize, badgeSize));
-
-        final TextView titleView = new TextView(this);
-        titleView.setText(displayLabel);
-        titleView.setTypeface(BrowserDialogs.interTypeface(this));
-        titleView.setTextColor(0xD9FFFFFF);
-        titleView.setTextSize(11);
-        titleView.setGravity(Gravity.CENTER);
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = Math.round(6f * density);
-        tile.addView(titleView, tlp);
-
-        tile.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            if (!BookmarkRepository.isBookmarkable(item.url, item.title)) {
-                android.widget.Toast.makeText(this,
-                        getString(R.string.bookmark_invalid_url_toast),
-                        android.widget.Toast.LENGTH_SHORT).show();
-                return;
-            }
-            clearBarFocusIfFocused();
-            navigateToUrl(item.url);
-        });
-        tile.setOnLongClickListener(v -> {
-            if (destroying || isFinishing() || isDestroyed() || homeBookmarkDialogs == null) {
-                return false;
-            }
-            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            clearBarFocusIfFocused();
-            homeBookmarkDialogs.showActionsDialog(item, bgColor, new HomeBookmarkDialogs.Actions() {
-                @Override public void onOpenInNewTab(String url) {
-                    openUrlInNewTab(url, false);
-                }
-                @Override public void onOpenInIncognitoTab(String url) {
-                    openUrlInNewTab(url, true);
-                }
-                @Override public void onOpenInNewWindow(String url) {
-                    openNewWindow(false, url);
-                }
-                @Override public void onOpenInIncognitoWindow(String url) {
-                    openNewWindow(true, url);
-                }
-                @Override public void onChanged() {
-                    refreshHomeBookmarks();
-                }
-            });
-            return true;
-        });
-
-        return tile;
-    }
-
-    private View buildAddShortcutTile(float density) {
-        final int tilePadH = Math.round(6f * density);
-        final int tilePadV = Math.round(9f * density);
-        final int badgeSize = Math.round(42f * density);
-        final int iconPad = Math.round(11f * density);
-
-        final LinearLayout tile = new LinearLayout(this);
-        tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setGravity(Gravity.CENTER_HORIZONTAL);
-        tile.setBackgroundResource(R.drawable.bg_glass_quick_tile_add);
-        tile.setPadding(tilePadH, tilePadV, tilePadH, tilePadV);
-        tile.setClickable(true);
-        tile.setFocusable(true);
-        tile.setContentDescription(getString(R.string.cd_home_quick_add));
-        MotionPolish.attachPressScale(tile, 0.93f);
-
-        final ImageView plusIcon = new ImageView(this);
-        plusIcon.setImageResource(R.drawable.ic_add);
-        plusIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        plusIcon.setPadding(iconPad, iconPad, iconPad, iconPad);
-        plusIcon.setColorFilter(0xB3FFFFFF, android.graphics.PorterDuff.Mode.SRC_IN);
-        tile.addView(plusIcon, new LinearLayout.LayoutParams(badgeSize, badgeSize));
-
-        final TextView label = new TextView(this);
-        label.setText(getString(R.string.home_quick_add));
-        label.setTypeface(BrowserDialogs.interTypeface(this));
-        label.setTextColor(0x99FFFFFF);
-        label.setTextSize(11);
-        label.setGravity(Gravity.CENTER);
-        label.setSingleLine(true);
-        final LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = Math.round(6f * density);
-        tile.addView(label, tlp);
-
-        tile.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            if (homeBookmarkDialogs != null) {
-                clearBarFocusIfFocused();
-                homeBookmarkDialogs.showEditDialog(null, this::refreshHomeBookmarks);
-            }
-        });
-
-        return tile;
+        MainActivityHomeShortcuts.render(
+                this, homeBookmarksSection, homeBookmarksGrid,
+                privateUiShown, homeBookmarksCache, homeShortcutsHost);
     }
 
     @Override
@@ -5408,14 +4883,7 @@ public class MainActivity extends Activity
         closeDialog(siteInfoDialog);
         closeDialog(externalAppDialog);
         if (downloadBridge != null) downloadBridge.destroy();
-        if (urlBarPanel != null && pendingToolbarTouchDelegateRunnable != null) {
-            urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
-            pendingToolbarTouchDelegateRunnable = null;
-        }
-        if (urlInputContainer != null && pendingUrlTouchDelegateRunnable != null) {
-            urlInputContainer.removeCallbacks(pendingUrlTouchDelegateRunnable);
-            pendingUrlTouchDelegateRunnable = null;
-        }
+        if (toolbarLayout != null) toolbarLayout.cancelPendingDelegates();
         if (pendingFlashGuardRemoval != null) {
             uiHandler.removeCallbacks(pendingFlashGuardRemoval);
             pendingFlashGuardRemoval = null;
@@ -5505,7 +4973,7 @@ public class MainActivity extends Activity
         lastUrlContainerWidthPx = -1;
         lastExtensionSyncWidthPx = -1;
         lastExtensionExpectedWidthPx = -1;
-        lastCompactToolbar = null;
+        if (toolbarLayout != null) toolbarLayout.invalidateModeCache();
         lastCrampedUrlBar = null;
         if (tabGroupBarController != null) tabGroupBarController.invalidateLayoutCache();
         applyResponsiveToolbarLayout();
@@ -5527,219 +4995,38 @@ public class MainActivity extends Activity
     // ------------------------------------------------------------------
 
     private void showSiteInfoDialog() {
-        if (destroying || isFinishing() || tabManager == null) return;
-        if (isActiveTabPrivacyLocked()) return;
-        final Tab t = tabManager.getActiveTab();
-        if (t == null || TextUtils.isEmpty(t.url)) return;
-        closeDialog(siteInfoDialog);
-
-        final String url = t.url;
-        final String lower = url.toLowerCase(Locale.ROOT);
-        final String rawHost = LocalAddress.hostOf(url);
-        final String displayHost = (rawHost == null || rawHost.isEmpty()) ? url : rawHost;
-        final boolean isHttp = lower.startsWith("http://");
-        final boolean isHttps = lower.startsWith("https://");
-        final boolean isExtension = lower.startsWith("moz-extension://") || lower.startsWith("extension://");
-        final boolean isLocal = LocalAddress.isOverrideEligible(rawHost);
-
-        final LinearLayout content = BrowserDialogs.glassContent(this);
-        final TextView titleView = BrowserDialogs.glassTitle(this, displayHost);
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        content.addView(titleView);
-
-        final TextView urlView = new TextView(this);
-        urlView.setText(url);
-        urlView.setTextColor(0x99FFFFFF);
-        urlView.setTextSize(12f);
-        urlView.setMaxLines(2);
-        urlView.setEllipsize(TextUtils.TruncateAt.END);
-        final LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ulp.topMargin = BrowserDialogs.dp(this, 4);
-        content.addView(urlView, ulp);
-
-        final int statusTextRes;
-        final int statusColor;
-        final int statusIconRes;
-        if (isHttps) {
-            statusTextRes = R.string.site_info_secure;
-            statusColor = 0xFF64B5FF;
-            statusIconRes = R.drawable.ic_lock;
-        } else if (isHttp && isLocal) {
-            statusTextRes = R.string.site_info_local;
-            statusColor = 0xD9FFFFFF;
-            statusIconRes = R.drawable.ic_info;
-        } else if (isHttp) {
-            statusTextRes = R.string.site_info_insecure;
-            statusColor = 0xFFF59E0B;
-            statusIconRes = R.drawable.ic_info;
-        } else if (isExtension) {
-            statusTextRes = R.string.site_info_extension;
-            statusColor = 0xD9FFFFFF;
-            statusIconRes = R.drawable.ic_info;
-        } else {
-            statusTextRes = R.string.site_info_internal;
-            statusColor = 0xD9FFFFFF;
-            statusIconRes = R.drawable.ic_info;
-        }
-
-        final LinearLayout statusRow = new LinearLayout(this);
-        statusRow.setOrientation(LinearLayout.HORIZONTAL);
-        statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setBackgroundResource(
-                (isHttp && !isLocal) ? R.drawable.bg_status_banner_warn : R.drawable.bg_status_banner);
-        final int pad = BrowserDialogs.dp(this, 12);
-        statusRow.setPadding(pad, BrowserDialogs.dp(this, 10), pad, BrowserDialogs.dp(this, 10));
-        final LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srlp.topMargin = BrowserDialogs.dp(this, 12);
-        content.addView(statusRow, srlp);
-
-        final ImageView statusIcon = new ImageView(this);
-        statusIcon.setImageResource(statusIconRes);
-        statusIcon.setColorFilter(statusColor, PorterDuff.Mode.SRC_IN);
-        final LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(
-                BrowserDialogs.dp(this, 18), BrowserDialogs.dp(this, 18));
-        silp.setMarginEnd(BrowserDialogs.dp(this, 10));
-        statusRow.addView(statusIcon, silp);
-
-        final TextView statusLabel = new TextView(this);
-        statusLabel.setText(getString(statusTextRes));
-        statusLabel.setTextColor(statusColor);
-        statusLabel.setTextSize(13.5f);
-        statusLabel.setTypeface(null, Typeface.BOLD);
-        statusRow.addView(statusLabel, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView etpLabel = BrowserDialogs.glassMessage(
-                this,
-                getString(R.string.site_info_etp_label,
-                        BrowserSettings.getTrackingLevel(this).displayName));
-        final LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        elp.topMargin = BrowserDialogs.dp(this, 10);
-        content.addView(etpLabel, elp);
-
-        if ((isHttp || isHttps) && !isLocal) {
-            final boolean httpsOnlyOn = BrowserSettings.isHttpsOnlyMode(this);
-            final boolean bypassed = httpsOnlyOn && HttpsOnlyController.isHostAllowedForSession(url, t.isPrivate);
-            final int httpsTextRes = bypassed ? R.string.site_info_https_only_bypassed
-                    : (httpsOnlyOn ? R.string.site_info_https_only_on : R.string.site_info_https_only_off);
-            final TextView httpsLabel = BrowserDialogs.glassMessage(this, getString(httpsTextRes));
-            final LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            hlp.topMargin = BrowserDialogs.dp(this, 4);
-            content.addView(httpsLabel, hlp);
-
-            if (isHttp) {
-                final TextView upgradeBtn = BrowserDialogs.glassButton(
-                        this,
-                        getString(bypassed ? R.string.site_info_reenable_https : R.string.site_info_try_https),
-                        BrowserDialogs.BTN_PRIMARY);
-                final LinearLayout.LayoutParams ublp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(this, 48));
-                ublp.topMargin = BrowserDialogs.dp(this, 12);
-                upgradeBtn.setOnClickListener(v -> {
-                    closeDialog(siteInfoDialog);
-                    HttpsOnlyController.disallowHostForSession(url, t.isPrivate);
-                    final String httpsTarget = HttpsOnlyController.toHttps(url);
-                    if (httpsTarget != null) {
-                        navigateToUrl(httpsTarget);
-                    }
-                });
-                content.addView(upgradeBtn, ublp);
+        siteInfoDialog = MainActivitySiteInfo.show(this, siteInfoDialog, new MainActivitySiteInfo.Host() {
+            @Override public boolean isUsable() {
+                return !destroying && !isFinishing() && !isDestroyed();
             }
-        }
-
-        if ((isHttp || isHttps) && rawHost != null && !rawHost.isEmpty()) {
-            final TextView manageSiteBtn = BrowserDialogs.glassButton(
-                    this, getString(R.string.site_info_manage_permissions), BrowserDialogs.BTN_NEUTRAL);
-            final LinearLayout.LayoutParams mslp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(this, 48));
-            mslp.topMargin = BrowserDialogs.dp(this, 10);
-            manageSiteBtn.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                closeDialog(siteInfoDialog);
-                if (siteSettingsDialogs != null) {
-                    siteSettingsDialogs.showSiteSettings(rawHost, t.isPrivate, newPref -> {
-                        if (newPref == SitePermissionsStore.DesktopPref.DEFAULT) return;
-                        final boolean desired = newPref == SitePermissionsStore.DesktopPref.DESKTOP;
-                        if (t.desktopMode == desired) return;
-                        setDesktopMode(t, desired);
-                        persistAllTabs();
-                        final String reloadUrl = reloadableFailedUrl(t) != null
-                                ? reloadableFailedUrl(t)
-                                : (!TextUtils.isEmpty(t.pendingLoadUrl) ? t.pendingLoadUrl : t.url);
-                        if (reloadUrl == null || reloadUrl.isEmpty()) return;
-                        final String cleaned = desired ? null : DesktopMode.mobileReloadTarget(reloadUrl);
-                        final String finalTarget = cleaned != null ? cleaned : reloadUrl;
-                        t.pendingLoadUrl = finalTarget;
-                        t.failedUrl = null;
-                        t.hasLoadError = false;
-                        DesktopMode.reloadWithNewAgent(t.session, finalTarget);
-                    }, null);
-                }
-            });
-            content.addView(manageSiteBtn, mslp);
-
-            final TextView clearSiteBtn = BrowserDialogs.glassButton(
-                    this, getString(R.string.site_info_clear_data), BrowserDialogs.BTN_DANGER);
-            final LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, BrowserDialogs.dp(this, 48));
-            cslp.topMargin = BrowserDialogs.dp(this, 10);
-            clearSiteBtn.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                final String targetHost = SitePermissionsStore.normalizeHost(rawHost);
-                if (targetHost.isEmpty()) {
-                    closeDialog(siteInfoDialog);
-                    return;
-                }
-                closeDialog(siteInfoDialog);
-                if (sRuntime != null) {
-                    final long flags = StorageController.ClearFlags.COOKIES
-                            | StorageController.ClearFlags.DOM_STORAGES
-                            | StorageController.ClearFlags.SITE_DATA
-                            | StorageController.ClearFlags.AUTH_SESSIONS;
-                    sRuntime.getStorageController().clearDataFromHost(targetHost, flags).accept(
-                            ok -> {
-                                if (destroying || isFinishing() || isDestroyed()) return;
-                                Toast.makeText(this,
-                                        getString(R.string.site_info_data_cleared, targetHost),
-                                        Toast.LENGTH_SHORT).show();
-                            },
-                            err -> {
-                                if (destroying || isFinishing() || isDestroyed()) return;
-                                Toast.makeText(this,
-                                        "Could not clear site data for " + targetHost,
-                                        Toast.LENGTH_SHORT).show();
-                            });
-                } else {
-                    Toast.makeText(this,
-                            "Could not clear site data for " + targetHost,
-                            Toast.LENGTH_SHORT).show();
-                }
-            });
-            content.addView(clearSiteBtn, cslp);
-        }
-
-        final TextView settingsBtn = BrowserDialogs.glassButton(
-                this, getString(R.string.site_info_privacy_settings), BrowserDialogs.BTN_NEUTRAL);
-        final TextView closeBtn = BrowserDialogs.glassButton(
-                this, getString(R.string.action_close), BrowserDialogs.BTN_PRIMARY);
-        content.addView(BrowserDialogs.glassButtonRow(this, settingsBtn, closeBtn));
-
-        final Dialog d = BrowserDialogs.createGlassDialog(this, content, true, 0.88f);
-        settingsBtn.setOnClickListener(v -> {
-            d.dismiss();
-            onShowSettings();
+            @Override public boolean isPrivacyLocked() { return isActiveTabPrivacyLocked(); }
+            @Override public Tab getActiveTab() {
+                return tabManager == null ? null : tabManager.getActiveTab();
+            }
+            @Override public GeckoRuntime getRuntime() { return sRuntime; }
+            @Override public SiteSettingsDialogs getSiteSettingsDialogs() { return siteSettingsDialogs; }
+            @Override public String reloadableFailedUrl(Tab tab) {
+                return MainActivity.this.reloadableFailedUrl(tab);
+            }
+            @Override public void navigateToUrl(String url) {
+                MainActivity.this.navigateToUrl(url);
+            }
+            @Override public void setDesktopMode(Tab tab, boolean desktop) {
+                MainActivity.this.setDesktopMode(tab, desktop);
+            }
+            @Override public void persistAllTabs() {
+                MainActivity.this.persistAllTabs();
+            }
+            @Override public void onShowSettings() {
+                MainActivity.this.onShowSettings();
+            }
+            @Override public void onDialogReplaced(Dialog dialog) {
+                siteInfoDialog = dialog;
+            }
+            @Override public void onDialogDismissed(Dialog dialog) {
+                if (siteInfoDialog == dialog) siteInfoDialog = null;
+            }
         });
-        closeBtn.setOnClickListener(v -> d.dismiss());
-        d.setOnDismissListener(x -> {
-            if (siteInfoDialog == d) siteInfoDialog = null;
-        });
-        siteInfoDialog = d;
-        d.show();
     }
 
     private void setupUrlBarTabSwipeGesture() {
@@ -5777,253 +5064,51 @@ public class MainActivity extends Activity
         }, urlBar);
     }
 
+    private MainActivityToolbarLayout toolbarLayout() {
+        if (toolbarLayout == null) {
+            toolbarLayout = new MainActivityToolbarLayout(this, new MainActivityToolbarLayout.Host() {
+                @Override public boolean isDestroying() { return destroying; }
+                @Override public ScreenController getScreen() { return screen; }
+                @Override public View getUrlBarPanel() { return urlBarPanel; }
+                @Override public View getUrlInputContainer() { return urlInputContainer; }
+                @Override public View getTabButton() { return tabButton; }
+                @Override public View getForwardButton() { return forwardButton; }
+                @Override public View getMenuButton() { return menuButton; }
+                @Override public ViewGroup getExtensionActions() { return extensionActions; }
+                @Override public EditText getUrlBar() { return urlBar; }
+                @Override public View getUrlSecurityIcon() { return urlSecurityIcon; }
+                @Override public View getUrlActionButton() { return urlActionButton; }
+            });
+        }
+        return toolbarLayout;
+    }
+
     private float availableToolbarWidthDp() {
-        final float density = getResources().getDisplayMetrics().density;
-        if (density <= 0f) return 400f;
-        final int horizInset = screen != null ? screen.getHorizontalInsetPx() : 0;
-        final int wPx = (urlBarPanel != null && urlBarPanel.getWidth() > 0)
-                ? urlBarPanel.getWidth()
-                : Math.max(DialogFit.windowWidth(this), getResources().getDisplayMetrics().widthPixels);
-        return Math.max(0f, (wPx - horizInset) / density);
+        return toolbarLayout().availableToolbarWidthDp();
     }
 
     private boolean isCompactToolbarWidth() {
-        return availableToolbarWidthDp() < 400f;
+        return toolbarLayout().isCompactToolbarWidth();
     }
 
     private float estimatedUrlContainerWidthDp() {
-        final float density = getResources().getDisplayMetrics().density;
-        if (urlInputContainer != null && urlInputContainer.getWidth() > 0 && density > 0f) {
-            return urlInputContainer.getWidth() / density;
-        }
-        final float panelDp = availableToolbarWidthDp();
-        final boolean compact = panelDp < 400f;
-        final float outerPad = compact ? 12f : 20f;
-        final float sideW = (compact ? 42f : 48f) + (compact ? 4f : 6f);
-        final boolean extVis = extensionActions != null && extensionActions.getVisibility() == View.VISIBLE;
-        final float extW = extVis ? ((compact ? 38f : 40f) + (compact ? 4f : 6f)) : 0f;
-        final boolean fwdVis = forwardButton != null && forwardButton.getVisibility() == View.VISIBLE;
-        final float fwdW = fwdVis ? ((compact ? 40f : 48f) + (compact ? 4f : 6f)) : 0f;
-        return Math.max(0f, panelDp - outerPad - sideW - sideW - extW - fwdW);
+        return toolbarLayout().estimatedUrlContainerWidthDp();
     }
 
     private void applyResponsiveToolbarLayout() {
-        final float panelDp = availableToolbarWidthDp();
-        final boolean compact = panelDp < 400f;
-        final float density = getResources().getDisplayMetrics().density;
-
-        if (screen != null) {
-            screen.setCompactToolbarInsets(compact);
-        }
-
-        final int gapPx = Math.round((compact ? 4f : 6f) * density);
-        final int sideBtnW = Math.round((compact ? 42f : 48f) * density);
-        final int fwdBtnW = Math.round((compact ? 40f : 48f) * density);
-        final int extBtnW = Math.round((compact ? 38f : 40f) * density);
-        final int extBtnH = Math.round((compact ? 42f : 40f) * density);
-
-        final boolean modeChanged = lastCompactToolbar == null || lastCompactToolbar != compact;
-        lastCompactToolbar = compact;
-
-        if (modeChanged) {
-            if (tabButton != null && tabButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) tabButton.getLayoutParams();
-                lp.width = sideBtnW;
-                lp.setMarginEnd(gapPx);
-                tabButton.setLayoutParams(lp);
-            }
-            if (forwardButton != null && forwardButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) forwardButton.getLayoutParams();
-                lp.width = fwdBtnW;
-                lp.setMarginEnd(gapPx);
-                final int pad = Math.round((compact ? 10f : 12f) * density);
-                forwardButton.setPadding(pad, pad, pad, pad);
-                forwardButton.setLayoutParams(lp);
-            }
-            if (menuButton != null && menuButton.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) menuButton.getLayoutParams();
-                lp.width = sideBtnW;
-                lp.setMarginStart(gapPx);
-                final int pad = Math.round((compact ? 10f : 12f) * density);
-                menuButton.setPadding(pad, pad, pad, pad);
-                menuButton.setLayoutParams(lp);
-            }
-            if (extensionActions != null && extensionActions.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                final LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) extensionActions.getLayoutParams();
-                lp.setMarginStart(gapPx);
-                extensionActions.setLayoutParams(lp);
-            }
-            if (urlBar != null) {
-                urlBar.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, compact ? 13.5f : 14f);
-            }
-        }
-
-        boolean extChildChanged = false;
-        final boolean extTouchVis = extensionActions != null
-                && extensionActions.getVisibility() == View.VISIBLE
-                && extensionActions.getChildCount() > 0;
-        final boolean extVisChanged = extTouchVis != lastExtensionTouchVis;
-        lastExtensionTouchVis = extTouchVis;
-        if (extTouchVis) {
-            final View extChild = extensionActions.getChildAt(0);
-            if (extChild != null && extChild.getLayoutParams() != null) {
-                final ViewGroup.LayoutParams clp = extChild.getLayoutParams();
-                if (clp.width != extBtnW || clp.height != extBtnH) {
-                    clp.width = extBtnW;
-                    clp.height = extBtnH;
-                    extChild.setLayoutParams(clp);
-                    extChildChanged = true;
-                }
-            }
-        }
-
-        if (modeChanged || extChildChanged || extVisChanged) {
-            refreshToolbarTouchDelegates();
-        }
+        toolbarLayout().applyResponsiveToolbarLayout();
     }
 
     private void syncForwardButtonState(boolean fwd) {
-        if (forwardButton == null) return;
-        final float panelDp = availableToolbarWidthDp();
-        final boolean compact = panelDp < 400f;
-        final boolean wide = panelDp >= 440f;
-
-        boolean showForward;
-        if (wide) {
-            showForward = true;
-        } else if (!fwd) {
-            showForward = false;
-        } else {
-            final float outerPad = compact ? 12f : 20f;
-            final float gapDp = compact ? 4f : 6f;
-            final float sideDp = (compact ? 42f : 48f) + gapDp;
-            final boolean extVis = extensionActions != null && extensionActions.getVisibility() == View.VISIBLE;
-            final float extDp = extVis ? ((compact ? 38f : 40f) + gapDp) : 0f;
-            final float fwdCostDp = (compact ? 40f : 48f) + gapDp;
-            final float projectedUrlDp = panelDp - outerPad - sideDp - sideDp - extDp - fwdCostDp;
-            showForward = projectedUrlDp >= 156f;
-        }
-
-        final int targetVis = showForward ? View.VISIBLE : View.GONE;
-        if (forwardButton.getVisibility() != targetVis) {
-            forwardButton.setVisibility(targetVis);
-            refreshToolbarTouchDelegates();
-        }
-        forwardButton.setAlpha(fwd ? 1f : 0.35f);
-        forwardButton.setEnabled(fwd);
+        toolbarLayout().syncForwardButtonState(fwd);
     }
 
     private void refreshToolbarTouchDelegates() {
-        if (urlBarPanel == null) return;
-        if (pendingToolbarTouchDelegateRunnable != null) {
-            urlBarPanel.removeCallbacks(pendingToolbarTouchDelegateRunnable);
-        }
-        pendingToolbarTouchDelegateRunnable = () -> {
-            if (destroying || urlBarPanel.getWidth() <= 0 || urlBarPanel.getHeight() <= 0) return;
-            final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
-            final List<TouchDelegate> list = new ArrayList<>();
-            addExpandedTouchDelegate(list, urlBarPanel, tabButton, minSize);
-            addExpandedTouchDelegate(list, urlBarPanel, forwardButton, minSize);
-            if (extensionActions != null && extensionActions.getVisibility() == View.VISIBLE
-                    && extensionActions.getChildCount() > 0) {
-                final View extChild = extensionActions.getChildAt(0);
-                if (extChild != null && extChild.getVisibility() == View.VISIBLE) {
-                    final Rect hit = new Rect();
-                    extChild.getDrawingRect(hit);
-                    if (urlBarPanel instanceof ViewGroup) {
-                        ((ViewGroup) urlBarPanel).offsetDescendantRectToMyCoords(extChild, hit);
-                        expandTouchRect(list, urlBarPanel, extChild, hit, minSize);
-                    }
-                }
-            }
-            addExpandedTouchDelegate(list, urlBarPanel, menuButton, minSize);
-            urlBarPanel.setTouchDelegate(list.isEmpty() ? null
-                    : new TouchDelegateComposite(urlBarPanel, list));
-        };
-        urlBarPanel.post(pendingToolbarTouchDelegateRunnable);
-    }
-
-    private static void expandTouchRect(
-            List<TouchDelegate> out, View parent, View target, Rect hit, int minSizePx) {
-        if (hit.isEmpty()) return;
-        final int padW = Math.max(0, (minSizePx - hit.width() + 1) / 2);
-        final int padH = Math.max(0, (minSizePx - hit.height() + 1) / 2);
-        hit.left = Math.max(0, hit.left - padW);
-        hit.top = Math.max(0, hit.top - padH);
-        hit.right = Math.min(parent.getWidth(), hit.right + padW);
-        hit.bottom = Math.min(parent.getHeight(), hit.bottom + padH);
-        out.add(new TouchDelegate(hit, target));
+        toolbarLayout().refreshToolbarTouchDelegates();
     }
 
     private void refreshUrlContainerTouchDelegates() {
-        final View container = urlInputContainer != null ? urlInputContainer : findViewById(R.id.url_input_container);
-        if (container == null) return;
-        if (pendingUrlTouchDelegateRunnable != null) {
-            container.removeCallbacks(pendingUrlTouchDelegateRunnable);
-        }
-        pendingUrlTouchDelegateRunnable = () -> {
-            if (destroying || container.getWidth() <= 0 || container.getHeight() <= 0) return;
-            final int minSize = Math.round(48f * getResources().getDisplayMetrics().density);
-            final List<TouchDelegate> list = new ArrayList<>();
-            addExpandedTouchDelegate(list, container, urlSecurityIcon, minSize);
-            addExpandedTouchDelegate(list, container, urlActionButton, minSize);
-            container.setTouchDelegate(list.isEmpty() ? null
-                    : new TouchDelegateComposite(container, list));
-        };
-        container.post(pendingUrlTouchDelegateRunnable);
-    }
-
-    private static void addExpandedTouchDelegate(
-            List<TouchDelegate> out, View parent, View child, int minSizePx) {
-        if (child == null || child.getVisibility() != View.VISIBLE) return;
-        final Rect hit = new Rect();
-        child.getHitRect(hit);
-        if (hit.isEmpty()) return;
-        final int padW = Math.max(0, (minSizePx - hit.width() + 1) / 2);
-        final int padH = Math.max(0, (minSizePx - hit.height() + 1) / 2);
-        hit.left = Math.max(0, hit.left - padW);
-        hit.top = Math.max(0, hit.top - padH);
-        hit.right = Math.min(parent.getWidth(), hit.right + padW);
-        hit.bottom = Math.min(parent.getHeight(), hit.bottom + padH);
-        out.add(new TouchDelegate(hit, child));
-    }
-
-    private static final class TouchDelegateComposite extends TouchDelegate {
-        private final List<TouchDelegate> delegates;
-        private TouchDelegate active;
-
-        TouchDelegateComposite(View parent, List<TouchDelegate> delegates) {
-            super(new Rect(), parent);
-            this.delegates = delegates;
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            final int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                active = null;
-                for (TouchDelegate d : delegates) {
-                    final MotionEvent copy = MotionEvent.obtain(event);
-                    final boolean handled = d.onTouchEvent(copy);
-                    copy.recycle();
-                    if (handled) {
-                        active = d;
-                        return true;
-                    }
-                }
-                return false;
-            }
-            if (active != null) {
-                final MotionEvent copy = MotionEvent.obtain(event);
-                final boolean handled = active.onTouchEvent(copy);
-                copy.recycle();
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    active = null;
-                }
-                return handled;
-            }
-            return false;
-        }
+        toolbarLayout().refreshUrlContainerTouchDelegates();
     }
 
     private boolean windowHasPrivateTab() {
