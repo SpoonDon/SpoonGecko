@@ -27,11 +27,12 @@ import java.util.Locale;
 import java.util.function.Consumer;
 
 /**
- * Settings-only Password Manager screen protected by FLAG_SECURE.
+ * Settings-only Password Manager screen protected by FLAG_SECURE and a hardware-backed
+ * {@link android.hardware.biometrics.BiometricPrompt.CryptoObject} lock gate.
  *
- * Displays only metadata summaries (site origins and usernames); passwords stay
- * encrypted in AndroidKeyStore-backed AES-256-GCM blobs and are decrypted only
- * after a dedicated biometric / device-credential prompt inside {@link PasswordVaultDialogs}.
+ * Viewing or managing saved logins, exceptions, and toggles requires unlocking the vault.
+ * Individual password reveals, copies, and edits additionally require per-entry RSA private-key
+ * decryption via BiometricPrompt.CryptoObject. Leaving the screen locks the vault again.
  */
 public class PasswordsActivity extends Activity {
 
@@ -45,6 +46,13 @@ public class PasswordsActivity extends Activity {
         }
     }
 
+    private View lockedOverlay;
+    private View contentContainer;
+    private View addButton;
+    private TextView lockedMessage;
+    private TextView lockedInsecureBanner;
+    private View unlockButton;
+    private View lockedClearButton;
     private TextView headerSummary;
     private TextView insecureBanner;
     private Switch switchSave;
@@ -65,6 +73,9 @@ public class PasswordsActivity extends Activity {
     private final List<LoginExceptionEntity> visibleExceptions = new ArrayList<>();
 
     private boolean showingExceptions = false;
+    private boolean vaultUnlocked = false;
+    private boolean authInFlight = false;
+    private boolean promptedThisResume = false;
     private BaseAdapter savedAdapter;
     private BaseAdapter exceptionsAdapter;
 
@@ -80,6 +91,7 @@ public class PasswordsActivity extends Activity {
             root.setBackground(new SettingsBackdropDrawable());
         }
         DialogFit.capContentWidth(findViewById(R.id.passwords_content), 640, 12);
+        DialogFit.capContentWidth(findViewById(R.id.passwords_locked_overlay), 520, 16);
 
         repository = PasswordVaultRepository.getInstance(this);
         dialogs = new PasswordVaultDialogs(this, repository, new PasswordVaultDialogs.Host() {
@@ -89,11 +101,25 @@ public class PasswordsActivity extends Activity {
             @Override public void untrackDialog(Dialog dialog) {
                 activeDialogs.removeIf(t -> t.dialog == dialog);
             }
+            @Override public void setAuthInFlight(boolean inFlight) {
+                authInFlight = inFlight;
+            }
             @Override public void reload() {
-                loadVaultData();
+                if (vaultUnlocked) {
+                    loadVaultData();
+                } else {
+                    applyLockUi();
+                }
             }
         });
 
+        lockedOverlay = findViewById(R.id.passwords_locked_overlay);
+        contentContainer = findViewById(R.id.passwords_content);
+        addButton = findViewById(R.id.btn_passwords_add);
+        lockedMessage = findViewById(R.id.passwords_locked_message);
+        lockedInsecureBanner = findViewById(R.id.passwords_locked_insecure_banner);
+        unlockButton = findViewById(R.id.btn_passwords_unlock);
+        lockedClearButton = findViewById(R.id.btn_passwords_locked_clear);
         headerSummary = findViewById(R.id.passwords_header_summary);
         insecureBanner = findViewById(R.id.passwords_insecure_banner);
         switchSave = findViewById(R.id.switch_password_save);
@@ -105,14 +131,19 @@ public class PasswordsActivity extends Activity {
         emptyView = findViewById(R.id.passwords_empty);
 
         findViewById(R.id.btn_passwords_back).setOnClickListener(v -> finish());
-        findViewById(R.id.btn_passwords_add).setOnClickListener(v -> {
+        addButton.setOnClickListener(v -> {
+            if (!vaultUnlocked) return;
             if (showingExceptions) {
                 dialogs.showAddExceptionDialog();
             } else {
                 dialogs.showAddDialog();
             }
         });
-        findViewById(R.id.btn_passwords_clear_all).setOnClickListener(v -> dialogs.showClearVaultDialog());
+        findViewById(R.id.btn_passwords_clear_all).setOnClickListener(v -> {
+            if (vaultUnlocked) dialogs.showClearVaultDialog();
+        });
+        unlockButton.setOnClickListener(v -> requestVaultUnlock());
+        lockedClearButton.setOnClickListener(v -> dialogs.showClearVaultDialog());
 
         wireSwitchRow(R.id.row_password_save, switchSave, this::onSaveToggled);
         wireSwitchRow(R.id.row_password_autofill, switchAutofill, this::onAutofillToggled);
@@ -124,40 +155,129 @@ public class PasswordsActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
-                applyFilterAndRender();
+                if (vaultUnlocked) applyFilterAndRender();
             }
         });
 
         initAdapters();
         listView.setAdapter(savedAdapter);
         listView.setOnItemClickListener((parent, view, position, id) -> {
-            if (!showingExceptions && position >= 0 && position < visibleSummaries.size()) {
+            if (vaultUnlocked && !showingExceptions && position >= 0 && position < visibleSummaries.size()) {
                 dialogs.showDetailDialog(visibleSummaries.get(position));
             }
         });
 
-        refreshToggles();
-        loadVaultData();
+        applyLockUi();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refreshToggles();
-        loadVaultData();
+        if (vaultUnlocked) {
+            if (!PasswordAuthHelper.isDeviceSecure(this)) {
+                lockVault();
+                return;
+            }
+            applyLockUi();
+            refreshToggles();
+            loadVaultData();
+        } else {
+            applyLockUi();
+            if (PasswordAuthHelper.isDeviceSecure(this) && !authInFlight && !promptedThisResume) {
+                promptedThisResume = true;
+                requestVaultUnlock();
+            }
+        }
     }
 
     @Override
     protected void onPause() {
         // Ensure no revealed or editable password lingers when switching apps.
-        dismissAllDialogs();
+        if (!authInFlight) {
+            dismissAllDialogs();
+        }
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (!authInFlight) {
+            lockVault();
+        }
+        super.onStop();
     }
 
     @Override
     protected void onDestroy() {
         dismissAllDialogs();
+        clearInMemoryLists();
         super.onDestroy();
+    }
+
+    private void requestVaultUnlock() {
+        if (authInFlight || isFinishing() || isDestroyed()) return;
+        if (!PasswordAuthHelper.isDeviceSecure(this)) {
+            Toast.makeText(this, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
+            applyLockUi();
+            return;
+        }
+        authInFlight = true;
+        PasswordAuthHelper.authenticateGate(
+                this,
+                repository.getCrypto(),
+                getString(R.string.passwords_auth_title),
+                getString(R.string.passwords_auth_manage_subtitle),
+                () -> {
+                    authInFlight = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    vaultUnlocked = true;
+                    applyLockUi();
+                    refreshToggles();
+                    loadVaultData();
+                },
+                () -> {
+                    authInFlight = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    applyLockUi();
+                });
+    }
+
+    private void lockVault() {
+        vaultUnlocked = false;
+        promptedThisResume = false;
+        dismissAllDialogs();
+        clearInMemoryLists();
+        applyLockUi();
+    }
+
+    private void clearInMemoryLists() {
+        allSummaries.clear();
+        visibleSummaries.clear();
+        allExceptions.clear();
+        visibleExceptions.clear();
+        if (savedAdapter != null) savedAdapter.notifyDataSetChanged();
+        if (exceptionsAdapter != null) exceptionsAdapter.notifyDataSetChanged();
+    }
+
+    private void applyLockUi() {
+        final boolean secure = PasswordAuthHelper.isDeviceSecure(this);
+        if (vaultUnlocked && secure) {
+            lockedOverlay.setVisibility(View.GONE);
+            contentContainer.setVisibility(View.VISIBLE);
+            addButton.setVisibility(View.VISIBLE);
+            updateHeaderSummary();
+        } else {
+            contentContainer.setVisibility(View.GONE);
+            addButton.setVisibility(View.INVISIBLE);
+            lockedOverlay.setVisibility(View.VISIBLE);
+            lockedInsecureBanner.setVisibility(secure ? View.GONE : View.VISIBLE);
+            unlockButton.setVisibility(secure ? View.VISIBLE : View.GONE);
+            lockedClearButton.setVisibility(secure ? View.GONE : View.VISIBLE);
+            lockedMessage.setText(secure
+                    ? R.string.passwords_locked_message
+                    : R.string.passwords_locked_no_screen_lock);
+            headerSummary.setText(R.string.passwords_summary_header_locked);
+        }
     }
 
     private void dismissAllDialogs() {
@@ -188,6 +308,7 @@ public class PasswordsActivity extends Activity {
     }
 
     private void onSaveToggled(boolean enabled) {
+        if (!vaultUnlocked) return;
         if (enabled && !PasswordAuthHelper.isDeviceSecure(this)) {
             Toast.makeText(this, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
             return;
@@ -196,6 +317,7 @@ public class PasswordsActivity extends Activity {
     }
 
     private void onAutofillToggled(boolean enabled) {
+        if (!vaultUnlocked) return;
         if (enabled && !PasswordAuthHelper.isDeviceSecure(this)) {
             Toast.makeText(this, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
             return;
@@ -211,7 +333,7 @@ public class PasswordsActivity extends Activity {
     }
 
     private void switchTab(boolean exceptions) {
-        if (showingExceptions == exceptions) return;
+        if (!vaultUnlocked || showingExceptions == exceptions) return;
         showingExceptions = exceptions;
         tabSaved.setBackgroundResource(exceptions ? R.drawable.bg_chip : R.drawable.bg_chip_selected);
         tabSaved.setTextColor(exceptions ? 0x99FFFFFF : 0xF5FFFFFF);
@@ -225,8 +347,9 @@ public class PasswordsActivity extends Activity {
     }
 
     private void loadVaultData() {
+        if (!vaultUnlocked) return;
         repository.listSummariesAsync(res -> runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed()) return;
+            if (!vaultUnlocked || isFinishing() || isDestroyed()) return;
             allSummaries.clear();
             if (res.isOk() && res.value != null) {
                 allSummaries.addAll(res.value);
@@ -235,7 +358,7 @@ public class PasswordsActivity extends Activity {
             if (!showingExceptions) applyFilterAndRender();
         }));
         repository.listExceptionsAsync(res -> runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed()) return;
+            if (!vaultUnlocked || isFinishing() || isDestroyed()) return;
             allExceptions.clear();
             if (res.isOk() && res.value != null) {
                 allExceptions.addAll(res.value);
@@ -245,6 +368,10 @@ public class PasswordsActivity extends Activity {
     }
 
     private void updateHeaderSummary() {
+        if (!vaultUnlocked) {
+            headerSummary.setText(R.string.passwords_summary_header_locked);
+            return;
+        }
         final int n = allSummaries.size();
         if (n == 0) {
             headerSummary.setText(R.string.passwords_summary_header_empty);
@@ -400,13 +527,15 @@ public class PasswordsActivity extends Activity {
 
                 final LoginExceptionEntity item = visibleExceptions.get(position);
                 originTv.setText(item.origin);
-                removeBtn.setOnClickListener(v -> repository.removeExceptionAsync(item.origin,
-                        () -> runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) return;
-                            Toast.makeText(PasswordsActivity.this,
-                                    R.string.passwords_exception_removed_toast, Toast.LENGTH_SHORT).show();
-                            loadVaultData();
-                        })));
+                removeBtn.setOnClickListener(v -> {
+                    if (!vaultUnlocked) return;
+                    repository.removeExceptionAsync(item.origin, () -> runOnUiThread(() -> {
+                        if (!vaultUnlocked || isFinishing() || isDestroyed()) return;
+                        Toast.makeText(PasswordsActivity.this,
+                                R.string.passwords_exception_removed_toast, Toast.LENGTH_SHORT).show();
+                        loadVaultData();
+                    }));
+                });
                 return row;
             }
         };

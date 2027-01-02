@@ -122,4 +122,44 @@ final class PasswordAuthHelper {
             return null;
         }
     }
+
+    /**
+     * Authenticates vault-management access using a {@link BiometricPrompt.CryptoObject} bound
+     * to the ephemeral gate AES-256-GCM key and executes {@code doFinal} on the returned Cipher
+     * before invoking {@code onSuccess}.
+     */
+    static CancellationSignal authenticateGate(
+            Activity activity,
+            PasswordVaultCrypto crypto,
+            CharSequence title,
+            CharSequence subtitle,
+            Runnable onSuccess,
+            Runnable onFailure) {
+        if (activity == null || crypto == null || onSuccess == null
+                || activity.isFinishing() || activity.isDestroyed()
+                || !isDeviceSecure(activity)
+                || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            if (onFailure != null) onFailure.run();
+            return null;
+        }
+        final PasswordVaultCrypto.CryptoResult<Cipher> cipherRes = crypto.initGateCipher();
+        if (!cipherRes.isOk() || cipherRes.value == null) {
+            if (onFailure != null) onFailure.run();
+            return null;
+        }
+        return authenticateWithCipher(
+                activity,
+                cipherRes.value,
+                title,
+                subtitle,
+                unlockedCipher -> {
+                    if (crypto.verifyGateCipher(unlockedCipher)) {
+                        onSuccess.run();
+                    } else if (onFailure != null) {
+                        onFailure.run();
+                    }
+                },
+                onFailure);
+    }
 }
+

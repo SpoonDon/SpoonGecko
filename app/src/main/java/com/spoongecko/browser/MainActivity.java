@@ -4553,6 +4553,7 @@ public class MainActivity extends Activity
             syncSearchBarAlignment();
         }
         ExtensionManager.get().setCurrentActivity(this);   // for extension prompts/popups
+        PasswordAutocompleteDelegate.setCurrentActivity(this);
         final boolean claimedExtension = claimSharedServices();   // [WINDOW]
         Tab t = tabManager == null ? null : tabManager.getActiveTab();
         // [KILL] The page process of the tab on screen was reclaimed while the app was in the
@@ -4848,6 +4849,7 @@ public class MainActivity extends Activity
 
     @Override protected void onDestroy() {
         destroying = true;
+        PasswordAutocompleteDelegate.clearCurrentActivity(this);
         cancelBackgroundPriorityHold();
         // [WINDOW] This window is gone from now on. Whether it was the last one decides what may
         // be shut down below (media playback and the translator exist once for all windows).

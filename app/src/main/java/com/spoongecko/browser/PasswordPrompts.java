@@ -29,8 +29,8 @@ import java.util.List;
  *
  * Strictly stays silent when built-in Save/Autofill toggles are OFF (so third-party
  * password-manager extensions remain unaffected), blocks saves on private tabs, checks
- * "Never save" exceptions, protects dialogs with FLAG_SECURE, and opens the hardware
- * Keystore auth window before confirming saves.
+ * "Never save" exceptions, protects dialogs with FLAG_SECURE, and saves immediately
+ * using v2 public-key envelope encryption without requiring screen unlock.
  */
 final class PasswordPrompts {
 
@@ -158,15 +158,10 @@ final class PasswordPrompts {
         actionRow.addView(saveBtn, weightedBtnParams(4, 0));
         content.addView(actionRow, arLp);
 
-        final boolean[] authInFlight = {false};
-        final Runnable dismissOnClose = () -> {
-            if (!authInFlight[0]) dismissOnce.run();
-        };
-
         final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.92f);
         secureWindow(d);
         d.setOnCancelListener(x -> dismissOnce.run());
-        tracker.track(session, d, dismissOnClose);
+        tracker.track(session, d, dismissOnce);
 
         neverBtn.setOnClickListener(v -> {
             repo.addExceptionAsync(origin, null);
@@ -178,58 +173,28 @@ final class PasswordPrompts {
             d.dismiss();
         });
         saveBtn.setOnClickListener(v -> {
-            // Prepare an ENCRYPT Cipher and bind BiometricPrompt to it via CryptoObject,
-            // then encrypt directly with result.getCryptoObject().getCipher().
-            authInFlight[0] = true;
+            // v2 hybrid encryption wraps a fresh per-entry AES-256 DEK with the hardware
+            // public key, so saving needs no screen unlock while decryption stays locked.
             d.dismiss();
             final char[] passChars = entry.password.toCharArray();
-            repo.prepareEncryptCipherAsync(cipherRes -> activity.runOnUiThread(() -> {
-                if (isGone()) {
-                    PasswordVaultCrypto.wipe(passChars);
-                    dismissOnce.run();
-                    return;
-                }
-                if (!cipherRes.isOk() || cipherRes.value == null) {
-                    PasswordVaultCrypto.wipe(passChars);
-                    dismissOnce.run();
-                    Toast.makeText(activity,
-                            PasswordVaultDialogs.statusErrorMessage(activity, cipherRes.status),
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
-                PasswordAuthHelper.authenticateWithCipher(
-                        activity,
-                        cipherRes.value,
-                        activity.getString(R.string.passwords_auth_title),
-                        activity.getString(R.string.passwords_auth_save_subtitle),
-                        unlockedCipher -> {
-                            try {
-                                repo.saveOrUpdateWithCipherAsync(
-                                        unlockedCipher, origin, entry.formActionOrigin,
-                                        entry.httpRealm, entry.username, passChars, false,
-                                        saveRes -> activity.runOnUiThread(() -> {
-                                            dismissOnce.run();
-                                            if (isGone()) return;
-                                            if (saveRes.isOk()) {
-                                                Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
-                                            } else {
-                                                Toast.makeText(activity,
-                                                        PasswordVaultDialogs.statusErrorMessage(activity, saveRes.status),
-                                                        Toast.LENGTH_LONG).show();
-                                            }
-                                        }));
-                            } finally {
-                                PasswordVaultCrypto.wipe(passChars);
-                            }
-                        },
-                        () -> {
-                            PasswordVaultCrypto.wipe(passChars);
+            try {
+                repo.saveOrUpdateAsync(
+                        origin, entry.formActionOrigin, entry.httpRealm, entry.username,
+                        passChars, false,
+                        saveRes -> activity.runOnUiThread(() -> {
                             dismissOnce.run();
-                            if (!isGone()) {
-                                Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
+                            if (isGone()) return;
+                            if (saveRes.isOk()) {
+                                Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
+                            } else {
+                                Toast.makeText(activity,
+                                        PasswordVaultDialogs.statusErrorMessage(activity, saveRes.status),
+                                        Toast.LENGTH_LONG).show();
                             }
-                        });
-            }));
+                        }));
+            } finally {
+                PasswordVaultCrypto.wipe(passChars);
+            }
         });
 
         d.show();

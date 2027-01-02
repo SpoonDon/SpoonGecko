@@ -34,6 +34,7 @@ final class PasswordVaultDialogs {
     interface Host {
         void trackDialog(Dialog dialog, Runnable onSensitiveHide);
         void untrackDialog(Dialog dialog);
+        void setAuthInFlight(boolean inFlight);
         void reload();
     }
 
@@ -331,64 +332,39 @@ final class PasswordVaultDialogs {
             }
             final char[] passChars = new char[passLen];
             passInput.getText().getChars(0, passLen, passChars, 0);
-            repository.prepareEncryptCipherAsync(cipherRes -> activity.runOnUiThread(() -> {
-                if (isGone()) {
-                    PasswordVaultCrypto.wipe(passChars);
-                    return;
-                }
-                if (!cipherRes.isOk() || cipherRes.value == null) {
-                    PasswordVaultCrypto.wipe(passChars);
-                    Toast.makeText(activity, statusErrorMessage(activity, cipherRes.status), Toast.LENGTH_LONG).show();
-                    return;
-                }
-                PasswordAuthHelper.authenticateWithCipher(
-                        activity,
-                        cipherRes.value,
-                        activity.getString(R.string.passwords_auth_title),
-                        activity.getString(R.string.passwords_auth_save_subtitle),
-                        unlockedCipher -> {
-                            try {
-                                if (isEdit) {
-                                    repository.updateByIdWithCipherAsync(
-                                            unlockedCipher, existingSummary.id, normalized,
-                                            existingSummary.formActionOrigin, existingSummary.httpRealm,
-                                            rawUser, passChars,
-                                            res -> activity.runOnUiThread(() -> {
-                                                if (isGone()) return;
-                                                if (res.isOk()) {
-                                                    d.dismiss();
-                                                    Toast.makeText(activity, R.string.passwords_updated_toast, Toast.LENGTH_SHORT).show();
-                                                    host.reload();
-                                                } else {
-                                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
-                                                }
-                                            }));
+            try {
+                if (isEdit) {
+                    repository.updateByIdAsync(
+                            existingSummary.id, normalized,
+                            existingSummary.formActionOrigin, existingSummary.httpRealm,
+                            rawUser, passChars,
+                            res -> activity.runOnUiThread(() -> {
+                                if (isGone()) return;
+                                if (res.isOk()) {
+                                    d.dismiss();
+                                    Toast.makeText(activity, R.string.passwords_updated_toast, Toast.LENGTH_SHORT).show();
+                                    host.reload();
                                 } else {
-                                    repository.saveOrUpdateWithCipherAsync(
-                                            unlockedCipher, normalized, null, null,
-                                            rawUser, passChars, false,
-                                            res -> activity.runOnUiThread(() -> {
-                                                if (isGone()) return;
-                                                if (res.isOk()) {
-                                                    d.dismiss();
-                                                    Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
-                                                    host.reload();
-                                                } else {
-                                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
-                                                }
-                                            }));
+                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
                                 }
-                            } finally {
-                                PasswordVaultCrypto.wipe(passChars);
-                            }
-                        },
-                        () -> {
-                            PasswordVaultCrypto.wipe(passChars);
-                            if (!isGone()) {
-                                Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
-                            }
-                        });
-            }));
+                            }));
+                } else {
+                    repository.saveOrUpdateAsync(
+                            normalized, null, null, rawUser, passChars, false,
+                            res -> activity.runOnUiThread(() -> {
+                                if (isGone()) return;
+                                if (res.isOk()) {
+                                    d.dismiss();
+                                    Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
+                                    host.reload();
+                                } else {
+                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
+                                }
+                            }));
+                }
+            } finally {
+                PasswordVaultCrypto.wipe(passChars);
+            }
         });
         d.show();
     }
@@ -456,9 +432,14 @@ final class PasswordVaultDialogs {
             Toast.makeText(activity, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
             return;
         }
+        host.setAuthInFlight(true);
         repository.prepareDecryptCipherAsync(loginId, reqRes -> activity.runOnUiThread(() -> {
-            if (isGone()) return;
+            if (isGone()) {
+                host.setAuthInFlight(false);
+                return;
+            }
             if (!reqRes.isOk() || reqRes.value == null) {
+                host.setAuthInFlight(false);
                 Toast.makeText(activity, statusErrorMessage(activity, reqRes.status), Toast.LENGTH_LONG).show();
                 return;
             }
@@ -468,20 +449,24 @@ final class PasswordVaultDialogs {
                     req.cipher,
                     activity.getString(R.string.passwords_auth_title),
                     activity.getString(subtitleRes),
-                    unlockedCipher -> repository.decryptWithCipherAsync(
-                            unlockedCipher, req.row,
-                            res -> activity.runOnUiThread(() -> {
-                                if (isGone()) {
-                                    if (res.isOk() && res.value != null) res.value.wipe();
-                                    return;
-                                }
-                                if (!res.isOk() || res.value == null) {
-                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
-                                    return;
-                                }
-                                onSuccess.accept(res.value);
-                            })),
+                    unlockedCipher -> {
+                        host.setAuthInFlight(false);
+                        repository.decryptWithCipherAsync(
+                                unlockedCipher, req.row,
+                                res -> activity.runOnUiThread(() -> {
+                                    if (isGone()) {
+                                        if (res.isOk() && res.value != null) res.value.wipe();
+                                        return;
+                                    }
+                                    if (!res.isOk() || res.value == null) {
+                                        Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
+                                        return;
+                                    }
+                                    onSuccess.accept(res.value);
+                                }));
+                    },
                     () -> {
+                        host.setAuthInFlight(false);
                         if (!isGone()) {
                             Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
                         }
