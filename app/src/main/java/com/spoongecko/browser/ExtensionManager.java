@@ -174,11 +174,13 @@ public final class ExtensionManager {
                     .extensionsWebAPIEnabled(true)   // AMO pages may trigger installs
                     .extensionsProcessEnabled(true)  // run extensions in their own process
                     .enterpriseRootsEnabled(true)    // trust root CAs from Android's OS store
+                    .loginAutofillEnabled(BrowserSettings.isPasswordAutofillEnabled(app))
                     .configFilePath(getGeckoRuntimeConfig(app))
                     .build();
             em.runtime = GeckoRuntime.create(app, settings);
             em.appContext = app;
             em.runtime.setDelegate(em::handleRuntimeShutdown);
+            em.runtime.setAutocompleteStorageDelegate(PasswordAutocompleteDelegate.get(app));
             BrowserSettings.applyDnsPrefs(app);
             BrowserSettings.applyAutoplayPrefs(app);
             BrowserSettings.applyRamPersistencePrefs(app);

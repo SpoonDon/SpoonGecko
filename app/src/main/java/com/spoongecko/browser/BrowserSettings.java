@@ -57,6 +57,8 @@ final class BrowserSettings {
     private static final String KEY_HTTPS_ONLY_MODE = "pref_https_only_mode";
     private static final String KEY_LOCK_INCOGNITO = "pref_lock_incognito";
     private static final String KEY_INCOGNITO_NOTIF_ASKED = "pref_incognito_notif_asked";
+    private static final String KEY_PASSWORD_SAVE_ENABLED = "pref_password_save_enabled";
+    private static final String KEY_PASSWORD_AUTOFILL_ENABLED = "pref_password_autofill_enabled";
 
     private static final Pattern NUMERIC_IPV4 = Pattern.compile(
             "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
@@ -585,6 +587,33 @@ final class BrowserSettings {
 
     static void markIncognitoNotificationAsked(Context ctx) {
         prefs(ctx).edit().putBoolean(KEY_INCOGNITO_NOTIF_ASKED, true).apply();
+    }
+
+    // Built-in password manager (default OFF so password-manager extensions stay unaffected).
+    static boolean isPasswordSaveEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_PASSWORD_SAVE_ENABLED, false);
+    }
+
+    static void setPasswordSaveEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_PASSWORD_SAVE_ENABLED, enabled).apply();
+    }
+
+    static boolean isPasswordAutofillEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_PASSWORD_AUTOFILL_ENABLED, false);
+    }
+
+    static void setPasswordAutofillEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_PASSWORD_AUTOFILL_ENABLED, enabled).apply();
+        if (ExtensionManager.isRuntimeCreated()) {
+            final GeckoRuntime rt = ExtensionManager.get().getRuntime();
+            if (rt != null) {
+                try {
+                    rt.getSettings().setLoginAutofillEnabled(enabled);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "could not update loginAutofillEnabled", e);
+                }
+            }
+        }
     }
 
     static DohMode getDohMode(Context ctx) {

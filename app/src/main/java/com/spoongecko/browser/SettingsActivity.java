@@ -57,6 +57,7 @@ public class SettingsActivity extends Activity {
     private Switch switchHttpsOnly;
     private TextView valSitePermissions;
     private Switch switchLockIncognito;
+    private TextView valPasswords;
     private TextView valAppUpdateStatus;
     private TextView valAppUpdateInterval;
     private TextView valAbout;
@@ -154,6 +155,7 @@ public class SettingsActivity extends Activity {
         switchHttpsOnly = findViewById(R.id.switch_https_only);
         valSitePermissions = findViewById(R.id.val_site_permissions);
         switchLockIncognito = findViewById(R.id.switch_lock_incognito);
+        valPasswords = findViewById(R.id.val_passwords);
         valAppUpdateStatus = findViewById(R.id.val_app_update_status);
         valAppUpdateInterval = findViewById(R.id.val_app_update_interval);
         valAbout = findViewById(R.id.val_about);
@@ -218,6 +220,8 @@ public class SettingsActivity extends Activity {
         findViewById(R.id.row_site_permissions).setOnClickListener(v ->
                 siteSettingsDialogs.showAllSitesManager(this::refreshValues));
         wireSwitchRow(R.id.row_lock_incognito, switchLockIncognito, this::onLockIncognitoToggled);
+        findViewById(R.id.row_passwords).setOnClickListener(v ->
+                startActivity(new Intent(this, PasswordsActivity.class)));
 
         findViewById(R.id.row_bookmarks).setOnClickListener(v ->
                 bookmarksDialog.show(null, null, this::openUrlInBrowser));
@@ -446,6 +450,7 @@ public class SettingsActivity extends Activity {
         setSwitchSilently(switchLockIncognito,
                 BrowserSettings.isLockIncognitoEnabled(this),
                 this::onLockIncognitoToggled);
+        refreshPasswordsSummary();
 
         if (valAppUpdateInterval != null) {
             valAppUpdateInterval.setText(BrowserSettings.getAppUpdateInterval(this).displayName);
@@ -508,6 +513,25 @@ public class SettingsActivity extends Activity {
         }
         BrowserSettings.setLockIncognitoEnabled(this, enabled);
         IncognitoLockController.unlockForSession();
+    }
+
+    private void refreshPasswordsSummary() {
+        if (valPasswords == null) return;
+        final boolean saveOn = BrowserSettings.isPasswordSaveEnabled(this);
+        final boolean fillOn = BrowserSettings.isPasswordAutofillEnabled(this);
+        PasswordVaultRepository.getInstance(this).countAllAsync(res -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || valPasswords == null) return;
+            final int count = res.isOk() && res.value != null ? res.value : 0;
+            if (!saveOn && !fillOn) {
+                valPasswords.setText(count == 0
+                        ? getString(R.string.settings_passwords_summary_off)
+                        : getString(R.string.settings_passwords_summary_count_off, count));
+            } else {
+                final String mode = saveOn && fillOn ? "Save & autofill on"
+                        : (saveOn ? "Save on" : "Autofill on");
+                valPasswords.setText(getString(R.string.settings_passwords_summary_on, mode, count));
+            }
+        }));
     }
 
     private int countUserExtensions() {

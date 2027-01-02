@@ -235,6 +235,13 @@
             android:label="@string/settings_title"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
+        <!-- Encrypted Password Manager (opened from Settings only) -->
+        <activity
+            android:name=".PasswordsActivity"
+            android:exported="false"
+            android:label="@string/passwords_title"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+
         <!-- [UPLOAD] Serves temporary capture output URIs for web <input type=file capture>. -->
         <provider
             android:name=".UploadFileProvider"

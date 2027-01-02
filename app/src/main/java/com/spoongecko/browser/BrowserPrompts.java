@@ -90,10 +90,12 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
     private final Activity activity;
     private final List<TrackedPrompt> activeDialogs = new ArrayList<>();   // [M8]
     private final FilePicker filePicker;
+    private final PasswordPrompts passwordPrompts;
 
     public BrowserPrompts(Activity activity) {
         this.activity = activity;
         this.filePicker = new FilePicker(activity);
+        this.passwordPrompts = new PasswordPrompts(activity, this::track);
     }
 
     FilePicker getFilePicker() {
@@ -764,6 +766,29 @@ public final class BrowserPrompts implements GeckoSession.PromptDelegate {
         result.complete(prompt.confirm(shown ? SharePrompt.Result.SUCCESS
                                              : SharePrompt.Result.FAILURE));
         return result;
+    }
+
+    // ------------------------------------------------------------------
+    // Built-in Password Manager prompts (Save / Select)
+    // ------------------------------------------------------------------
+    @Override
+    public GeckoResult<PromptResponse> onLoginSave(
+            GeckoSession session,
+            GeckoSession.PromptDelegate.AutocompleteRequest<org.mozilla.geckoview.Autocomplete.LoginSaveOption> prompt) {
+        if (shouldSuppressForLock(session)) {
+            return GeckoResult.fromValue(prompt == null ? null : prompt.dismiss());
+        }
+        return passwordPrompts.onLoginSave(session, prompt);
+    }
+
+    @Override
+    public GeckoResult<PromptResponse> onLoginSelect(
+            GeckoSession session,
+            GeckoSession.PromptDelegate.AutocompleteRequest<org.mozilla.geckoview.Autocomplete.LoginSelectOption> prompt) {
+        if (shouldSuppressForLock(session)) {
+            return GeckoResult.fromValue(prompt == null ? null : prompt.dismiss());
+        }
+        return passwordPrompts.onLoginSelect(session, prompt);
     }
 
     // ------------------------------------------------------------------
