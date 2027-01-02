@@ -623,6 +623,105 @@ final class PasswordCsvParser {
         return "Password CSV";
     }
 
+    /**
+     * Serializes vault logins to RFC 4180 UTF-8 CSV compatible with both Firefox and Chrome
+     * (and other standard importers). Preserves exact password characters without altering
+     * prefixes so passwords starting with '=', '+', '-', or '@' remain valid on re-import.
+     */
+    static byte[] exportToCsvBytes(PasswordBackupCrypto.BackupPayload payload) {
+        final StringBuilder sb = new StringBuilder();
+        sb.append("name,url,username,password,httpRealm,formActionOrigin,timeCreated,timeLastUsed,timePasswordChanged\n");
+        if (payload != null && payload.logins != null) {
+            for (PasswordBackupCrypto.BackupEntry e : payload.logins) {
+                if (e == null || e.password == null || e.password.length == 0) continue;
+                final String origin = LoginOrigin.normalizeOrigin(e.origin);
+                if (origin.isEmpty()) continue;
+                final String name = LoginOrigin.extractHost(origin);
+                appendCsvCell(sb, name);
+                sb.append(',');
+                appendCsvCell(sb, origin);
+                sb.append(',');
+                appendCsvCell(sb, e.username);
+                sb.append(',');
+                appendCsvChars(sb, e.password);
+                sb.append(',');
+                appendCsvCell(sb, e.httpRealm);
+                sb.append(',');
+                appendCsvCell(sb, e.formActionOrigin);
+                sb.append(',');
+                sb.append(Math.max(0L, e.createdAt));
+                sb.append(',');
+                sb.append(Math.max(0L, e.lastUsedAt));
+                sb.append(',');
+                sb.append(Math.max(0L, e.updatedAt));
+                sb.append('\n');
+            }
+        }
+        final java.nio.ByteBuffer bb = java.nio.charset.StandardCharsets.UTF_8.encode(
+                java.nio.CharBuffer.wrap(sb));
+        final byte[] out = new byte[bb.remaining()];
+        bb.get(out);
+        if (bb.hasArray()) Arrays.fill(bb.array(), (byte) 0);
+        // Zero StringBuilder contents so passwords are not left behind in its internal buffer.
+        for (int i = 0; i < sb.length(); i++) {
+            sb.setCharAt(i, '\0');
+        }
+        return out;
+    }
+
+    private static void appendCsvCell(StringBuilder sb, String value) {
+        final String safe = value == null ? "" : value;
+        boolean needsQuote = false;
+        for (int i = 0; i < safe.length(); i++) {
+            final char c = safe.charAt(i);
+            if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+                needsQuote = true;
+                break;
+            }
+        }
+        if (!needsQuote && !safe.isEmpty()
+                && (Character.isWhitespace(safe.charAt(0))
+                || Character.isWhitespace(safe.charAt(safe.length() - 1)))) {
+            needsQuote = true;
+        }
+        if (!needsQuote) {
+            sb.append(safe);
+            return;
+        }
+        sb.append('"');
+        for (int i = 0; i < safe.length(); i++) {
+            final char c = safe.charAt(i);
+            if (c == '"') sb.append("\"\"");
+            else sb.append(c);
+        }
+        sb.append('"');
+    }
+
+    private static void appendCsvChars(StringBuilder sb, char[] chars) {
+        boolean needsQuote = false;
+        for (char c : chars) {
+            if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+                needsQuote = true;
+                break;
+            }
+        }
+        if (!needsQuote && chars.length > 0
+                && (Character.isWhitespace(chars[0])
+                || Character.isWhitespace(chars[chars.length - 1]))) {
+            needsQuote = true;
+        }
+        if (!needsQuote) {
+            sb.append(chars);
+            return;
+        }
+        sb.append('"');
+        for (char c : chars) {
+            if (c == '"') sb.append("\"\"");
+            else sb.append(c);
+        }
+        sb.append('"');
+    }
+
     private static String cell(List<String> row, int col) {
         if (row == null || col < 0 || col >= row.size()) return "";
         final String v = row.get(col);

@@ -164,7 +164,7 @@ public class PasswordsActivity extends Activity {
             if (vaultUnlocked) importExportDialogs.showImportDialog();
         });
         findViewById(R.id.btn_passwords_export).setOnClickListener(v -> {
-            if (vaultUnlocked) importExportDialogs.showExportPassphraseDialog();
+            if (vaultUnlocked) importExportDialogs.showExportChooserDialog();
         });
         unlockButton.setOnClickListener(v -> requestVaultUnlock());
         lockedClearButton.setOnClickListener(v -> dialogs.showClearVaultDialog());

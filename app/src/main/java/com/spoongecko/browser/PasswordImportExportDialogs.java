@@ -58,6 +58,7 @@ final class PasswordImportExportDialogs {
     });
 
     private byte[] pendingEncryptedBackup;
+    private boolean pendingExportIsCsv;
     private int pendingExportCount;
     private int pendingExportExceptions;
     private int pendingExportSkippedLegacy;
@@ -76,6 +77,7 @@ final class PasswordImportExportDialogs {
     void clearPending() {
         PasswordVaultCrypto.wipe(pendingEncryptedBackup);
         pendingEncryptedBackup = null;
+        pendingExportIsCsv = false;
         pendingExportCount = 0;
         pendingExportExceptions = 0;
         pendingExportSkippedLegacy = 0;
@@ -128,6 +130,151 @@ final class PasswordImportExportDialogs {
             host.untrackDialog(d);
         });
         d.show();
+    }
+
+    // ------------------------------------------------------------------
+    // Export Chooser (Encrypted Backup .sgvault or Plaintext CSV)
+    // ------------------------------------------------------------------
+
+    void showExportChooserDialog() {
+        if (isGone()) return;
+        if (!PasswordAuthHelper.isDeviceSecure(activity)) {
+            Toast.makeText(activity, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
+            return;
+        }
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(activity,
+                activity.getString(R.string.passwords_export_chooser_title)));
+        final TextView msg = BrowserDialogs.glassMessage(activity,
+                activity.getString(R.string.passwords_export_chooser_message));
+        msg.setPadding(0, dp(6), 0, dp(12));
+        content.addView(msg);
+
+        final TextView encryptedBtn = BrowserDialogs.glassButton(activity,
+                activity.getString(R.string.passwords_export_option_encrypted),
+                BrowserDialogs.BTN_PRIMARY);
+        content.addView(encryptedBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView csvBtn = BrowserDialogs.glassButton(activity,
+                activity.getString(R.string.passwords_export_option_csv),
+                BrowserDialogs.BTN_NEUTRAL);
+        final LinearLayout.LayoutParams csvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        csvLp.topMargin = dp(8);
+        content.addView(csvBtn, csvLp);
+
+        final TextView cancel = BrowserDialogs.glassButton(activity,
+                activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);
+        content.addView(BrowserDialogs.glassButtonRow(activity, cancel, null));
+
+        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.92f);
+        cancel.setOnClickListener(v -> d.dismiss());
+        encryptedBtn.setOnClickListener(v -> {
+            d.dismiss();
+            showExportPassphraseDialog();
+        });
+        csvBtn.setOnClickListener(v -> {
+            d.dismiss();
+            showCsvExportWarningDialog();
+        });
+        showTracked(d, null);
+    }
+
+    private void showCsvExportWarningDialog() {
+        if (isGone()) return;
+        final LinearLayout content = BrowserDialogs.glassContent(activity);
+        content.addView(BrowserDialogs.glassTitle(activity,
+                activity.getString(R.string.passwords_export_csv_warning_title)));
+        final TextView msg = BrowserDialogs.glassMessage(activity,
+                activity.getString(R.string.passwords_export_csv_warning_message));
+        msg.setPadding(0, dp(6), 0, dp(10));
+        content.addView(msg);
+
+        final TextView cancel = BrowserDialogs.glassButton(activity,
+                activity.getString(R.string.action_cancel), BrowserDialogs.BTN_NEUTRAL);
+        final TextView confirm = BrowserDialogs.glassButton(activity,
+                activity.getString(R.string.passwords_export_csv_confirm), BrowserDialogs.BTN_DANGER);
+        content.addView(BrowserDialogs.glassButtonRow(activity, cancel, confirm));
+
+        final Dialog d = BrowserDialogs.createGlassDialog(activity, content, true, 0.92f);
+        cancel.setOnClickListener(v -> d.dismiss());
+        confirm.setOnClickListener(v -> {
+            d.dismiss();
+            authenticateAndPrepareCsvExport();
+        });
+        showTracked(d, null);
+    }
+
+    private void authenticateAndPrepareCsvExport() {
+        if (host.isAuthInFlight()) return;
+        final PasswordVaultCrypto.CryptoResult<Cipher> gateRes =
+                repository.getCrypto().initGateCipher();
+        if (!gateRes.isOk() || gateRes.value == null) {
+            Toast.makeText(activity,
+                    PasswordVaultDialogs.statusErrorMessage(activity, gateRes.status),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        host.setAuthInFlight(true);
+        PasswordAuthHelper.authenticateWithCipher(
+                activity,
+                gateRes.value,
+                activity.getString(R.string.passwords_auth_title),
+                activity.getString(R.string.passwords_auth_export_subtitle),
+                this::prepareCsvAndLaunchPicker,
+                () -> host.setAuthInFlight(false));
+    }
+
+    private void prepareCsvAndLaunchPicker(Cipher unlockedCipher) {
+        Toast.makeText(activity, R.string.passwords_export_csv_preparing, Toast.LENGTH_SHORT).show();
+        ioExecutor.execute(() -> {
+            PasswordVaultRepository.ExportBundle bundle = null;
+            try {
+                final PasswordVaultRepository.VaultResult<PasswordVaultRepository.ExportBundle> exp =
+                        repository.exportAllWithGateCipherSync(unlockedCipher);
+                if (!exp.isOk() || exp.value == null) {
+                    activity.runOnUiThread(() -> {
+                        host.setAuthInFlight(false);
+                        if (!isGone()) {
+                            Toast.makeText(activity,
+                                    PasswordVaultDialogs.statusErrorMessage(activity, exp.status),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    return;
+                }
+                bundle = exp.value;
+                final int loginCount = bundle.payload.logins.size();
+                final int skippedLegacy = bundle.skippedLegacy;
+                if (loginCount == 0) {
+                    activity.runOnUiThread(() -> {
+                        host.setAuthInFlight(false);
+                        if (!isGone()) {
+                            Toast.makeText(activity, R.string.passwords_export_csv_empty,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    return;
+                }
+                final byte[] csvBytes = PasswordCsvParser.exportToCsvBytes(bundle.payload);
+                activity.runOnUiThread(() -> {
+                    if (isGone() || !PasswordAuthHelper.isDeviceSecure(activity)) {
+                        host.setAuthInFlight(false);
+                        PasswordVaultCrypto.wipe(csvBytes);
+                        return;
+                    }
+                    clearPending();
+                    pendingEncryptedBackup = csvBytes;
+                    pendingExportIsCsv = true;
+                    pendingExportCount = loginCount;
+                    pendingExportSkippedLegacy = skippedLegacy;
+                    launchCreateFilePicker("text/csv", ".csv", true);
+                });
+            } finally {
+                if (bundle != null) bundle.wipe();
+            }
+        });
     }
 
     // ------------------------------------------------------------------
@@ -313,18 +460,24 @@ final class PasswordImportExportDialogs {
     }
 
     private void launchCreateBackupPicker() {
+        launchCreateFilePicker("application/octet-stream", ".sgvault", false);
+    }
+
+    private void launchCreateFilePicker(String mimeType, String extension, boolean isCsv) {
         final String date = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
         final Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("application/octet-stream");
-        intent.putExtra(Intent.EXTRA_TITLE, "spoongecko-passwords-" + date + ".sgvault");
+        intent.setType(mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, "spoongecko-passwords-" + date + extension);
         try {
             host.setAuthInFlight(true);
             activity.startActivityForResult(intent, REQ_EXPORT_BACKUP);
         } catch (RuntimeException e) {
             host.setAuthInFlight(false);
             clearPending();
-            Toast.makeText(activity, R.string.passwords_export_failed, Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity,
+                    isCsv ? R.string.passwords_export_csv_failed : R.string.passwords_export_failed,
+                    Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -450,15 +603,19 @@ final class PasswordImportExportDialogs {
 
     private void writePendingBackupToUri(Uri uri) {
         final byte[] payloadBytes = pendingEncryptedBackup;
+        final boolean isCsv = pendingExportIsCsv;
         final int exportedLogins = pendingExportCount;
         final int exportedExceptions = pendingExportExceptions;
         final int skippedLegacy = pendingExportSkippedLegacy;
         pendingEncryptedBackup = null;
+        pendingExportIsCsv = false;
         pendingExportCount = 0;
         pendingExportExceptions = 0;
         pendingExportSkippedLegacy = 0;
         if (payloadBytes == null || payloadBytes.length == 0) {
-            Toast.makeText(activity, R.string.passwords_export_failed, Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity,
+                    isCsv ? R.string.passwords_export_csv_failed : R.string.passwords_export_failed,
+                    Toast.LENGTH_SHORT).show();
             return;
         }
         ioExecutor.execute(() -> {
@@ -477,7 +634,19 @@ final class PasswordImportExportDialogs {
             activity.runOnUiThread(() -> {
                 if (isGone()) return;
                 if (!success) {
-                    Toast.makeText(activity, R.string.passwords_export_failed, Toast.LENGTH_LONG).show();
+                    Toast.makeText(activity,
+                            isCsv ? R.string.passwords_export_csv_failed : R.string.passwords_export_failed,
+                            Toast.LENGTH_LONG).show();
+                } else if (isCsv && skippedLegacy > 0) {
+                    Toast.makeText(activity,
+                            activity.getString(R.string.passwords_export_csv_done_skipped,
+                                    exportedLogins, skippedLegacy),
+                            Toast.LENGTH_LONG).show();
+                } else if (isCsv) {
+                    Toast.makeText(activity,
+                            activity.getString(R.string.passwords_export_csv_done,
+                                    exportedLogins),
+                            Toast.LENGTH_LONG).show();
                 } else if (skippedLegacy > 0) {
                     Toast.makeText(activity,
                             activity.getString(R.string.passwords_export_done_skipped,

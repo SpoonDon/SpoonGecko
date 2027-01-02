@@ -377,6 +377,42 @@ public class PasswordImportExportTest {
                 padded.toString().getBytes(StandardCharsets.UTF_8)));
     }
 
+    @Test
+    public void csv_exportRoundTripsFirefoxChromeFormat() {
+        final PasswordBackupCrypto.BackupPayload payload = new PasswordBackupCrypto.BackupPayload(
+                Arrays.asList(
+                        new PasswordBackupCrypto.BackupEntry(
+                                "https://example.com", "https://sso.example.com", "corp",
+                                "alice,dev", "=p\"a,ss\nline2 🔑".toCharArray(),
+                                1000L, 3000L, 2000L, 4),
+                        new PasswordBackupCrypto.BackupEntry(
+                                "http://localhost:8080", "", "",
+                                "", " leadingAndTrailing ".toCharArray(),
+                                10L, 20L, 0L, 0)),
+                Collections.emptyList(),
+                9999L);
+
+        final byte[] csvBytes = PasswordCsvParser.exportToCsvBytes(payload);
+        final String csvText = new String(csvBytes, StandardCharsets.UTF_8);
+        assertTrue(csvText.startsWith(
+                "name,url,username,password,httpRealm,formActionOrigin,timeCreated,timeLastUsed,timePasswordChanged\n"));
+        assertTrue(csvText.contains("example.com,https://example.com,\"alice,dev\",\"=p\"\"a,ss\nline2 🔑\",corp,https://sso.example.com,1000,2000,3000\n"));
+
+        final PasswordCsvParser.ParseResult reimported = PasswordCsvParser.parseBytes(csvBytes);
+        assertEquals(PasswordCsvParser.ParseStatus.OK, reimported.status);
+        assertEquals(2, reimported.entries.size());
+        assertEquals("https://example.com", reimported.entries.get(0).origin);
+        assertEquals("alice,dev", reimported.entries.get(0).username);
+        assertArrayEquals("=p\"a,ss\nline2 🔑".toCharArray(), reimported.entries.get(0).password);
+        assertEquals("corp", reimported.entries.get(0).httpRealm);
+        assertEquals("https://sso.example.com", reimported.entries.get(0).formActionOrigin);
+        assertEquals("", reimported.entries.get(1).username);
+        assertArrayEquals(" leadingAndTrailing ".toCharArray(), reimported.entries.get(1).password);
+
+        reimported.wipe();
+        payload.wipe();
+    }
+
     private static final class DirectExecutor extends AbstractExecutorService {
         @Override public void shutdown() {}
         @Override public List<Runnable> shutdownNow() { return Collections.emptyList(); }
