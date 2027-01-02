@@ -10,11 +10,13 @@ import android.security.keystore.UserNotAuthenticatedException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.InvalidKeyException;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.UnrecoverableKeyException;
 import java.security.spec.MGF1ParameterSpec;
 import java.util.Arrays;
 
@@ -30,27 +32,31 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * Hardware-backed Android Keystore encryption layer for the password vault.
  *
- * Uses v2 asymmetric hybrid encryption so saving works without prompting for screen unlock,
- * while decrypting always requires per-operation hardware-backed authentication:
- * - Saving (v2): generates a random 256-bit AES DEK per entry, encrypts the password with
- *   AES-256-GCM + AAD (origin, httpRealm, username, version), wraps the DEK using the
- *   AndroidKeyStore RSA-2048 public key (RSA/ECB/OAEPWithSHA-256AndMGF1Padding), and wipes
- *   the DEK immediately. Public-key wrapping needs no user authentication.
- * - Decrypting (v2): requires the RSA-2048 private key unlocked via BiometricPrompt.CryptoObject
- *   (timeout = 0, per-operation auth) to unwrap the DEK before AES-GCM verification.
- * - Legacy (v1): read-only decryption support for entries created before v2.
- * - Vault gate key: AES-256-GCM key used to cryptographically verify PasswordsActivity unlock.
- * - Devices without a screen lock always fail closed (DEVICE_NOT_SECURE).
+ * Uses v3 hybrid encryption so saved logins survive screen-lock method changes or disabling
+ * and re-enabling the lock screen, while STILL failing closed whenever no screen lock is set
+ * and STILL gating all viewing, autofilling, and managing behind a hardware-backed
+ * {@link android.hardware.biometrics.BiometricPrompt.CryptoObject} check:
+ * - Vault data key (v3): RSA-2048 OAEP keypair in AndroidKeyStore created without
+ *   {@code setUserAuthenticationRequired(true)}, because Android permanently destroys
+ *   auth-bound keys whenever the device lock screen is disabled. Its private key never
+ *   leaves AndroidKeyStore.
+ * - Gate key: AES-256-GCM auth-bound key (timeout = 0, {@code setInvalidatedByBiometricEnrollment(false)})
+ *   used with BiometricPrompt.CryptoObject to cryptographically verify screen unlock on
+ *   every vault open, reveal, copy, edit, and autofill. Because it holds no user data, it
+ *   regenerates cleanly whenever the lock screen is changed or re-enabled.
+ * - Legacy (v1, v2): read-only decryption support for entries saved before v3.
  */
 final class PasswordVaultCrypto {
 
     static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     static final String KEY_ALIAS_V1 = "spoongecko_password_vault_v1";
     static final String KEY_ALIAS_V2 = "spoongecko_password_vault_v2";
+    static final String KEY_ALIAS_V3 = "spoongecko_password_vault_v3";
     static final String GATE_KEY_ALIAS = "spoongecko_vault_gate_v1";
 
     static final byte ENVELOPE_VERSION_V1 = 1;
     static final byte ENVELOPE_VERSION_V2 = 2;
+    static final byte ENVELOPE_VERSION_V3 = 3;
 
     static final int DEK_BYTES = 32;
     static final int GCM_TAG_BITS = 128;
@@ -119,13 +125,13 @@ final class PasswordVaultCrypto {
     /** Pluggable backend allowing unit tests to verify envelope & AAD logic without TEE hardware. */
     interface CipherBackend {
         boolean isDeviceSecure();
-        /** Wraps a random per-entry DEK with the v2 public key (no user auth required). */
+        /** Wraps a random per-entry DEK with the v3 public key (no user auth required). */
         byte[] wrapDek(byte[] dekBytes) throws GeneralSecurityException;
-        /** Initializes a hardware-bound DECRYPT cipher for BiometricPrompt.CryptoObject. */
+        /** Initializes a DECRYPT cipher for v1, v2, or v3 envelopes. */
         Cipher initDecryptCipher(byte envelopeVersion, byte[] iv) throws GeneralSecurityException;
         /** Initializes an auth-bound AES-GCM ENCRYPT cipher for the vault unlock gate. */
         Cipher initGateCipher() throws GeneralSecurityException;
-        /** Deletes v1, v2, and gate keys from the keystore. */
+        /** Deletes v1, v2, v3, and gate keys from the keystore. */
         void deleteKey() throws GeneralSecurityException;
     }
 
@@ -144,6 +150,16 @@ final class PasswordVaultCrypto {
         return backend.isDeviceSecure();
     }
 
+    /**
+     * True for legacy v1/v2 envelopes whose Keystore keys were directly auth-bound and therefore
+     * must be passed straight into BiometricPrompt.CryptoObject. False for v3 envelopes, which
+     * authenticate via the ephemeral regenerable gate key first.
+     */
+    static boolean requiresLegacyDirectCipher(byte[] envelope) {
+        if (envelope == null || envelope.length == 0) return false;
+        return envelope[0] == ENVELOPE_VERSION_V1 || envelope[0] == ENVELOPE_VERSION_V2;
+    }
+
     /** Builds the authenticated additional data binding a ciphertext blob to its owning row. */
     static byte[] buildAad(String origin, String httpRealm, String username, byte version) {
         final String safeOrigin = origin == null ? "" : origin;
@@ -153,17 +169,18 @@ final class PasswordVaultCrypto {
                 .getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Packs a v2 hybrid envelope: [2][dekLenHi][dekLenLo][wrappedDek][ivLen][iv][ciphertext]. */
-    static byte[] packV2Envelope(byte[] wrappedDek, byte[] iv, byte[] ciphertext) {
-        if (wrappedDek == null || wrappedDek.length == 0 || wrappedDek.length > MAX_WRAPPED_DEK_BYTES
+    /** Packs a hybrid envelope (v2 or v3): [ver][dekLenHi][dekLenLo][wrappedDek][ivLen][iv][ciphertext]. */
+    static byte[] packHybridEnvelope(byte version, byte[] wrappedDek, byte[] iv, byte[] ciphertext) {
+        if ((version != ENVELOPE_VERSION_V2 && version != ENVELOPE_VERSION_V3)
+                || wrappedDek == null || wrappedDek.length == 0 || wrappedDek.length > MAX_WRAPPED_DEK_BYTES
                 || iv == null || iv.length < MIN_IV_BYTES || iv.length > MAX_IV_BYTES
                 || ciphertext == null || ciphertext.length < (GCM_TAG_BITS / 8)) {
-            throw new IllegalArgumentException("Invalid v2 envelope payload");
+            throw new IllegalArgumentException("Invalid hybrid envelope payload");
         }
         final int total = 1 + 2 + wrappedDek.length + 1 + iv.length + ciphertext.length;
         final byte[] out = new byte[total];
         int p = 0;
-        out[p++] = ENVELOPE_VERSION_V2;
+        out[p++] = version;
         out[p++] = (byte) ((wrappedDek.length >>> 8) & 0xFF);
         out[p++] = (byte) (wrappedDek.length & 0xFF);
         System.arraycopy(wrappedDek, 0, out, p, wrappedDek.length);
@@ -189,7 +206,7 @@ final class PasswordVaultCrypto {
         return out;
     }
 
-    /** Unpacks and validates a v1 or v2 envelope BLOB; returns null when malformed. */
+    /** Unpacks and validates a v1, v2, or v3 envelope BLOB; returns null when malformed. */
     static EnvelopeParts unpackEnvelope(byte[] envelope) {
         if (envelope == null || envelope.length < 2) return null;
         final byte version = envelope[0];
@@ -203,7 +220,7 @@ final class PasswordVaultCrypto {
             final byte[] ciphertext = Arrays.copyOfRange(envelope, 2 + ivLen, envelope.length);
             return new EnvelopeParts(ENVELOPE_VERSION_V1, null, iv, ciphertext);
         }
-        if (version == ENVELOPE_VERSION_V2) {
+        if (version == ENVELOPE_VERSION_V2 || version == ENVELOPE_VERSION_V3) {
             if (envelope.length < 4 + MIN_IV_BYTES + (GCM_TAG_BITS / 8)) return null;
             final int wrappedLen = ((envelope[1] & 0xFF) << 8) | (envelope[2] & 0xFF);
             if (wrappedLen <= 0 || wrappedLen > MAX_WRAPPED_DEK_BYTES) return null;
@@ -219,14 +236,16 @@ final class PasswordVaultCrypto {
             final byte[] wrappedDek = Arrays.copyOfRange(envelope, 3, ivLenIdx);
             final byte[] iv = Arrays.copyOfRange(envelope, ivStart, cipherStart);
             final byte[] ciphertext = Arrays.copyOfRange(envelope, cipherStart, envelope.length);
-            return new EnvelopeParts(ENVELOPE_VERSION_V2, wrappedDek, iv, ciphertext);
+            return new EnvelopeParts(version, wrappedDek, iv, ciphertext);
         }
         return null;
     }
 
     /**
-     * Encrypts a password without requiring screen unlock using v2 hybrid encryption:
-     * random per-entry AES-256-GCM DEK wrapped by the AndroidKeyStore RSA-2048 public key.
+     * Encrypts a password without requiring screen unlock using v3 hybrid encryption:
+     * random per-entry AES-256-GCM DEK wrapped by the AndroidKeyStore RSA-2048 public key
+     * (survives lock-screen changes and disable/re-enable while still requiring screen lock
+     * presence via {@link #isDeviceSecure()}).
      */
     CryptoResult<byte[]> encryptPassword(String origin, String httpRealm, String username,
                                          char[] password) {
@@ -237,7 +256,7 @@ final class PasswordVaultCrypto {
             return CryptoResult.fail(VaultStatus.INVALID_INPUT);
         }
         final byte[] plaintext = toUtf8Bytes(password);
-        final byte[] aad = buildAad(origin, httpRealm, username, ENVELOPE_VERSION_V2);
+        final byte[] aad = buildAad(origin, httpRealm, username, ENVELOPE_VERSION_V3);
         final byte[] dek = new byte[DEK_BYTES];
         final byte[] iv = new byte[GCM_IV_BYTES];
         byte[] wrappedDek = null;
@@ -255,7 +274,7 @@ final class PasswordVaultCrypto {
             if (wrappedDek == null || wrappedDek.length == 0) {
                 return CryptoResult.fail(VaultStatus.ERROR);
             }
-            return CryptoResult.ok(packV2Envelope(wrappedDek, iv, ciphertext));
+            return CryptoResult.ok(packHybridEnvelope(ENVELOPE_VERSION_V3, wrappedDek, iv, ciphertext));
         } catch (KeyPermanentlyInvalidatedException e) {
             return CryptoResult.fail(VaultStatus.KEY_INVALIDATED);
         } catch (GeneralSecurityException | IllegalArgumentException e) {
@@ -270,7 +289,7 @@ final class PasswordVaultCrypto {
         }
     }
 
-    /** Initializes a hardware-bound DECRYPT cipher for BiometricPrompt.CryptoObject. */
+    /** Initializes a DECRYPT cipher for the given v1, v2, or v3 envelope. */
     CryptoResult<Cipher> initDecryptCipher(byte[] envelope) {
         if (!backend.isDeviceSecure()) {
             return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
@@ -294,14 +313,14 @@ final class PasswordVaultCrypto {
         }
     }
 
-    /** Decrypts a v1 or v2 password envelope using the unlocked Cipher from BiometricPrompt. */
-    CryptoResult<char[]> decryptWithCipher(Cipher authenticatedCipher,
+    /** Decrypts a v1, v2, or v3 password envelope using an initialized decrypt Cipher. */
+    CryptoResult<char[]> decryptWithCipher(Cipher decryptCipher,
                                            String origin, String httpRealm, String username,
                                            byte[] envelope) {
         if (!backend.isDeviceSecure()) {
             return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
         }
-        if (authenticatedCipher == null || origin == null || origin.isEmpty()) {
+        if (decryptCipher == null || origin == null || origin.isEmpty()) {
             return CryptoResult.fail(VaultStatus.INVALID_INPUT);
         }
         final EnvelopeParts parts = unpackEnvelope(envelope);
@@ -312,8 +331,8 @@ final class PasswordVaultCrypto {
         byte[] dek = null;
         byte[] plaintext = null;
         try {
-            if (parts.version == ENVELOPE_VERSION_V2) {
-                dek = authenticatedCipher.doFinal(parts.wrappedDek);
+            if (parts.version == ENVELOPE_VERSION_V2 || parts.version == ENVELOPE_VERSION_V3) {
+                dek = decryptCipher.doFinal(parts.wrappedDek);
                 if (dek == null || dek.length != DEK_BYTES) {
                     return CryptoResult.fail(VaultStatus.TAMPERED);
                 }
@@ -323,8 +342,8 @@ final class PasswordVaultCrypto {
                 aes.updateAAD(aad);
                 plaintext = aes.doFinal(parts.ciphertext);
             } else {
-                authenticatedCipher.updateAAD(aad);
-                plaintext = authenticatedCipher.doFinal(parts.ciphertext);
+                decryptCipher.updateAAD(aad);
+                plaintext = decryptCipher.doFinal(parts.ciphertext);
             }
             if (plaintext == null) return CryptoResult.fail(VaultStatus.TAMPERED);
             return CryptoResult.ok(fromUtf8Bytes(plaintext));
@@ -346,7 +365,7 @@ final class PasswordVaultCrypto {
         }
     }
 
-    /** Initializes an auth-bound AES-256-GCM cipher to gate opening PasswordsActivity. */
+    /** Initializes an auth-bound AES-256-GCM cipher to gate vault access and v3 decryption. */
     CryptoResult<Cipher> initGateCipher() {
         if (!backend.isDeviceSecure()) {
             return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
@@ -439,7 +458,7 @@ final class PasswordVaultCrypto {
 
         @Override
         public byte[] wrapDek(byte[] dekBytes) throws GeneralSecurityException {
-            final PublicKey publicKey = getOrCreateV2PublicKey();
+            final PublicKey publicKey = getOrCreateV3PublicKey();
             final Cipher rsa = Cipher.getInstance(RSA_OAEP_TRANSFORMATION);
             rsa.init(Cipher.ENCRYPT_MODE, publicKey, OAEP_SPEC);
             return rsa.doFinal(dekBytes);
@@ -458,9 +477,18 @@ final class PasswordVaultCrypto {
                 return aes;
             }
             if (envelopeVersion == ENVELOPE_VERSION_V2) {
-                final PrivateKey privateKey = getExistingV2PrivateKey();
+                final PrivateKey privateKey = getExistingPrivateKey(KEY_ALIAS_V2);
                 if (privateKey == null) {
-                    throw new KeyPermanentlyInvalidatedException("Vault v2 private key missing");
+                    throw new KeyPermanentlyInvalidatedException("Legacy v2 vault key missing");
+                }
+                final Cipher rsa = Cipher.getInstance(RSA_OAEP_TRANSFORMATION);
+                rsa.init(Cipher.DECRYPT_MODE, privateKey, OAEP_SPEC);
+                return rsa;
+            }
+            if (envelopeVersion == ENVELOPE_VERSION_V3) {
+                final PrivateKey privateKey = getExistingPrivateKey(KEY_ALIAS_V3);
+                if (privateKey == null) {
+                    throw new KeyPermanentlyInvalidatedException("Vault v3 private key missing");
                 }
                 final Cipher rsa = Cipher.getInstance(RSA_OAEP_TRANSFORMATION);
                 rsa.init(Cipher.DECRYPT_MODE, privateKey, OAEP_SPEC);
@@ -475,8 +503,8 @@ final class PasswordVaultCrypto {
             try {
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateGateKey());
                 return cipher;
-            } catch (KeyPermanentlyInvalidatedException e) {
-                // Gate key protects no stored data; regenerate cleanly after biometric enrollment changes.
+            } catch (UnrecoverableKeyException | InvalidKeyException e) {
+                // Gate key holds no user data; regenerate cleanly after any lock-screen or biometric change.
                 deleteAlias(GATE_KEY_ALIAS);
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateGateKey());
                 return cipher;
@@ -485,6 +513,7 @@ final class PasswordVaultCrypto {
 
         @Override
         public void deleteKey() throws GeneralSecurityException {
+            deleteAlias(KEY_ALIAS_V3);
             deleteAlias(KEY_ALIAS_V2);
             deleteAlias(KEY_ALIAS_V1);
             deleteAlias(GATE_KEY_ALIAS);
@@ -516,40 +545,46 @@ final class PasswordVaultCrypto {
             return null;
         }
 
-        private PublicKey getOrCreateV2PublicKey() throws GeneralSecurityException {
+        private PrivateKey getExistingPrivateKey(String alias) throws GeneralSecurityException {
             final KeyStore ks = loadKeyStore();
-            if (ks.containsAlias(KEY_ALIAS_V2)) {
-                final java.security.cert.Certificate cert = ks.getCertificate(KEY_ALIAS_V2);
-                if (cert != null && cert.getPublicKey() != null) {
-                    return cert.getPublicKey();
-                }
-            }
-            final KeyPairGenerator gen = KeyPairGenerator.getInstance(
-                    KeyProperties.KEY_ALGORITHM_RSA, KEYSTORE_PROVIDER);
-            final KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(
-                    KEY_ALIAS_V2,
-                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
-                    .setKeySize(2048)
-                    .setUserAuthenticationRequired(true);
-            applyPerOperationAuth(spec);
-            gen.initialize(spec.build());
-            return gen.generateKeyPair().getPublic();
-        }
-
-        private PrivateKey getExistingV2PrivateKey() throws GeneralSecurityException {
-            final KeyStore ks = loadKeyStore();
-            final KeyStore.Entry entry = ks.getEntry(KEY_ALIAS_V2, null);
+            final KeyStore.Entry entry = ks.getEntry(alias, null);
             if (entry instanceof KeyStore.PrivateKeyEntry) {
                 return ((KeyStore.PrivateKeyEntry) entry).getPrivateKey();
             }
             return null;
         }
 
+        private PublicKey getOrCreateV3PublicKey() throws GeneralSecurityException {
+            final KeyStore ks = loadKeyStore();
+            if (ks.containsAlias(KEY_ALIAS_V3)) {
+                final java.security.cert.Certificate cert = ks.getCertificate(KEY_ALIAS_V3);
+                if (cert != null && cert.getPublicKey() != null) {
+                    return cert.getPublicKey();
+                }
+            }
+            // Intentionally NOT auth-bound so Android does not destroy saved passwords when the
+            // user changes, removes, or re-enables their screen lock. Access is still gated by
+            // isDeviceSecure() and the regenerable auth-bound GATE_KEY_ALIAS CryptoObject check.
+            final KeyPairGenerator gen = KeyPairGenerator.getInstance(
+                    KeyProperties.KEY_ALGORITHM_RSA, KEYSTORE_PROVIDER);
+            final KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                    KEY_ALIAS_V3,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                    .setKeySize(2048)
+                    .build();
+            gen.initialize(spec);
+            return gen.generateKeyPair().getPublic();
+        }
+
         private SecretKey getOrCreateGateKey() throws GeneralSecurityException {
-            final SecretKey existing = getExistingSecretKey(GATE_KEY_ALIAS);
-            if (existing != null) return existing;
+            try {
+                final SecretKey existing = getExistingSecretKey(GATE_KEY_ALIAS);
+                if (existing != null) return existing;
+            } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException e) {
+                deleteAlias(GATE_KEY_ALIAS);
+            }
             final KeyGenerator gen = KeyGenerator.getInstance(
                     KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
             final KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(
@@ -559,19 +594,16 @@ final class PasswordVaultCrypto {
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
                     .setRandomizedEncryptionRequired(true)
-                    .setUserAuthenticationRequired(true);
-            applyPerOperationAuth(spec);
-            gen.init(spec.build());
-            return gen.generateKey();
-        }
-
-        private static void applyPerOperationAuth(KeyGenParameterSpec.Builder spec) {
+                    .setUserAuthenticationRequired(true)
+                    .setInvalidatedByBiometricEnrollment(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 // timeout = 0 requires per-operation CryptoObject authentication.
                 spec.setUserAuthenticationParameters(
                         0,
                         KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL);
             }
+            gen.init(spec.build());
+            return gen.generateKey();
         }
     }
 }

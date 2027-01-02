@@ -80,14 +80,17 @@ final class PasswordVaultRepository {
         }
     }
 
-    /** Holds a row's metadata + ciphertext + initialized DECRYPT Cipher for BiometricPrompt. */
+    /** Holds a row's metadata + ciphertext + initialized CryptoObject Cipher for BiometricPrompt. */
     static final class DecryptRequest {
         final LoginEntity row;
         final Cipher cipher;
+        /** True for v3 entries (gate key verified via CryptoObject before unwrapping v3 DEK). */
+        final boolean useGateAuth;
 
-        DecryptRequest(LoginEntity row, Cipher cipher) {
+        DecryptRequest(LoginEntity row, Cipher cipher, boolean useGateAuth) {
             this.row = row;
             this.cipher = cipher;
+            this.useGateAuth = useGateAuth;
         }
     }
 
@@ -139,15 +142,57 @@ final class PasswordVaultRepository {
 
     @WorkerThread
     VaultResult<DecryptRequest> prepareDecryptCipherSync(long id) {
+        if (!crypto.isDeviceSecure()) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE);
+        }
         final LoginEntity row = dao.findById(id);
         if (row == null) {
             return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
         }
-        final PasswordVaultCrypto.CryptoResult<Cipher> res =
-                crypto.initDecryptCipher(row.passwordCiphertext);
-        return res.isOk()
-                ? VaultResult.ok(new DecryptRequest(row, res.value))
-                : VaultResult.fail(res.status);
+        if (PasswordVaultCrypto.requiresLegacyDirectCipher(row.passwordCiphertext)) {
+            final PasswordVaultCrypto.CryptoResult<Cipher> res =
+                    crypto.initDecryptCipher(row.passwordCiphertext);
+            return res.isOk()
+                    ? VaultResult.ok(new DecryptRequest(row, res.value, false))
+                    : VaultResult.fail(res.status);
+        }
+        final PasswordVaultCrypto.CryptoResult<Cipher> gateRes = crypto.initGateCipher();
+        return gateRes.isOk()
+                ? VaultResult.ok(new DecryptRequest(row, gateRes.value, true))
+                : VaultResult.fail(gateRes.status);
+    }
+
+    void finishDecryptWithAuthCipherAsync(Cipher authenticatedCipher, DecryptRequest request,
+                                          Callback<DecryptedLogin> callback) {
+        executor.execute(() -> {
+            final VaultResult<DecryptedLogin> res =
+                    finishDecryptWithAuthCipherSync(authenticatedCipher, request);
+            if (callback != null) callback.onComplete(res);
+        });
+    }
+
+    @WorkerThread
+    VaultResult<DecryptedLogin> finishDecryptWithAuthCipherSync(
+            Cipher authenticatedCipher, DecryptRequest request) {
+        if (request == null || request.row == null || authenticatedCipher == null) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        if (!crypto.isDeviceSecure()) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE);
+        }
+        if (!request.useGateAuth) {
+            return decryptWithCipherSync(authenticatedCipher, request.row);
+        }
+        // Cryptographically verify the unlocked BiometricPrompt.CryptoObject gate cipher first.
+        if (!crypto.verifyGateCipher(authenticatedCipher)) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.AUTH_REQUIRED);
+        }
+        final PasswordVaultCrypto.CryptoResult<Cipher> decCipherRes =
+                crypto.initDecryptCipher(request.row.passwordCiphertext);
+        if (!decCipherRes.isOk() || decCipherRes.value == null) {
+            return VaultResult.fail(decCipherRes.status);
+        }
+        return decryptWithCipherSync(decCipherRes.value, request.row);
     }
 
     void decryptWithCipherAsync(Cipher authenticatedCipher, LoginEntity row,

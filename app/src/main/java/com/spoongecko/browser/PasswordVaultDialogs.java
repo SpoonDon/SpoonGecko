@@ -451,8 +451,8 @@ final class PasswordVaultDialogs {
                     activity.getString(subtitleRes),
                     unlockedCipher -> {
                         host.setAuthInFlight(false);
-                        repository.decryptWithCipherAsync(
-                                unlockedCipher, req.row,
+                        repository.finishDecryptWithAuthCipherAsync(
+                                unlockedCipher, req,
                                 res -> activity.runOnUiThread(() -> {
                                     if (isGone()) {
                                         if (res.isOk() && res.value != null) res.value.wipe();

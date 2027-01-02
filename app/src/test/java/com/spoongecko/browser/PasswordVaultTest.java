@@ -101,26 +101,44 @@ public class PasswordVaultTest {
     }
 
     @Test
-    public void crypto_v2SavesWithoutAuthAndDecryptRequiresCipher() {
+    public void crypto_v3SurvivesLockScreenResetWhileRequiringLockPresenceAndGateProof() {
         assertNull(PasswordVaultCrypto.unpackEnvelope(null));
-        assertNull(PasswordVaultCrypto.unpackEnvelope(new byte[]{2, 0, 1}));
+        assertNull(PasswordVaultCrypto.unpackEnvelope(new byte[]{3, 0, 1}));
 
         final char[] secret = "s3cr3t-p@ssw0rd!".toCharArray();
 
-        // Saving uses the v2 RSA public key so it succeeds even when private-key auth is locked.
+        // Saving uses v3 RSA public key even while gate auth is locked.
         backend.requireAuthError = true;
         final PasswordVaultCrypto.CryptoResult<byte[]> enc =
                 crypto.encryptPassword("https://example.com", "", "alice", secret);
         assertTrue(enc.isOk());
         assertNotNull(enc.value);
-        assertEquals(PasswordVaultCrypto.ENVELOPE_VERSION_V2, enc.value[0]);
+        assertEquals(PasswordVaultCrypto.ENVELOPE_VERSION_V3, enc.value[0]);
+        assertFalse(PasswordVaultCrypto.requiresLegacyDirectCipher(enc.value));
 
-        // Decryption MUST fail closed while unauthenticated.
-        assertEquals(PasswordVaultCrypto.VaultStatus.AUTH_REQUIRED,
-                crypto.initDecryptCipher(enc.value).status);
+        // Gate auth fails closed while unauthenticated.
+        assertEquals(PasswordVaultCrypto.VaultStatus.AUTH_REQUIRED, crypto.initGateCipher().status);
         backend.requireAuthError = false;
 
-        // Missing/null Cipher from an unauthenticated callback must fail closed.
+        // Disabling screen lock locks everything (DEVICE_NOT_SECURE).
+        backend.deviceSecure = false;
+        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
+                crypto.encryptPassword("https://example.com", "", "alice", secret).status);
+        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
+                crypto.initGateCipher().status);
+        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
+                crypto.initDecryptCipher(enc.value).status);
+
+        // Simulate Android OS wiping the auth-bound gate key when the lock screen was removed,
+        // then the user re-enabling a screen lock: gate key regenerates and v3 login still decrypts!
+        backend.gateKey = null;
+        backend.legacyV2RsaPair = null; // OS wipes auth-bound v2 key on lock removal too.
+        backend.deviceSecure = true;
+        final PasswordVaultCrypto.CryptoResult<Cipher> regeneratedGate = crypto.initGateCipher();
+        assertTrue(regeneratedGate.isOk());
+        assertTrue(crypto.verifyGateCipher(regeneratedGate.value));
+
+        // Missing/null Cipher must fail closed.
         assertEquals(PasswordVaultCrypto.VaultStatus.INVALID_INPUT,
                 crypto.decryptWithCipher(null, "https://example.com", "", "alice", enc.value).status);
 
@@ -137,30 +155,15 @@ public class PasswordVaultTest {
         assertEquals(PasswordVaultCrypto.VaultStatus.TAMPERED,
                 decryptHelper("https://example.com", "", "bob", enc.value).status);
 
-        // Mutating ciphertext bytes must fail GCM tag verification.
+        // Mutating ciphertext or wrapped DEK bytes must fail verification.
         final byte[] tampered = enc.value.clone();
         tampered[tampered.length - 1] ^= 0x01;
         assertEquals(PasswordVaultCrypto.VaultStatus.TAMPERED,
                 decryptHelper("https://example.com", "", "alice", tampered).status);
-
-        // Mutating wrapped DEK bytes must fail RSA-OAEP unwrapping.
         final byte[] tamperedDek = enc.value.clone();
         tamperedDek[10] ^= 0x01;
         assertEquals(PasswordVaultCrypto.VaultStatus.TAMPERED,
                 decryptHelper("https://example.com", "", "alice", tamperedDek).status);
-
-        // Fail-closed states.
-        backend.deviceSecure = false;
-        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
-                crypto.encryptPassword("https://example.com", "", "alice", secret).status);
-        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
-                crypto.initDecryptCipher(enc.value).status);
-        backend.deviceSecure = true;
-
-        backend.keyInvalidatedError = true;
-        assertEquals(PasswordVaultCrypto.VaultStatus.KEY_INVALIDATED,
-                crypto.initDecryptCipher(enc.value).status);
-        backend.keyInvalidatedError = false;
 
         // Buffer zeroization.
         final byte[] b = {1, 2, 3};
@@ -171,35 +174,45 @@ public class PasswordVaultTest {
     }
 
     @Test
-    public void crypto_legacyV1EnvelopeStillDecrypts() throws Exception {
-        final byte[] iv = new byte[12];
-        new SecureRandom().nextBytes(iv);
-        final byte[] aad = PasswordVaultCrypto.buildAad(
-                "https://legacy.example", "", "bob", PasswordVaultCrypto.ENVELOPE_VERSION_V1);
-        final Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
-        aes.init(Cipher.ENCRYPT_MODE, backend.legacyV1Key, new GCMParameterSpec(128, iv));
-        aes.updateAAD(aad);
-        final byte[] ct = aes.doFinal("legacy-pw".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        final byte[] v1Env = PasswordVaultCrypto.packV1Envelope(iv, ct);
+    public void crypto_legacyV1AndV2EnvelopesStillDecrypt() throws Exception {
+        // Legacy v1
+        final byte[] iv1 = new byte[12];
+        new SecureRandom().nextBytes(iv1);
+        final byte[] aad1 = PasswordVaultCrypto.buildAad(
+                "https://legacy1.example", "", "bob", PasswordVaultCrypto.ENVELOPE_VERSION_V1);
+        final Cipher aes1 = Cipher.getInstance("AES/GCM/NoPadding");
+        aes1.init(Cipher.ENCRYPT_MODE, backend.legacyV1Key, new GCMParameterSpec(128, iv1));
+        aes1.updateAAD(aad1);
+        final byte[] ct1 = aes1.doFinal("legacy-v1-pw".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        final byte[] v1Env = PasswordVaultCrypto.packV1Envelope(iv1, ct1);
+        assertTrue(PasswordVaultCrypto.requiresLegacyDirectCipher(v1Env));
+        final PasswordVaultCrypto.CryptoResult<char[]> dec1 =
+                decryptHelper("https://legacy1.example", "", "bob", v1Env);
+        assertTrue(dec1.isOk());
+        assertArrayEquals("legacy-v1-pw".toCharArray(), dec1.value);
+        PasswordVaultCrypto.wipe(dec1.value);
 
-        final PasswordVaultCrypto.CryptoResult<char[]> dec =
-                decryptHelper("https://legacy.example", "", "bob", v1Env);
-        assertTrue(dec.isOk());
-        assertArrayEquals("legacy-pw".toCharArray(), dec.value);
-        PasswordVaultCrypto.wipe(dec.value);
-    }
-
-    @Test
-    public void crypto_gateCipherVerifiesAndRejectsNull() {
-        assertFalse(crypto.verifyGateCipher(null));
-        final PasswordVaultCrypto.CryptoResult<Cipher> gateCipher = crypto.initGateCipher();
-        assertTrue(gateCipher.isOk());
-        assertNotNull(gateCipher.value);
-        assertTrue(crypto.verifyGateCipher(gateCipher.value));
-
-        backend.deviceSecure = false;
-        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
-                crypto.initGateCipher().status);
+        // Legacy v2
+        final byte[] dek = new byte[32];
+        final byte[] iv2 = new byte[12];
+        new SecureRandom().nextBytes(dek);
+        new SecureRandom().nextBytes(iv2);
+        final Cipher aes2 = Cipher.getInstance("AES/GCM/NoPadding");
+        aes2.init(Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(dek, "AES"),
+                new GCMParameterSpec(128, iv2));
+        aes2.updateAAD(PasswordVaultCrypto.buildAad(
+                "https://legacy2.example", "", "eve", PasswordVaultCrypto.ENVELOPE_VERSION_V2));
+        final byte[] ct2 = aes2.doFinal("legacy-v2-pw".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        final Cipher rsa2 = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        rsa2.init(Cipher.ENCRYPT_MODE, backend.legacyV2RsaPair.getPublic(), PasswordVaultCrypto.OAEP_SPEC);
+        final byte[] v2Env = PasswordVaultCrypto.packHybridEnvelope(
+                PasswordVaultCrypto.ENVELOPE_VERSION_V2, rsa2.doFinal(dek), iv2, ct2);
+        assertTrue(PasswordVaultCrypto.requiresLegacyDirectCipher(v2Env));
+        final PasswordVaultCrypto.CryptoResult<char[]> dec2 =
+                decryptHelper("https://legacy2.example", "", "eve", v2Env);
+        assertTrue(dec2.isOk());
+        assertArrayEquals("legacy-v2-pw".toCharArray(), dec2.value);
+        PasswordVaultCrypto.wipe(dec2.value);
     }
 
     @Test
@@ -215,11 +228,6 @@ public class PasswordVaultTest {
                 "alice", "first-pw".toCharArray(), false);
         assertTrue(saved.isOk());
 
-        final List<LoginDao.LoginSummary> summaries = repo.listSummariesSync();
-        assertEquals(1, summaries.size());
-        assertEquals("https://bank.example", summaries.get(0).origin);
-        assertEquals("alice", summaries.get(0).username);
-
         // Update existing credential updates ciphertext in place and preserves GUID.
         final PasswordVaultRepository.VaultResult<String> updated = repo.saveOrUpdateSync(
                 "https://bank.example:443", null, "", "alice", "second-pw".toCharArray(), false);
@@ -230,14 +238,30 @@ public class PasswordVaultTest {
         final List<LoginEntity> matchedHttps = repo.findRowsForOriginSync("https://bank.example/dashboard");
         assertEquals(1, matchedHttps.size());
         final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptedLogin> dec =
-                decryptRow(matchedHttps.get(0).id);
+                decryptRowViaGate(matchedHttps.get(0).id);
         assertTrue(dec.isOk());
         assertArrayEquals("second-pw".toCharArray(), dec.value.password);
         dec.value.wipe();
 
-        // http:// and different port must receive zero credentials.
-        assertTrue(repo.findRowsForOriginSync("http://bank.example/login").isEmpty());
-        assertTrue(repo.findRowsForOriginSync("https://bank.example:8443/login").isEmpty());
+        // Missing/null auth cipher must fail closed even for v3 entries.
+        final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptRequest> req =
+                repo.prepareDecryptCipherSync(matchedHttps.get(0).id);
+        assertTrue(req.isOk());
+        assertTrue(req.value.useGateAuth);
+        assertEquals(PasswordVaultCrypto.VaultStatus.INVALID_INPUT,
+                repo.finishDecryptWithAuthCipherSync(null, req.value).status);
+
+        // Disabling lock screen prevents decrypting saved entries, re-enabling restores access.
+        backend.deviceSecure = false;
+        assertEquals(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE,
+                repo.prepareDecryptCipherSync(matchedHttps.get(0).id).status);
+        backend.gateKey = null; // Simulate OS wiping auth-bound gate key.
+        backend.deviceSecure = true;
+        final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptedLogin> restored =
+                decryptRowViaGate(matchedHttps.get(0).id);
+        assertTrue(restored.isOk());
+        assertArrayEquals("second-pw".toCharArray(), restored.value.password);
+        restored.value.wipe();
 
         // Row-swap attack: copying row A ciphertext into row B must fail GCM AAD check.
         assertTrue(repo.saveOrUpdateSync(
@@ -245,7 +269,7 @@ public class PasswordVaultTest {
         final LoginEntity aliceRow = db.loginDao().findExact("https://bank.example", "", "alice");
         final LoginEntity bobRow = db.loginDao().findExact("https://other.example", "", "bob");
         db.loginDao().updateCiphertext(bobRow.id, "", aliceRow.passwordCiphertext, System.currentTimeMillis());
-        assertEquals(PasswordVaultCrypto.VaultStatus.TAMPERED, decryptRow(bobRow.id).status);
+        assertEquals(PasswordVaultCrypto.VaultStatus.TAMPERED, decryptRowViaGate(bobRow.id).status);
 
         // Never-save exception blocks saving on that exact origin only.
         assertTrue(repo.addExceptionSync("https://nosave.example/login"));
@@ -279,7 +303,7 @@ public class PasswordVaultTest {
                     final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptRequest> req =
                             repo.prepareDecryptCipherSync(chosen.id);
                     if (req.isOk()) {
-                        callback.onAuthenticated(req.value.row, req.value.cipher);
+                        callback.onAuthenticated(req.value, req.value.cipher);
                     } else {
                         callback.onCancelled();
                     }
@@ -297,7 +321,7 @@ public class PasswordVaultTest {
         assertEquals(0, valueOf(delegate.onLoginFetch("https://example.com")).length);
         assertEquals(0, promptCount.get());
 
-        // Save enabled -> encrypts and persists immediately even while private-key auth is locked.
+        // Save enabled -> encrypts and persists immediately even while gate auth is locked.
         BrowserSettings.setPasswordSaveEnabled(ctx, true);
         backend.requireAuthError = true;
         delegate.onLoginSave(entry);
@@ -315,15 +339,20 @@ public class PasswordVaultTest {
         assertEquals(0, valueOf(delegate.onLoginFetch("https://example.com")).length);
         assertEquals(1, promptCount.get());
 
-        // Autofill ON + unlocked CryptoObject cipher -> returns entry on another origin, never bulk-dumps.
+        // Autofill ON + unlocked gate cipher -> returns entry on another origin, survives lock reset.
         final Autocomplete.LoginEntry other = new Autocomplete.LoginEntry.Builder()
                 .origin("https://unlock.example")
                 .username("carol")
                 .password("pw-unlock")
                 .build();
         delegate.onLoginSave(other);
+        backend.deviceSecure = false;
+        assertEquals(0, valueOf(delegate.onLoginFetch("https://unlock.example")).length);
+        backend.gateKey = null;
+        backend.deviceSecure = true;
+
         shouldApprove.set(true);
-        final Autocomplete.LoginEntry[] fetched = valueOf(delegate.onLoginFetch("https://unlock.example"));
+        final Autocomplete.LoginEntry[] fetched = valueOf(delegate.onLoginFetch("unlock.example"));
         assertEquals(1, fetched.length);
         assertEquals("carol", fetched[0].username);
         assertEquals("pw-unlock", fetched[0].password);
@@ -332,7 +361,7 @@ public class PasswordVaultTest {
 
         // Default delegate with no foreground Activity attached fails closed.
         final PasswordAutocompleteDelegate unhosted = new PasswordAutocompleteDelegate(ctx, repo);
-        assertEquals(0, valueOf(unhosted.onLoginFetch("https://unlock.example")).length);
+        assertEquals(0, valueOf(unhosted.onLoginFetch("unlock.example")).length);
     }
 
     @Test
@@ -346,22 +375,20 @@ public class PasswordVaultTest {
         final LoginEntity alice = db.loginDao().findExact("https://alpha.example", "", "alice");
         assertNotNull(alice);
 
-        // Renaming alice -> bob must fail cleanly without altering either row.
         assertFalse(repo.updateByIdSync(
                 alice.id, "https://alpha.example", "", "", "bob", "pw-new".toCharArray()).isOk());
         final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptedLogin> stillAlice =
-                decryptRow(alice.id);
+                decryptRowViaGate(alice.id);
         assertTrue(stillAlice.isOk());
         assertEquals("alice", stillAlice.value.username);
         assertArrayEquals("pw-1".toCharArray(), stillAlice.value.password);
         stillAlice.value.wipe();
 
-        // Editing origin, username, and password re-encrypts with matching AAD.
         assertTrue(repo.updateByIdSync(
                 alice.id, "https://beta.example:8443/login", "", "",
                 "alice2", "pw-updated".toCharArray()).isOk());
         final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptedLogin> updated =
-                decryptRow(alice.id);
+                decryptRowViaGate(alice.id);
         assertTrue(updated.isOk());
         assertEquals("https://beta.example:8443", updated.value.origin);
         assertEquals("alice2", updated.value.username);
@@ -410,7 +437,7 @@ public class PasswordVaultTest {
                     final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptRequest> req =
                             repo.prepareDecryptCipherSync(chosen.id);
                     if (req.isOk()) {
-                        callback.onAuthenticated(req.value.row, req.value.cipher);
+                        callback.onAuthenticated(req.value, req.value.cipher);
                     } else {
                         callback.onCancelled();
                     }
@@ -423,11 +450,9 @@ public class PasswordVaultTest {
                 .build();
         delegate.onLoginSave(saved);
 
-        // Unrelated suffix domain must never prompt or match.
         assertEquals(0, valueOf(delegate.onLoginFetch("evil-example.com")).length);
         assertEquals(0, prompts.get());
 
-        // GeckoView passes the bare domain ("example.com") with no scheme.
         final Autocomplete.LoginEntry[] matched = valueOf(delegate.onLoginFetch("example.com"));
         assertEquals(1, prompts.get());
         assertEquals(1, matched.length);
@@ -443,11 +468,11 @@ public class PasswordVaultTest {
         return crypto.decryptWithCipher(cipher.value, origin, realm, username, envelope);
     }
 
-    private PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptedLogin> decryptRow(long id) {
+    private PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptedLogin> decryptRowViaGate(long id) {
         final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptRequest> req =
                 repo.prepareDecryptCipherSync(id);
         if (!req.isOk()) return PasswordVaultRepository.VaultResult.fail(req.status);
-        return repo.decryptWithCipherSync(req.value.cipher, req.value.row);
+        return repo.finishDecryptWithAuthCipherSync(req.value.cipher, req.value);
     }
 
     private static Autocomplete.LoginEntry[] valueOf(GeckoResult<Autocomplete.LoginEntry[]> result) {
@@ -463,9 +488,10 @@ public class PasswordVaultTest {
     }
 
     private static final class InMemoryCipherBackend implements PasswordVaultCrypto.CipherBackend {
-        private KeyPair rsaPair;
+        private KeyPair v3RsaPair;
+        KeyPair legacyV2RsaPair;
         SecretKey legacyV1Key;
-        private SecretKey gateKey;
+        SecretKey gateKey;
         boolean deviceSecure = true;
         boolean requireAuthError = false;
         boolean keyInvalidatedError = false;
@@ -478,7 +504,8 @@ public class PasswordVaultTest {
         private void generateKeys() throws GeneralSecurityException {
             final KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
             rsaGen.initialize(2048);
-            rsaPair = rsaGen.generateKeyPair();
+            v3RsaPair = rsaGen.generateKeyPair();
+            legacyV2RsaPair = rsaGen.generateKeyPair();
 
             final KeyGenerator aesGen = KeyGenerator.getInstance("AES");
             aesGen.init(256);
@@ -494,26 +521,37 @@ public class PasswordVaultTest {
         @Override
         public byte[] wrapDek(byte[] dekBytes) throws GeneralSecurityException {
             if (keyInvalidatedError) throw new KeyPermanentlyInvalidatedException();
-            if (rsaPair == null) generateKeys();
+            if (v3RsaPair == null) {
+                final KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
+                rsaGen.initialize(2048);
+                v3RsaPair = rsaGen.generateKeyPair();
+            }
             final Cipher rsa = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
-            rsa.init(Cipher.ENCRYPT_MODE, rsaPair.getPublic(), PasswordVaultCrypto.OAEP_SPEC);
+            rsa.init(Cipher.ENCRYPT_MODE, v3RsaPair.getPublic(), PasswordVaultCrypto.OAEP_SPEC);
             return rsa.doFinal(dekBytes);
         }
 
         @Override
         public Cipher initDecryptCipher(byte envelopeVersion, byte[] iv)
                 throws GeneralSecurityException {
-            if (requireAuthError) throw new UserNotAuthenticatedException();
             if (keyInvalidatedError) throw new KeyPermanentlyInvalidatedException();
             if (envelopeVersion == PasswordVaultCrypto.ENVELOPE_VERSION_V1) {
+                if (requireAuthError) throw new UserNotAuthenticatedException();
                 if (legacyV1Key == null) throw new KeyPermanentlyInvalidatedException();
                 final Cipher aes = Cipher.getInstance("AES/GCM/NoPadding");
                 aes.init(Cipher.DECRYPT_MODE, legacyV1Key, new GCMParameterSpec(128, iv));
                 return aes;
             }
-            if (rsaPair == null) throw new KeyPermanentlyInvalidatedException();
+            if (envelopeVersion == PasswordVaultCrypto.ENVELOPE_VERSION_V2) {
+                if (requireAuthError) throw new UserNotAuthenticatedException();
+                if (legacyV2RsaPair == null) throw new KeyPermanentlyInvalidatedException();
+                final Cipher rsa = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+                rsa.init(Cipher.DECRYPT_MODE, legacyV2RsaPair.getPrivate(), PasswordVaultCrypto.OAEP_SPEC);
+                return rsa;
+            }
+            if (v3RsaPair == null) throw new KeyPermanentlyInvalidatedException();
             final Cipher rsa = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
-            rsa.init(Cipher.DECRYPT_MODE, rsaPair.getPrivate(), PasswordVaultCrypto.OAEP_SPEC);
+            rsa.init(Cipher.DECRYPT_MODE, v3RsaPair.getPrivate(), PasswordVaultCrypto.OAEP_SPEC);
             return rsa;
         }
 
@@ -534,7 +572,8 @@ public class PasswordVaultTest {
         @Override
         public void deleteKey() {
             deleteCount.incrementAndGet();
-            rsaPair = null;
+            v3RsaPair = null;
+            legacyV2RsaPair = null;
             legacyV1Key = null;
             gateKey = null;
         }

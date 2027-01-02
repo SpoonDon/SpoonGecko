@@ -41,7 +41,7 @@ import javax.crypto.Cipher;
 final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate {
 
     interface AuthCallback {
-        void onAuthenticated(LoginEntity chosenRow, Cipher unlockedCipher);
+        void onAuthenticated(PasswordVaultRepository.DecryptRequest request, Cipher unlockedCipher);
         void onCancelled();
     }
 
@@ -132,14 +132,14 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
             final List<LoginEntity> candidates = res.value;
             authHost.selectAndAuthenticate(queryKey, candidates, new AuthCallback() {
                 @Override
-                public void onAuthenticated(LoginEntity chosenRow, Cipher unlockedCipher) {
-                    if (chosenRow == null || unlockedCipher == null) {
+                public void onAuthenticated(PasswordVaultRepository.DecryptRequest request, Cipher unlockedCipher) {
+                    if (request == null || request.row == null || unlockedCipher == null) {
                         cancelCooldownUntilMs.put(queryKey, System.currentTimeMillis() + CANCEL_COOLDOWN_MS);
                         authInFlight.set(false);
                         out.complete(EMPTY_LOGINS);
                         return;
                     }
-                    repository.decryptWithCipherAsync(unlockedCipher, chosenRow, decRes -> {
+                    repository.finishDecryptWithAuthCipherAsync(unlockedCipher, request, decRes -> {
                         authInFlight.set(false);
                         if (!decRes.isOk() || decRes.value == null) {
                             out.complete(EMPTY_LOGINS);
@@ -375,7 +375,7 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
                     reqRes.value.cipher,
                     activity.getString(R.string.passwords_auth_title),
                     activity.getString(R.string.passwords_auth_autofill_subtitle, label),
-                    unlockedCipher -> callback.onAuthenticated(reqRes.value.row, unlockedCipher),
+                    unlockedCipher -> callback.onAuthenticated(reqRes.value, unlockedCipher),
                     callback::onCancelled);
         }));
     }
