@@ -2,6 +2,7 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Intent;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -70,6 +71,7 @@ public class PasswordsActivity extends Activity {
 
     private PasswordVaultRepository repository;
     private PasswordVaultDialogs dialogs;
+    private PasswordImportExportDialogs importExportDialogs;
     private final List<TrackedDialog> activeDialogs = new ArrayList<>();
 
     private final List<LoginDao.LoginSummary> allSummaries = new ArrayList<>();
@@ -99,7 +101,7 @@ public class PasswordsActivity extends Activity {
         DialogFit.capContentWidth(findViewById(R.id.passwords_locked_overlay), 520, 16);
 
         repository = PasswordVaultRepository.getInstance(this);
-        dialogs = new PasswordVaultDialogs(this, repository, new PasswordVaultDialogs.Host() {
+        final PasswordVaultDialogs.Host dialogHost = new PasswordVaultDialogs.Host() {
             @Override public void trackDialog(Dialog dialog, Runnable onSensitiveHide) {
                 activeDialogs.add(new TrackedDialog(dialog, onSensitiveHide));
             }
@@ -116,7 +118,9 @@ public class PasswordsActivity extends Activity {
                     applyLockUi();
                 }
             }
-        });
+        };
+        dialogs = new PasswordVaultDialogs(this, repository, dialogHost);
+        importExportDialogs = new PasswordImportExportDialogs(this, repository, dialogHost);
 
         lockedOverlay = findViewById(R.id.passwords_locked_overlay);
         contentContainer = findViewById(R.id.passwords_content);
@@ -152,6 +156,12 @@ public class PasswordsActivity extends Activity {
         });
         findViewById(R.id.btn_passwords_clear_all).setOnClickListener(v -> {
             if (vaultUnlocked) dialogs.showClearVaultDialog();
+        });
+        findViewById(R.id.btn_passwords_import).setOnClickListener(v -> {
+            if (vaultUnlocked) importExportDialogs.showImportDialog();
+        });
+        findViewById(R.id.btn_passwords_export).setOnClickListener(v -> {
+            if (vaultUnlocked) importExportDialogs.showExportPassphraseDialog();
         });
         unlockButton.setOnClickListener(v -> requestVaultUnlock());
         lockedClearButton.setOnClickListener(v -> dialogs.showClearVaultDialog());
@@ -219,8 +229,19 @@ public class PasswordsActivity extends Activity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (importExportDialogs != null) {
+            importExportDialogs.handleActivityResult(requestCode, resultCode, data);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         dismissAllDialogs();
+        if (importExportDialogs != null) {
+            importExportDialogs.shutdown();
+        }
         clearInMemoryLists();
         super.onDestroy();
     }
@@ -256,6 +277,9 @@ public class PasswordsActivity extends Activity {
     private void lockVault() {
         vaultUnlocked = false;
         promptedThisResume = false;
+        if (importExportDialogs != null) {
+            importExportDialogs.clearPending();
+        }
         dismissAllDialogs();
         clearInMemoryLists();
         applyLockUi();

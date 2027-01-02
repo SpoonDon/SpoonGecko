@@ -505,6 +505,196 @@ final class PasswordVaultRepository {
         });
     }
 
+    enum DuplicateStrategy {
+        SKIP,
+        UPDATE
+    }
+
+    static final class ExportBundle {
+        final PasswordBackupCrypto.BackupPayload payload;
+        final int skippedLegacy;
+        final int skippedFailed;
+
+        ExportBundle(PasswordBackupCrypto.BackupPayload payload,
+                     int skippedLegacy, int skippedFailed) {
+            this.payload = payload;
+            this.skippedLegacy = skippedLegacy;
+            this.skippedFailed = skippedFailed;
+        }
+
+        void wipe() {
+            if (payload != null) payload.wipe();
+        }
+    }
+
+    static final class ImportSummary {
+        final int imported;
+        final int updated;
+        final int skipped;
+        final int exceptionsAdded;
+        final int failed;
+
+        ImportSummary(int imported, int updated, int skipped, int exceptionsAdded, int failed) {
+            this.imported = imported;
+            this.updated = updated;
+            this.skipped = skipped;
+            this.exceptionsAdded = exceptionsAdded;
+            this.failed = failed;
+        }
+    }
+
+    void exportAllWithGateCipherAsync(Cipher gateCipher, Callback<ExportBundle> callback) {
+        executor.execute(() -> {
+            final VaultResult<ExportBundle> res = exportAllWithGateCipherSync(gateCipher);
+            if (callback != null) callback.onComplete(res);
+        });
+    }
+
+    @WorkerThread
+    VaultResult<ExportBundle> exportAllWithGateCipherSync(Cipher gateCipher) {
+        if (!crypto.isDeviceSecure()) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE);
+        }
+        if (gateCipher == null || !crypto.verifyGateCipher(gateCipher)) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.AUTH_REQUIRED);
+        }
+        final List<LoginEntity> rows = dao.getAll();
+        final List<PasswordBackupCrypto.BackupEntry> entries = new ArrayList<>();
+        int skippedLegacy = 0;
+        int skippedFailed = 0;
+        if (rows != null) {
+            for (LoginEntity row : rows) {
+                if (row == null) continue;
+                if (PasswordVaultCrypto.requiresLegacyDirectCipher(row.passwordCiphertext)) {
+                    skippedLegacy++;
+                    continue;
+                }
+                final PasswordVaultCrypto.CryptoResult<Cipher> decRes =
+                        crypto.initDecryptCipher(row.passwordCiphertext);
+                if (!decRes.isOk() || decRes.value == null) {
+                    skippedFailed++;
+                    continue;
+                }
+                final PasswordVaultCrypto.CryptoResult<char[]> pwdRes = crypto.decryptWithCipher(
+                        decRes.value, row.origin, row.httpRealm, row.username,
+                        row.passwordCiphertext);
+                if (!pwdRes.isOk() || pwdRes.value == null || pwdRes.value.length == 0) {
+                    skippedFailed++;
+                    continue;
+                }
+                entries.add(new PasswordBackupCrypto.BackupEntry(
+                        row.origin, row.formActionOrigin, row.httpRealm, row.username,
+                        pwdRes.value, row.createdAt, row.updatedAt, row.lastUsedAt, row.timesUsed));
+            }
+        }
+        final List<LoginExceptionEntity> rawExceptions = dao.getAllExceptions();
+        final List<PasswordBackupCrypto.BackupException> exceptions = new ArrayList<>();
+        if (rawExceptions != null) {
+            for (LoginExceptionEntity ex : rawExceptions) {
+                if (ex != null && ex.origin != null && !ex.origin.isEmpty()) {
+                    exceptions.add(new PasswordBackupCrypto.BackupException(
+                            ex.origin, ex.createdAt));
+                }
+            }
+        }
+        return VaultResult.ok(new ExportBundle(
+                new PasswordBackupCrypto.BackupPayload(entries, exceptions, System.currentTimeMillis()),
+                skippedLegacy,
+                skippedFailed));
+    }
+
+    void importEntriesAsync(
+            List<PasswordBackupCrypto.BackupEntry> entries,
+            List<PasswordBackupCrypto.BackupException> exceptions,
+            DuplicateStrategy strategy,
+            Callback<ImportSummary> callback) {
+        executor.execute(() -> {
+            try {
+                final VaultResult<ImportSummary> res =
+                        importEntriesSync(entries, exceptions, strategy);
+                if (callback != null) callback.onComplete(res);
+            } finally {
+                if (entries != null) {
+                    for (PasswordBackupCrypto.BackupEntry e : entries) {
+                        if (e != null) e.wipe();
+                    }
+                }
+            }
+        });
+    }
+
+    @WorkerThread
+    VaultResult<ImportSummary> importEntriesSync(
+            List<PasswordBackupCrypto.BackupEntry> entries,
+            List<PasswordBackupCrypto.BackupException> exceptions,
+            DuplicateStrategy strategy) {
+        if (!crypto.isDeviceSecure()) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.DEVICE_NOT_SECURE);
+        }
+        final DuplicateStrategy mode = strategy == null ? DuplicateStrategy.SKIP : strategy;
+        int imported = 0;
+        int updated = 0;
+        int skipped = 0;
+        int failed = 0;
+        int exceptionsAdded = 0;
+        final long now = System.currentTimeMillis();
+
+        if (entries != null) {
+            for (PasswordBackupCrypto.BackupEntry e : entries) {
+                if (e == null || e.password == null || e.password.length == 0) {
+                    failed++;
+                    continue;
+                }
+                final String origin = LoginOrigin.normalizeOrigin(e.origin);
+                if (origin.isEmpty()) {
+                    failed++;
+                    continue;
+                }
+                final String formAction = LoginOrigin.normalizeFormActionOrigin(e.formActionOrigin);
+                final String realm = LoginOrigin.normalizeRealm(e.httpRealm);
+                final String safeUser = e.username == null ? "" : e.username;
+
+                final LoginEntity existing = dao.findExact(origin, realm, safeUser);
+                if (existing != null && mode == DuplicateStrategy.SKIP) {
+                    skipped++;
+                    continue;
+                }
+                final PasswordVaultCrypto.CryptoResult<byte[]> encrypted =
+                        crypto.encryptPassword(origin, realm, safeUser, e.password);
+                if (!encrypted.isOk() || encrypted.value == null) {
+                    failed++;
+                    continue;
+                }
+                if (existing != null) {
+                    dao.updateCiphertext(existing.id, formAction, encrypted.value,
+                            e.updatedAt > 0 ? e.updatedAt : now);
+                    updated++;
+                } else {
+                    final long createdAt = e.createdAt > 0 ? e.createdAt : now;
+                    final long updatedAt = e.updatedAt > 0 ? e.updatedAt : createdAt;
+                    dao.insert(new LoginEntity(
+                            UUID.randomUUID().toString(), origin, formAction, realm, safeUser,
+                            encrypted.value, createdAt, updatedAt,
+                            Math.max(0L, e.lastUsedAt), Math.max(0, e.timesUsed)));
+                    imported++;
+                }
+            }
+        }
+
+        if (exceptions != null) {
+            for (PasswordBackupCrypto.BackupException ex : exceptions) {
+                if (ex == null) continue;
+                final String origin = LoginOrigin.normalizeExceptionOrigin(ex.origin);
+                if (origin.isEmpty() || dao.isExceptionOrigin(origin)) continue;
+                dao.insertException(new LoginExceptionEntity(
+                        origin, ex.createdAt > 0 ? ex.createdAt : now));
+                exceptionsAdded++;
+            }
+        }
+
+        return VaultResult.ok(new ImportSummary(imported, updated, skipped, exceptionsAdded, failed));
+    }
+
     static void wipeAll(List<DecryptedLogin> logins) {
         if (logins == null) return;
         for (DecryptedLogin l : logins) {
