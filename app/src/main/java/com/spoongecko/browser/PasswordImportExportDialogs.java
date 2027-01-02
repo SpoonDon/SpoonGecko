@@ -222,6 +222,10 @@ final class PasswordImportExportDialogs {
     }
 
     private void authenticateAndPrepareExport(char[] passphrase) {
+        if (host.isAuthInFlight()) {
+            PasswordVaultCrypto.wipe(passphrase);
+            return;
+        }
         final PasswordVaultCrypto.CryptoResult<Cipher> gateRes =
                 repository.getCrypto().initGateCipher();
         if (!gateRes.isOk() || gateRes.value == null) {
@@ -237,10 +241,7 @@ final class PasswordImportExportDialogs {
                 gateRes.value,
                 activity.getString(R.string.passwords_auth_title),
                 activity.getString(R.string.passwords_auth_export_subtitle),
-                unlockedCipher -> {
-                    host.setAuthInFlight(false);
-                    encryptBackupAndLaunchPicker(unlockedCipher, passphrase);
-                },
+                unlockedCipher -> encryptBackupAndLaunchPicker(unlockedCipher, passphrase),
                 () -> {
                     host.setAuthInFlight(false);
                     PasswordVaultCrypto.wipe(passphrase);
@@ -256,6 +257,7 @@ final class PasswordImportExportDialogs {
                         repository.exportAllWithGateCipherSync(unlockedCipher);
                 if (!exp.isOk() || exp.value == null) {
                     activity.runOnUiThread(() -> {
+                        host.setAuthInFlight(false);
                         if (!isGone()) {
                             Toast.makeText(activity,
                                     PasswordVaultDialogs.statusErrorMessage(activity, exp.status),
@@ -270,6 +272,7 @@ final class PasswordImportExportDialogs {
                 final int skippedLegacy = bundle.skippedLegacy;
                 if (loginCount == 0 && exCount == 0) {
                     activity.runOnUiThread(() -> {
+                        host.setAuthInFlight(false);
                         if (!isGone()) {
                             Toast.makeText(activity, R.string.passwords_export_empty,
                                     Toast.LENGTH_SHORT).show();
@@ -281,6 +284,7 @@ final class PasswordImportExportDialogs {
                         PasswordBackupCrypto.encryptBackup(bundle.payload, passphrase);
                 if (!enc.isOk() || enc.value == null) {
                     activity.runOnUiThread(() -> {
+                        host.setAuthInFlight(false);
                         if (!isGone()) {
                             Toast.makeText(activity, R.string.passwords_export_failed,
                                     Toast.LENGTH_LONG).show();
@@ -289,7 +293,8 @@ final class PasswordImportExportDialogs {
                     return;
                 }
                 activity.runOnUiThread(() -> {
-                    if (isGone()) {
+                    if (isGone() || !PasswordAuthHelper.isDeviceSecure(activity)) {
+                        host.setAuthInFlight(false);
                         PasswordVaultCrypto.wipe(enc.value);
                         return;
                     }
@@ -429,7 +434,8 @@ final class PasswordImportExportDialogs {
             return false;
         }
         host.setAuthInFlight(false);
-        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null
+                || !PasswordAuthHelper.isDeviceSecure(activity)) {
             if (requestCode == REQ_EXPORT_BACKUP) clearPending();
             return true;
         }

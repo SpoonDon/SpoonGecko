@@ -306,7 +306,7 @@ final class PasswordVaultRepository {
             return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
         }
         if (dao.isExceptionOrigin(origin)) {
-            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.BLOCKED_BY_EXCEPTION);
         }
         final String formAction = LoginOrigin.normalizeFormActionOrigin(rawFormActionOrigin);
         final String realm = LoginOrigin.normalizeRealm(rawRealm);
@@ -371,7 +371,7 @@ final class PasswordVaultRepository {
             char[] password) {
         final LoginEntity existing = dao.findById(id);
         if (existing == null) {
-            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.NOT_FOUND);
         }
         final String origin = LoginOrigin.normalizeOrigin(rawOrigin);
         if (origin.isEmpty() || password == null || password.length == 0) {
@@ -383,7 +383,7 @@ final class PasswordVaultRepository {
 
         final LoginEntity clash = dao.findExact(origin, realm, safeUser);
         if (clash != null && clash.id != id) {
-            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.DUPLICATE);
         }
 
         final PasswordVaultCrypto.CryptoResult<byte[]> encrypted =
@@ -666,7 +666,9 @@ final class PasswordVaultRepository {
                     continue;
                 }
                 if (existing != null) {
-                    dao.updateCiphertext(existing.id, formAction, encrypted.value,
+                    final String preservedFormAction = formAction.isEmpty()
+                            ? existing.formActionOrigin : formAction;
+                    dao.updateCiphertext(existing.id, preservedFormAction, encrypted.value,
                             e.updatedAt > 0 ? e.updatedAt : now);
                     updated++;
                 } else {

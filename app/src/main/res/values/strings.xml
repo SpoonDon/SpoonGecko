@@ -549,6 +549,8 @@
     <string name="passwords_saved_toast">Login saved</string>
     <string name="passwords_updated_toast">Login updated</string>
     <string name="passwords_duplicate_login">A login with that site and username already exists</string>
+    <string name="passwords_error_blocked_exception">This site is in your \"Never save\" list. Remove it there first.</string>
+    <string name="passwords_error_not_found">This login no longer exists</string>
     <string name="passwords_delete_title">Delete login?</string>
     <string name="passwords_delete_message">Remove saved login for %1$s?</string>
     <string name="passwords_deleted_toast">Login deleted</string>

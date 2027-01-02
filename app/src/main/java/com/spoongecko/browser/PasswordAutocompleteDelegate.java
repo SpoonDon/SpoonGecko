@@ -272,7 +272,7 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
         if (d.getWindow() != null) {
             d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
-        d.setOnCancelListener(x -> {
+        d.setOnDismissListener(x -> {
             if (!picked[0]) {
                 picked[0] = true;
                 callback.onCancelled();

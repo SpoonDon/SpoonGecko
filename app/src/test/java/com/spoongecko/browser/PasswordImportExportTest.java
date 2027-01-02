@@ -325,6 +325,58 @@ public class PasswordImportExportTest {
         dec.wipe();
     }
 
+    @Test
+    public void edgeCases_statusesFormActionMultiUriIpv6AndPaddedBackup() {
+        // Specific error statuses instead of generic INVALID_INPUT
+        assertTrue(repo.addExceptionSync("https://blocked.example.com"));
+        assertEquals(PasswordVaultCrypto.VaultStatus.BLOCKED_BY_EXCEPTION,
+                repo.saveOrUpdateSync("https://blocked.example.com", "", "",
+                        "u", "p".toCharArray(), false).status);
+
+        assertEquals(PasswordVaultCrypto.VaultStatus.NOT_FOUND,
+                repo.updateByIdSync(99999L, "https://example.com", "", "",
+                        "u", "p".toCharArray()).status);
+
+        assertTrue(repo.saveOrUpdateSync("https://dup.example.com", "https://sso.dup.example.com",
+                "", "u1", "p1".toCharArray(), false).isOk());
+        assertTrue(repo.saveOrUpdateSync("https://dup.example.com", "",
+                "", "u2", "p2".toCharArray(), false).isOk());
+        final LoginEntity u2 = db.loginDao().findExact("https://dup.example.com", "", "u2");
+        assertEquals(PasswordVaultCrypto.VaultStatus.DUPLICATE,
+                repo.updateByIdSync(u2.id, "https://dup.example.com", "", "",
+                        "u1", "p2".toCharArray()).status);
+
+        // UPDATE import without formActionOrigin preserves existing formActionOrigin
+        repo.importEntriesSync(
+                Collections.singletonList(new PasswordBackupCrypto.BackupEntry(
+                        "https://dup.example.com", "", "", "u1", "p1new".toCharArray(),
+                        0L, 0L, 0L, 0)),
+                Collections.emptyList(),
+                PasswordVaultRepository.DuplicateStrategy.UPDATE);
+        final LoginEntity u1 = db.loginDao().findExact("https://dup.example.com", "", "u1");
+        assertEquals("https://sso.dup.example.com", u1.formActionOrigin);
+
+        // Whitespace-separated multi-URI, bare IPv6, and NordPass personalinfo skip
+        final String csv = "url,username,password,type\n"
+                + "\"android://app https://multi.example.com/signin\",muser,mpass,password\n"
+                + "[::1]:8443/login,v6user,v6pass,password\n"
+                + "https://skip.example.com,puser,ppass,personal_info\n";
+        final PasswordCsvParser.ParseResult parsed = PasswordCsvParser.parseText(csv);
+        assertEquals(PasswordCsvParser.ParseStatus.OK, parsed.status);
+        assertEquals(2, parsed.entries.size());
+        assertEquals(1, parsed.skippedNonLogin);
+        assertEquals("https://multi.example.com", parsed.entries.get(0).origin);
+        assertEquals("https://[::1]:8443", parsed.entries.get(1).origin);
+        parsed.wipe();
+
+        // Padded backup envelope (>512 leading whitespace bytes) is still detected
+        final StringBuilder padded = new StringBuilder();
+        for (int i = 0; i < 600; i++) padded.append(' ');
+        padded.append("{\"format\":\"spoongecko-vault\",\"version\":1}");
+        assertTrue(PasswordBackupCrypto.looksLikeBackupEnvelope(
+                padded.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
     private static final class DirectExecutor extends AbstractExecutorService {
         @Override public void shutdown() {}
         @Override public List<Runnable> shutdownNow() { return Collections.emptyList(); }

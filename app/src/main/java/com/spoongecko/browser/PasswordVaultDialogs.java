@@ -35,6 +35,7 @@ final class PasswordVaultDialogs {
         void trackDialog(Dialog dialog, Runnable onSensitiveHide);
         void untrackDialog(Dialog dialog);
         void setAuthInFlight(boolean inFlight);
+        boolean isAuthInFlight();
         void reload();
     }
 
@@ -90,8 +91,14 @@ final class PasswordVaultDialogs {
                 return ctx.getString(R.string.passwords_error_key_invalidated);
             case TAMPERED:
                 return ctx.getString(R.string.passwords_error_tampered);
-            case INVALID_INPUT:
+            case DUPLICATE:
                 return ctx.getString(R.string.passwords_duplicate_login);
+            case BLOCKED_BY_EXCEPTION:
+                return ctx.getString(R.string.passwords_error_blocked_exception);
+            case NOT_FOUND:
+                return ctx.getString(R.string.passwords_error_not_found);
+            case INVALID_INPUT:
+                return ctx.getString(R.string.passwords_invalid_origin);
             default:
                 return ctx.getString(R.string.passwords_error_generic);
         }
@@ -428,6 +435,9 @@ final class PasswordVaultDialogs {
 
     private void authenticateAndDecrypt(long loginId, int subtitleRes,
                                         java.util.function.Consumer<PasswordVaultRepository.DecryptedLogin> onSuccess) {
+        if (host.isAuthInFlight()) {
+            return;
+        }
         if (!PasswordAuthHelper.isDeviceSecure(activity)) {
             Toast.makeText(activity, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
             return;

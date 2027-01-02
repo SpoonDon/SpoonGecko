@@ -163,17 +163,24 @@ final class PasswordPrompts {
         d.setOnCancelListener(x -> dismissOnce.run());
         tracker.track(session, d, dismissOnce);
 
+        final boolean[] acted = {false};
         neverBtn.setOnClickListener(v -> {
+            if (acted[0]) return;
+            acted[0] = true;
             repo.addExceptionAsync(origin, null);
             dismissOnce.run();
             d.dismiss();
         });
         notNowBtn.setOnClickListener(v -> {
+            if (acted[0]) return;
+            acted[0] = true;
             dismissOnce.run();
             d.dismiss();
         });
         saveBtn.setOnClickListener(v -> {
-            // v2 hybrid encryption wraps a fresh per-entry AES-256 DEK with the hardware
+            if (acted[0]) return;
+            acted[0] = true;
+            // v3 hybrid encryption wraps a fresh per-entry AES-256 DEK with the hardware
             // public key, so saving needs no screen unlock while decryption stays locked.
             d.dismiss();
             final char[] passChars = entry.password.toCharArray();

@@ -146,7 +146,7 @@ final class PasswordBackupCrypto {
     /** Fast non-decrypting sniff so import can automatically recognize a SpoonGecko backup file. */
     static boolean looksLikeBackupEnvelope(byte[] data) {
         if (data == null || data.length < 32 || data.length > MAX_FILE_BYTES) return false;
-        final int prefixLen = Math.min(data.length, 512);
+        final int prefixLen = Math.min(data.length, 2048);
         final String prefix = new String(data, 0, prefixLen, StandardCharsets.UTF_8).trim();
         return prefix.startsWith("{") && prefix.contains(FORMAT_ID);
     }

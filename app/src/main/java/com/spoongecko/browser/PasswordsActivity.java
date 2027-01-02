@@ -111,6 +111,9 @@ public class PasswordsActivity extends Activity {
             @Override public void setAuthInFlight(boolean inFlight) {
                 authInFlight = inFlight;
             }
+            @Override public boolean isAuthInFlight() {
+                return authInFlight;
+            }
             @Override public void reload() {
                 if (vaultUnlocked) {
                     loadVaultData();
@@ -281,6 +284,9 @@ public class PasswordsActivity extends Activity {
             importExportDialogs.clearPending();
         }
         dismissAllDialogs();
+        if (searchInput != null && searchInput.getText() != null) {
+            searchInput.getText().clear();
+        }
         clearInMemoryLists();
         applyLockUi();
     }

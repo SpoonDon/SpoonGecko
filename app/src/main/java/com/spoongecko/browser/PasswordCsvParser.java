@@ -171,7 +171,8 @@ final class PasswordCsvParser {
             "note", "notes", "securenote", "card", "creditcard", "paymentcard",
             "identity", "ssh", "sshkey", "bank", "bankaccount", "wifi", "wireless",
             "license", "softwarelicense", "passport", "driverlicense", "driverslicense",
-            "ssn", "socialsecurity", "document", "membership", "reward", "2", "3", "4"
+            "ssn", "socialsecurity", "document", "membership", "reward",
+            "personalinfo", "personalinformation", "address", "contact", "2", "3", "4"
     ));
 
     private PasswordCsvParser() {}
@@ -316,7 +317,7 @@ final class PasswordCsvParser {
         if (!direct.isEmpty()) return direct;
 
         // Multi-URI cell (e.g., separated by newline, semicolon, comma, or whitespace)
-        final String[] parts = trimmed.split("[\\r\\n;,]+");
+        final String[] parts = trimmed.split("[\\r\\n;,\\s]+");
         for (String part : parts) {
             final String candidate = tryNormalizeSingleUrl(part.trim());
             if (!candidate.isEmpty()) return candidate;
@@ -328,6 +329,13 @@ final class PasswordCsvParser {
         if (raw == null || raw.isEmpty()) return "";
         if (raw.contains("://")) {
             return LoginOrigin.normalizeOrigin(raw);
+        }
+        if (raw.startsWith("[")) {
+            final int close = raw.indexOf(']');
+            if (close > 1) {
+                return LoginOrigin.normalizeOrigin("https://" + raw);
+            }
+            return "";
         }
         // Reject explicit non-http schemes like "mailto:", "javascript:", "data:"
         final int colon = raw.indexOf(':');

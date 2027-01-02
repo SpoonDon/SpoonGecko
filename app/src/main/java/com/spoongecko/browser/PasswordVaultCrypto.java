@@ -77,6 +77,9 @@ final class PasswordVaultCrypto {
         KEY_INVALIDATED,
         TAMPERED,
         INVALID_INPUT,
+        DUPLICATE,
+        BLOCKED_BY_EXCEPTION,
+        NOT_FOUND,
         ERROR
     }
 
@@ -499,15 +502,16 @@ final class PasswordVaultCrypto {
 
         @Override
         public Cipher initGateCipher() throws GeneralSecurityException {
-            final Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
             try {
+                final Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateGateKey());
                 return cipher;
             } catch (UnrecoverableKeyException | InvalidKeyException e) {
                 // Gate key holds no user data; regenerate cleanly after any lock-screen or biometric change.
                 deleteAlias(GATE_KEY_ALIAS);
-                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateGateKey());
-                return cipher;
+                final Cipher fresh = Cipher.getInstance(AES_GCM_TRANSFORMATION);
+                fresh.init(Cipher.ENCRYPT_MODE, getOrCreateGateKey());
+                return fresh;
             }
         }
 
