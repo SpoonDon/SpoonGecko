@@ -10,14 +10,21 @@ import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 
+import javax.crypto.Cipher;
+
 /**
- * Dedicated biometric / device-credential prompt helper for the password vault.
+ * Hardware-bound BiometricPrompt helper for the password vault.
  *
- * Intentionally separate from {@link IncognitoLockController} so unlocking
- * private tabs never grants access to saved passwords, and relies on the
- * hardware AndroidKeyStore auth window rather than an in-memory unlocked flag.
+ * Every authentication binds directly to a {@link BiometricPrompt.CryptoObject} wrapping
+ * the exact AndroidKeyStore AES-256-GCM {@link Cipher} used for the encrypt/decrypt
+ * operation, and fails closed if {@link BiometricPrompt.AuthenticationResult#getCryptoObject()}
+ * does not return a usable Cipher. Intentionally separate from {@link IncognitoLockController}.
  */
 final class PasswordAuthHelper {
+
+    interface CipherCallback {
+        void onAuthenticated(Cipher authenticatedCipher);
+    }
 
     private PasswordAuthHelper() {}
 
@@ -37,30 +44,30 @@ final class PasswordAuthHelper {
                             | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
                     == BiometricManager.BIOMETRIC_SUCCESS;
         }
-        return true;
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
     }
 
     /**
-     * Prompts the user for strong biometric or device PIN/pattern/password to open
-     * the hardware Keystore authentication window. Calls {@code onFailure} immediately
-     * when the device has no screen lock configured.
+     * Authenticates using a {@link BiometricPrompt.CryptoObject} wrapping {@code cipher}
+     * and delivers the hardware-unlocked {@link Cipher} from {@code result.getCryptoObject()}.
+     * Fails closed on insecure devices, missing CryptoObject, or API &lt; 28.
      */
-    static CancellationSignal authenticate(
+    static CancellationSignal authenticateWithCipher(
             Activity activity,
+            Cipher cipher,
             CharSequence title,
             CharSequence subtitle,
-            Runnable onSuccess,
+            CipherCallback onSuccess,
             Runnable onFailure) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()
-                || !isDeviceSecure(activity)) {
+        if (activity == null || cipher == null || onSuccess == null
+                || activity.isFinishing() || activity.isDestroyed()
+                || !isDeviceSecure(activity)
+                || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             if (onFailure != null) onFailure.run();
             return null;
         }
+
         final Handler mainHandler = new Handler(Looper.getMainLooper());
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            if (onFailure != null) onFailure.run();
-            return null;
-        }
         final BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
                 .setTitle(title)
                 .setSubtitle(subtitle);
@@ -69,18 +76,36 @@ final class PasswordAuthHelper {
                     BiometricManager.Authenticators.BIOMETRIC_STRONG
                             | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
         } else {
-            applyLegacyDeviceCredential(builder);
+            // API 28-29 CryptoObject prompts require BIOMETRIC_STRONG and a negative button
+            // (cannot combine setDeviceCredentialAllowed with CryptoObject).
+            builder.setNegativeButton(
+                    activity.getString(R.string.action_cancel),
+                    activity.getMainExecutor(),
+                    (dialog, which) -> mainHandler.post(() -> {
+                        if (onFailure != null) onFailure.run();
+                    }));
         }
+
         final CancellationSignal signal = new CancellationSignal();
         try {
-            builder.build().authenticate(signal, activity.getMainExecutor(),
+            final BiometricPrompt.CryptoObject cryptoObject = new BiometricPrompt.CryptoObject(cipher);
+            builder.build().authenticate(cryptoObject, signal, activity.getMainExecutor(),
                     new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                            final BiometricPrompt.CryptoObject resCrypto =
+                                    result != null ? result.getCryptoObject() : null;
+                            final Cipher unlockedCipher =
+                                    resCrypto != null ? resCrypto.getCipher() : null;
                             mainHandler.post(() -> {
-                                if (!activity.isFinishing() && !activity.isDestroyed() && onSuccess != null) {
-                                    onSuccess.run();
+                                if (activity.isFinishing() || activity.isDestroyed()) {
+                                    return;
                                 }
+                                if (unlockedCipher == null) {
+                                    if (onFailure != null) onFailure.run();
+                                    return;
+                                }
+                                onSuccess.onAuthenticated(unlockedCipher);
                             });
                         }
 
@@ -95,13 +120,6 @@ final class PasswordAuthHelper {
         } catch (RuntimeException e) {
             if (onFailure != null) onFailure.run();
             return null;
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private static void applyLegacyDeviceCredential(BiometricPrompt.Builder builder) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setDeviceCredentialAllowed(true);
         }
     }
 }

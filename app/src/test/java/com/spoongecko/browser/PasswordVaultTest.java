@@ -292,6 +292,36 @@ public class PasswordVaultTest {
         ctrl.destroy();
     }
 
+    @Test
+    public void cryptoObjectFlow_roundTripsAndRejectsMissingCipher() {
+        final PasswordVaultCrypto.CryptoResult<javax.crypto.Cipher> encCipher =
+                crypto.initEncryptCipher();
+        assertTrue(encCipher.isOk());
+        assertNotNull(encCipher.value);
+
+        // Missing/null Cipher from an unauthenticated callback must fail closed.
+        assertEquals(PasswordVaultCrypto.VaultStatus.INVALID_INPUT,
+                crypto.encryptWithCipher(null, "https://example.com", "", "alice",
+                        "pw".toCharArray()).status);
+
+        final PasswordVaultRepository.VaultResult<String> saved = repo.saveOrUpdateWithCipherSync(
+                encCipher.value, "https://example.com", null, "", "alice",
+                "cipher-bound-pw".toCharArray(), false);
+        assertTrue(saved.isOk());
+
+        final LoginEntity row = db.loginDao().findExact("https://example.com", "", "alice");
+        assertNotNull(row);
+        final PasswordVaultCrypto.CryptoResult<javax.crypto.Cipher> decCipher =
+                crypto.initDecryptCipher(row.passwordCiphertext);
+        assertTrue(decCipher.isOk());
+        final PasswordVaultCrypto.CryptoResult<char[]> decrypted =
+                crypto.decryptWithCipher(decCipher.value, row.origin, row.httpRealm,
+                        row.username, row.passwordCiphertext);
+        assertTrue(decrypted.isOk());
+        assertArrayEquals("cipher-bound-pw".toCharArray(), decrypted.value);
+        PasswordVaultCrypto.wipe(decrypted.value);
+    }
+
     private static Autocomplete.LoginEntry[] valueOf(GeckoResult<Autocomplete.LoginEntry[]> result) {
         final Autocomplete.LoginEntry[][] holder = new Autocomplete.LoginEntry[1][];
         final AtomicBoolean done = new AtomicBoolean(false);
@@ -328,8 +358,7 @@ public class PasswordVaultTest {
         }
 
         @Override
-        public PasswordVaultCrypto.EncryptedPayload encrypt(byte[] plaintext, byte[] aad)
-                throws GeneralSecurityException {
+        public Cipher initEncryptCipher() throws GeneralSecurityException {
             if (requireAuthError) throw new UserNotAuthenticatedException();
             if (keyInvalidatedError) throw new KeyPermanentlyInvalidatedException();
             if (key == null) generateKey();
@@ -337,17 +366,30 @@ public class PasswordVaultTest {
             rng.nextBytes(iv);
             final Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            return cipher;
+        }
+
+        @Override
+        public Cipher initDecryptCipher(byte[] iv) throws GeneralSecurityException {
+            if (requireAuthError) throw new UserNotAuthenticatedException();
+            if (keyInvalidatedError || key == null) throw new KeyPermanentlyInvalidatedException();
+            final Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            return cipher;
+        }
+
+        @Override
+        public PasswordVaultCrypto.EncryptedPayload encrypt(byte[] plaintext, byte[] aad)
+                throws GeneralSecurityException {
+            final Cipher cipher = initEncryptCipher();
             if (aad != null && aad.length > 0) cipher.updateAAD(aad);
-            return new PasswordVaultCrypto.EncryptedPayload(iv, cipher.doFinal(plaintext));
+            return new PasswordVaultCrypto.EncryptedPayload(cipher.getIV(), cipher.doFinal(plaintext));
         }
 
         @Override
         public byte[] decrypt(byte[] iv, byte[] ciphertext, byte[] aad)
                 throws GeneralSecurityException {
-            if (requireAuthError) throw new UserNotAuthenticatedException();
-            if (keyInvalidatedError || key == null) throw new KeyPermanentlyInvalidatedException();
-            final Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            final Cipher cipher = initDecryptCipher(iv);
             if (aad != null && aad.length > 0) cipher.updateAAD(aad);
             return cipher.doFinal(ciphertext);
         }

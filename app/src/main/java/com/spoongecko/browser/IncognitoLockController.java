@@ -12,11 +12,21 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.KeyProperties;
 
 import java.lang.ref.WeakReference;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
 
 /**
  * Coordinates optional session-level Incognito Lock (using system biometrics or
@@ -25,6 +35,9 @@ import java.util.WeakHashMap;
 final class IncognitoLockController {
 
     static final int REQ_INCOGNITO_UNLOCK = 4701;
+    private static final String LOCK_KEY_ALIAS = "spoongecko_incognito_lock_v1";
+    private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
+    private static final String TRANSFORMATION = "AES/GCM/NoPadding";
 
     private static boolean unlockedThisSession = false;
     private static boolean authInProgress = false;
@@ -185,23 +198,20 @@ final class IncognitoLockController {
         activeSignal = null;
 
         final Handler mainHandler = new Handler(Looper.getMainLooper());
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 final BiometricManager bm = activity.getSystemService(BiometricManager.class);
                 final int canAuth = bm != null
-                        ? bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK
+                        ? bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG
                                 | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
                         : BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE;
                 if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
-                    showBiometricPrompt(activity, true, onSuccess, onCancelOrFail, mainHandler);
-                    return;
+                    final Cipher proofCipher = initIncognitoProofCipher();
+                    if (proofCipher != null) {
+                        showBiometricPrompt(activity, proofCipher, onSuccess, onCancelOrFail, mainHandler);
+                        return;
+                    }
                 }
-            } catch (Exception ignored) {
-            }
-        } else if (Build.VERSION.SDK_INT == 29) {
-            try {
-                showBiometricPrompt(activity, false, onSuccess, onCancelOrFail, mainHandler);
-                return;
             } catch (Exception ignored) {
             }
         }
@@ -209,37 +219,111 @@ final class IncognitoLockController {
         launchConfirmCredentialIntent(activity, onCancelOrFail);
     }
 
-    @androidx.annotation.RequiresApi(28)
-    @SuppressWarnings("deprecation")
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private static Cipher initIncognitoProofCipher() throws GeneralSecurityException {
+        try {
+            return createEncryptProofCipher(getOrCreateIncognitoKey());
+        } catch (KeyPermanentlyInvalidatedException e) {
+            // Ephemeral lock-proof key protects no user data; regenerate safely after enrollment changes.
+            final KeyStore ks = loadKeyStore();
+            if (ks.containsAlias(LOCK_KEY_ALIAS)) {
+                ks.deleteEntry(LOCK_KEY_ALIAS);
+            }
+            return createEncryptProofCipher(getOrCreateIncognitoKey());
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private static Cipher createEncryptProofCipher(SecretKey key) throws GeneralSecurityException {
+        final Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+        cipher.init(Cipher.ENCRYPT_MODE, key);
+        return cipher;
+    }
+
+    private static KeyStore loadKeyStore() throws GeneralSecurityException {
+        try {
+            final KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            ks.load(null);
+            return ks;
+        } catch (java.io.IOException e) {
+            throw new GeneralSecurityException("Failed to load AndroidKeyStore", e);
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private static SecretKey getOrCreateIncognitoKey() throws GeneralSecurityException {
+        final KeyStore ks = loadKeyStore();
+        final KeyStore.Entry entry = ks.getEntry(LOCK_KEY_ALIAS, null);
+        if (entry instanceof KeyStore.SecretKeyEntry) {
+            return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+        }
+        final KeyGenerator gen = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
+        final KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                LOCK_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(
+                        0,
+                        KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL)
+                .build();
+        gen.init(spec);
+        return gen.generateKey();
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private static void showBiometricPrompt(
             Activity activity,
-            boolean api30Plus,
+            Cipher proofCipher,
             Runnable onSuccess,
             Runnable onCancelOrFail,
             Handler mainHandler) {
+        final byte[] challenge = new byte[16];
+        new SecureRandom().nextBytes(challenge);
+
         final BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
                 .setTitle(activity.getString(R.string.incognito_lock_prompt_title))
-                .setSubtitle(activity.getString(R.string.incognito_lock_prompt_subtitle));
-        if (api30Plus && Build.VERSION.SDK_INT >= 30) {
-            builder.setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK
-                            | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
-        } else if (Build.VERSION.SDK_INT >= 29) {
-            builder.setDeviceCredentialAllowed(true);
-        }
+                .setSubtitle(activity.getString(R.string.incognito_lock_prompt_subtitle))
+                .setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
 
         final CancellationSignal signal = new CancellationSignal();
         activeSignal = signal;
-        builder.build().authenticate(signal, activity.getMainExecutor(),
+        final BiometricPrompt.CryptoObject cryptoObject = new BiometricPrompt.CryptoObject(proofCipher);
+        builder.build().authenticate(cryptoObject, signal, activity.getMainExecutor(),
                 new BiometricPrompt.AuthenticationCallback() {
                     @Override
                     public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        final BiometricPrompt.CryptoObject resCrypto =
+                                result != null ? result.getCryptoObject() : null;
+                        final Cipher unlockedCipher =
+                                resCrypto != null ? resCrypto.getCipher() : null;
+                        boolean verified = false;
+                        if (unlockedCipher != null) {
+                            try {
+                                final byte[] proof = unlockedCipher.doFinal(challenge);
+                                verified = proof != null && proof.length > challenge.length;
+                            } catch (GeneralSecurityException | IllegalStateException ignored) {
+                                verified = false;
+                            }
+                        }
+                        final boolean authVerified = verified;
                         mainHandler.post(() -> {
                             if (activeSignal != signal) {
                                 return;
                             }
                             if (activity.isFinishing() || activity.isDestroyed()) {
                                 clearPendingAuthState();
+                                return;
+                            }
+                            if (!authVerified) {
+                                clearPendingAuthState();
+                                if (onCancelOrFail != null) onCancelOrFail.run();
                                 return;
                             }
                             unlockForSession();

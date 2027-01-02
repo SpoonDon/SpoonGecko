@@ -11,6 +11,8 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import javax.crypto.Cipher;
+
 /**
  * Single gateway for all reads and writes to the encrypted local password vault.
  *
@@ -78,6 +80,17 @@ final class PasswordVaultRepository {
         }
     }
 
+    /** Holds a row's metadata + ciphertext + initialized DECRYPT Cipher for BiometricPrompt. */
+    static final class DecryptRequest {
+        final LoginEntity row;
+        final Cipher cipher;
+
+        DecryptRequest(LoginEntity row, Cipher cipher) {
+            this.row = row;
+            this.cipher = cipher;
+        }
+    }
+
     private static volatile PasswordVaultRepository instance;
 
     private final LoginDao dao;
@@ -111,6 +124,178 @@ final class PasswordVaultRepository {
 
     boolean isDeviceSecure() {
         return crypto.isDeviceSecure();
+    }
+
+    void prepareEncryptCipherAsync(Callback<Cipher> callback) {
+        executor.execute(() -> {
+            final PasswordVaultCrypto.CryptoResult<Cipher> res = crypto.initEncryptCipher();
+            if (callback != null) {
+                callback.onComplete(res.isOk()
+                        ? VaultResult.ok(res.value) : VaultResult.fail(res.status));
+            }
+        });
+    }
+
+    void prepareDecryptCipherAsync(long id, Callback<DecryptRequest> callback) {
+        executor.execute(() -> {
+            final LoginEntity row = dao.findById(id);
+            if (row == null) {
+                if (callback != null) {
+                    callback.onComplete(VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT));
+                }
+                return;
+            }
+            final PasswordVaultCrypto.CryptoResult<Cipher> res =
+                    crypto.initDecryptCipher(row.passwordCiphertext);
+            if (callback != null) {
+                callback.onComplete(res.isOk()
+                        ? VaultResult.ok(new DecryptRequest(row, res.value))
+                        : VaultResult.fail(res.status));
+            }
+        });
+    }
+
+    void decryptWithCipherAsync(Cipher authenticatedCipher, LoginEntity row,
+                                Callback<DecryptedLogin> callback) {
+        executor.execute(() -> {
+            if (row == null || authenticatedCipher == null) {
+                if (callback != null) {
+                    callback.onComplete(VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT));
+                }
+                return;
+            }
+            final PasswordVaultCrypto.CryptoResult<char[]> decrypted = crypto.decryptWithCipher(
+                    authenticatedCipher, row.origin, row.httpRealm, row.username,
+                    row.passwordCiphertext);
+            if (callback != null) {
+                if (!decrypted.isOk()) {
+                    callback.onComplete(VaultResult.fail(decrypted.status));
+                } else {
+                    callback.onComplete(VaultResult.ok(new DecryptedLogin(
+                            row.id, row.guid, row.origin, row.formActionOrigin, row.httpRealm,
+                            row.username, decrypted.value, row.updatedAt, row.lastUsedAt, row.timesUsed)));
+                }
+            }
+        });
+    }
+
+    void saveOrUpdateWithCipherAsync(
+            Cipher authenticatedCipher,
+            String rawOrigin,
+            String rawFormActionOrigin,
+            String rawRealm,
+            String username,
+            char[] password,
+            boolean isPrivate,
+            Callback<String> callback) {
+        final char[] copy = password == null ? null : password.clone();
+        executor.execute(() -> {
+            try {
+                final VaultResult<String> res = saveOrUpdateWithCipherSync(
+                        authenticatedCipher, rawOrigin, rawFormActionOrigin, rawRealm,
+                        username, copy, isPrivate);
+                if (callback != null) callback.onComplete(res);
+            } finally {
+                PasswordVaultCrypto.wipe(copy);
+            }
+        });
+    }
+
+    @WorkerThread
+    VaultResult<String> saveOrUpdateWithCipherSync(
+            Cipher authenticatedCipher,
+            String rawOrigin,
+            String rawFormActionOrigin,
+            String rawRealm,
+            String username,
+            char[] password,
+            boolean isPrivate) {
+        if (isPrivate) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        final String origin = LoginOrigin.normalizeOrigin(rawOrigin);
+        if (origin.isEmpty() || password == null || password.length == 0) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        if (dao.isExceptionOrigin(origin)) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        final String formAction = LoginOrigin.normalizeFormActionOrigin(rawFormActionOrigin);
+        final String realm = LoginOrigin.normalizeRealm(rawRealm);
+        final String safeUser = username == null ? "" : username;
+
+        final PasswordVaultCrypto.CryptoResult<byte[]> encrypted =
+                crypto.encryptWithCipher(authenticatedCipher, origin, realm, safeUser, password);
+        if (!encrypted.isOk()) {
+            return VaultResult.fail(encrypted.status);
+        }
+        final long now = System.currentTimeMillis();
+        final LoginEntity existing = dao.findExact(origin, realm, safeUser);
+        if (existing != null) {
+            dao.updateCiphertext(existing.id, formAction, encrypted.value, now);
+            return VaultResult.ok(existing.guid);
+        }
+        final String guid = UUID.randomUUID().toString();
+        dao.insert(new LoginEntity(guid, origin, formAction, realm, safeUser,
+                encrypted.value, now, now, 0L, 0));
+        return VaultResult.ok(guid);
+    }
+
+    void updateByIdWithCipherAsync(
+            Cipher authenticatedCipher,
+            long id,
+            String rawOrigin,
+            String rawFormActionOrigin,
+            String rawRealm,
+            String username,
+            char[] password,
+            Callback<Void> callback) {
+        final char[] copy = password == null ? null : password.clone();
+        executor.execute(() -> {
+            try {
+                final VaultResult<Void> res = updateByIdWithCipherSync(
+                        authenticatedCipher, id, rawOrigin, rawFormActionOrigin,
+                        rawRealm, username, copy);
+                if (callback != null) callback.onComplete(res);
+            } finally {
+                PasswordVaultCrypto.wipe(copy);
+            }
+        });
+    }
+
+    @WorkerThread
+    VaultResult<Void> updateByIdWithCipherSync(
+            Cipher authenticatedCipher,
+            long id,
+            String rawOrigin,
+            String rawFormActionOrigin,
+            String rawRealm,
+            String username,
+            char[] password) {
+        final LoginEntity existing = dao.findById(id);
+        if (existing == null) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        final String origin = LoginOrigin.normalizeOrigin(rawOrigin);
+        if (origin.isEmpty() || password == null || password.length == 0) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        final String formAction = LoginOrigin.normalizeFormActionOrigin(rawFormActionOrigin);
+        final String realm = LoginOrigin.normalizeRealm(rawRealm);
+        final String safeUser = username == null ? "" : username;
+
+        final LoginEntity clash = dao.findExact(origin, realm, safeUser);
+        if (clash != null && clash.id != id) {
+            return VaultResult.fail(PasswordVaultCrypto.VaultStatus.INVALID_INPUT);
+        }
+        final PasswordVaultCrypto.CryptoResult<byte[]> encrypted =
+                crypto.encryptWithCipher(authenticatedCipher, origin, realm, safeUser, password);
+        if (!encrypted.isOk()) {
+            return VaultResult.fail(encrypted.status);
+        }
+        dao.updateEntry(id, origin, formAction, realm, safeUser, encrypted.value,
+                System.currentTimeMillis());
+        return VaultResult.ok(null);
     }
 
     void saveOrUpdateAsync(

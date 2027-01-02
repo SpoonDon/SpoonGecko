@@ -38,7 +38,6 @@ final class PasswordVaultCrypto {
     static final int GCM_TAG_BITS = 128;
     static final int MIN_IV_BYTES = 12;
     static final int MAX_IV_BYTES = 16;
-    static final int AUTH_WINDOW_SECONDS = 30;
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
 
     enum VaultStatus {
@@ -86,6 +85,8 @@ final class PasswordVaultCrypto {
     /** Pluggable backend allowing unit tests to verify envelope & AAD logic without TEE hardware. */
     interface CipherBackend {
         boolean isDeviceSecure();
+        Cipher initEncryptCipher() throws GeneralSecurityException;
+        Cipher initDecryptCipher(byte[] iv) throws GeneralSecurityException;
         EncryptedPayload encrypt(byte[] plaintext, byte[] aad) throws GeneralSecurityException;
         byte[] decrypt(byte[] iv, byte[] ciphertext, byte[] aad) throws GeneralSecurityException;
         void deleteKey() throws GeneralSecurityException;
@@ -141,6 +142,124 @@ final class PasswordVaultCrypto {
         final byte[] iv = Arrays.copyOfRange(envelope, 2, 2 + ivLen);
         final byte[] ciphertext = Arrays.copyOfRange(envelope, 2 + ivLen, envelope.length);
         return new EncryptedPayload(iv, ciphertext);
+    }
+
+    /** Initializes a hardware-bound AES-256-GCM ENCRYPT cipher for BiometricPrompt.CryptoObject. */
+    CryptoResult<Cipher> initEncryptCipher() {
+        if (!backend.isDeviceSecure()) {
+            return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
+        }
+        try {
+            final Cipher cipher = backend.initEncryptCipher();
+            if (cipher == null) return CryptoResult.fail(VaultStatus.ERROR);
+            return CryptoResult.ok(cipher);
+        } catch (UserNotAuthenticatedException e) {
+            return CryptoResult.fail(VaultStatus.AUTH_REQUIRED);
+        } catch (KeyPermanentlyInvalidatedException e) {
+            return CryptoResult.fail(VaultStatus.KEY_INVALIDATED);
+        } catch (GeneralSecurityException e) {
+            return CryptoResult.fail(VaultStatus.ERROR);
+        }
+    }
+
+    /** Initializes a hardware-bound AES-256-GCM DECRYPT cipher for BiometricPrompt.CryptoObject. */
+    CryptoResult<Cipher> initDecryptCipher(byte[] envelope) {
+        if (!backend.isDeviceSecure()) {
+            return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
+        }
+        final EncryptedPayload payload = unpackEnvelope(envelope);
+        if (payload == null) {
+            return CryptoResult.fail(VaultStatus.TAMPERED);
+        }
+        try {
+            final Cipher cipher = backend.initDecryptCipher(payload.iv);
+            if (cipher == null) return CryptoResult.fail(VaultStatus.ERROR);
+            return CryptoResult.ok(cipher);
+        } catch (UserNotAuthenticatedException e) {
+            return CryptoResult.fail(VaultStatus.AUTH_REQUIRED);
+        } catch (KeyPermanentlyInvalidatedException e) {
+            return CryptoResult.fail(VaultStatus.KEY_INVALIDATED);
+        } catch (GeneralSecurityException e) {
+            return CryptoResult.fail(VaultStatus.ERROR);
+        } finally {
+            wipe(payload.iv);
+            wipe(payload.ciphertext);
+        }
+    }
+
+    /** Encrypts a password using the Cipher returned from BiometricPrompt.AuthenticationResult. */
+    CryptoResult<byte[]> encryptWithCipher(Cipher authenticatedCipher,
+                                           String origin, String httpRealm, String username,
+                                           char[] password) {
+        if (!backend.isDeviceSecure()) {
+            return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
+        }
+        if (authenticatedCipher == null || origin == null || origin.isEmpty()
+                || password == null || password.length == 0) {
+            return CryptoResult.fail(VaultStatus.INVALID_INPUT);
+        }
+        final byte[] plaintext = toUtf8Bytes(password);
+        final byte[] aad = buildAad(origin, httpRealm, username);
+        try {
+            final byte[] iv = authenticatedCipher.getIV();
+            if (aad.length > 0) authenticatedCipher.updateAAD(aad);
+            final byte[] ciphertext = authenticatedCipher.doFinal(plaintext);
+            return CryptoResult.ok(packEnvelope(iv, ciphertext));
+        } catch (GeneralSecurityException | IllegalArgumentException | IllegalStateException e) {
+            if (e instanceof UserNotAuthenticatedException
+                    || e.getCause() instanceof UserNotAuthenticatedException) {
+                return CryptoResult.fail(VaultStatus.AUTH_REQUIRED);
+            }
+            if (e instanceof KeyPermanentlyInvalidatedException
+                    || e.getCause() instanceof KeyPermanentlyInvalidatedException) {
+                return CryptoResult.fail(VaultStatus.KEY_INVALIDATED);
+            }
+            return CryptoResult.fail(VaultStatus.ERROR);
+        } finally {
+            wipe(plaintext);
+            wipe(aad);
+        }
+    }
+
+    /** Decrypts a password envelope using the Cipher returned from BiometricPrompt.AuthenticationResult. */
+    CryptoResult<char[]> decryptWithCipher(Cipher authenticatedCipher,
+                                           String origin, String httpRealm, String username,
+                                           byte[] envelope) {
+        if (!backend.isDeviceSecure()) {
+            return CryptoResult.fail(VaultStatus.DEVICE_NOT_SECURE);
+        }
+        if (authenticatedCipher == null || origin == null || origin.isEmpty()) {
+            return CryptoResult.fail(VaultStatus.INVALID_INPUT);
+        }
+        final EncryptedPayload payload = unpackEnvelope(envelope);
+        if (payload == null) {
+            return CryptoResult.fail(VaultStatus.TAMPERED);
+        }
+        final byte[] aad = buildAad(origin, httpRealm, username);
+        byte[] plaintext = null;
+        try {
+            if (aad.length > 0) authenticatedCipher.updateAAD(aad);
+            plaintext = authenticatedCipher.doFinal(payload.ciphertext);
+            if (plaintext == null) return CryptoResult.fail(VaultStatus.TAMPERED);
+            return CryptoResult.ok(fromUtf8Bytes(plaintext));
+        } catch (AEADBadTagException e) {
+            return CryptoResult.fail(VaultStatus.TAMPERED);
+        } catch (GeneralSecurityException | IllegalStateException e) {
+            if (e instanceof UserNotAuthenticatedException
+                    || e.getCause() instanceof UserNotAuthenticatedException) {
+                return CryptoResult.fail(VaultStatus.AUTH_REQUIRED);
+            }
+            if (e instanceof KeyPermanentlyInvalidatedException
+                    || e.getCause() instanceof KeyPermanentlyInvalidatedException) {
+                return CryptoResult.fail(VaultStatus.KEY_INVALIDATED);
+            }
+            return CryptoResult.fail(VaultStatus.ERROR);
+        } finally {
+            wipe(plaintext);
+            wipe(aad);
+            wipe(payload.iv);
+            wipe(payload.ciphertext);
+        }
     }
 
     CryptoResult<byte[]> encryptPassword(String origin, String httpRealm, String username,
@@ -251,10 +370,27 @@ final class PasswordVaultCrypto {
         }
 
         @Override
-        public EncryptedPayload encrypt(byte[] plaintext, byte[] aad) throws GeneralSecurityException {
+        public Cipher initEncryptCipher() throws GeneralSecurityException {
             final SecretKey key = getOrCreateKey();
             final Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, key);
+            return cipher;
+        }
+
+        @Override
+        public Cipher initDecryptCipher(byte[] iv) throws GeneralSecurityException {
+            final SecretKey key = getExistingKey();
+            if (key == null) {
+                throw new KeyPermanentlyInvalidatedException("Vault key missing");
+            }
+            final Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            return cipher;
+        }
+
+        @Override
+        public EncryptedPayload encrypt(byte[] plaintext, byte[] aad) throws GeneralSecurityException {
+            final Cipher cipher = initEncryptCipher();
             if (aad != null && aad.length > 0) {
                 cipher.updateAAD(aad);
             }
@@ -264,12 +400,7 @@ final class PasswordVaultCrypto {
 
         @Override
         public byte[] decrypt(byte[] iv, byte[] ciphertext, byte[] aad) throws GeneralSecurityException {
-            final SecretKey key = getExistingKey();
-            if (key == null) {
-                throw new KeyPermanentlyInvalidatedException("Vault key missing");
-            }
-            final Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            final Cipher cipher = initDecryptCipher(iv);
             if (aad != null && aad.length > 0) {
                 cipher.updateAAD(aad);
             }
@@ -303,7 +434,6 @@ final class PasswordVaultCrypto {
             return null;
         }
 
-        @SuppressWarnings("deprecation")
         private SecretKey getOrCreateKey() throws GeneralSecurityException {
             final SecretKey existing = getExistingKey();
             if (existing != null) return existing;
@@ -317,11 +447,10 @@ final class PasswordVaultCrypto {
                     .setRandomizedEncryptionRequired(true)
                     .setUserAuthenticationRequired(true);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // timeout = 0 requires per-operation CryptoObject authentication.
                 spec.setUserAuthenticationParameters(
-                        AUTH_WINDOW_SECONDS,
+                        0,
                         KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL);
-            } else {
-                spec.setUserAuthenticationValidityDurationSeconds(AUTH_WINDOW_SECONDS);
             }
             gen.init(spec.build());
             return gen.generateKey();

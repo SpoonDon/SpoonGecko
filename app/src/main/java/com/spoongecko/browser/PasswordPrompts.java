@@ -178,26 +178,58 @@ final class PasswordPrompts {
             d.dismiss();
         });
         saveBtn.setOnClickListener(v -> {
-            // Confirming triggers PasswordAutocompleteDelegate.onLoginSave immediately;
-            // authenticate first so the hardware Keystore auth window is freshly open.
+            // Prepare an ENCRYPT Cipher and bind BiometricPrompt to it via CryptoObject,
+            // then encrypt directly with result.getCryptoObject().getCipher().
             authInFlight[0] = true;
             d.dismiss();
-            PasswordAuthHelper.authenticate(
-                    activity,
-                    activity.getString(R.string.passwords_auth_title),
-                    activity.getString(R.string.passwords_auth_save_subtitle),
-                    () -> {
-                        if (!completed[0]) {
-                            completed[0] = true;
-                            result.complete(prompt.confirm(option));
-                        }
-                    },
-                    () -> {
-                        dismissOnce.run();
-                        if (!isGone()) {
-                            Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
-                        }
-                    });
+            final char[] passChars = entry.password.toCharArray();
+            repo.prepareEncryptCipherAsync(cipherRes -> activity.runOnUiThread(() -> {
+                if (isGone()) {
+                    PasswordVaultCrypto.wipe(passChars);
+                    dismissOnce.run();
+                    return;
+                }
+                if (!cipherRes.isOk() || cipherRes.value == null) {
+                    PasswordVaultCrypto.wipe(passChars);
+                    dismissOnce.run();
+                    Toast.makeText(activity,
+                            PasswordVaultDialogs.statusErrorMessage(activity, cipherRes.status),
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                PasswordAuthHelper.authenticateWithCipher(
+                        activity,
+                        cipherRes.value,
+                        activity.getString(R.string.passwords_auth_title),
+                        activity.getString(R.string.passwords_auth_save_subtitle),
+                        unlockedCipher -> {
+                            try {
+                                repo.saveOrUpdateWithCipherAsync(
+                                        unlockedCipher, origin, entry.formActionOrigin,
+                                        entry.httpRealm, entry.username, passChars, false,
+                                        saveRes -> activity.runOnUiThread(() -> {
+                                            dismissOnce.run();
+                                            if (isGone()) return;
+                                            if (saveRes.isOk()) {
+                                                Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
+                                            } else {
+                                                Toast.makeText(activity,
+                                                        PasswordVaultDialogs.statusErrorMessage(activity, saveRes.status),
+                                                        Toast.LENGTH_LONG).show();
+                                            }
+                                        }));
+                            } finally {
+                                PasswordVaultCrypto.wipe(passChars);
+                            }
+                        },
+                        () -> {
+                            PasswordVaultCrypto.wipe(passChars);
+                            dismissOnce.run();
+                            if (!isGone()) {
+                                Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+            }));
         });
 
         d.show();

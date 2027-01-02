@@ -257,16 +257,7 @@ final class PasswordVaultDialogs {
             Toast.makeText(activity, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
             return;
         }
-        PasswordAuthHelper.authenticate(
-                activity,
-                activity.getString(R.string.passwords_auth_title),
-                activity.getString(R.string.passwords_auth_save_subtitle),
-                () -> showAddEditDialog(null, null),
-                () -> {
-                    if (!isGone()) {
-                        Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
-                    }
-                });
+        showAddEditDialog(null, null);
     }
 
     private void showAddEditDialog(LoginDao.LoginSummary existingSummary,
@@ -322,6 +313,10 @@ final class PasswordVaultDialogs {
 
         cancelBtn.setOnClickListener(v -> d.dismiss());
         saveBtn.setOnClickListener(v -> {
+            if (!PasswordAuthHelper.isDeviceSecure(activity)) {
+                Toast.makeText(activity, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
+                return;
+            }
             final String rawSite = siteInput.getText().toString().trim();
             final String normalized = LoginOrigin.normalizeOrigin(rawSite);
             if (normalized.isEmpty()) {
@@ -336,38 +331,64 @@ final class PasswordVaultDialogs {
             }
             final char[] passChars = new char[passLen];
             passInput.getText().getChars(0, passLen, passChars, 0);
-            try {
-                if (isEdit) {
-                    repository.updateByIdAsync(
-                            existingSummary.id, normalized, existingSummary.formActionOrigin,
-                            existingSummary.httpRealm, rawUser, passChars,
-                            res -> activity.runOnUiThread(() -> {
-                                if (isGone()) return;
-                                if (res.isOk()) {
-                                    d.dismiss();
-                                    Toast.makeText(activity, R.string.passwords_updated_toast, Toast.LENGTH_SHORT).show();
-                                    host.reload();
-                                } else {
-                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
-                                }
-                            }));
-                } else {
-                    repository.saveOrUpdateAsync(
-                            normalized, null, null, rawUser, passChars, false,
-                            res -> activity.runOnUiThread(() -> {
-                                if (isGone()) return;
-                                if (res.isOk()) {
-                                    d.dismiss();
-                                    Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
-                                    host.reload();
-                                } else {
-                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
-                                }
-                            }));
+            repository.prepareEncryptCipherAsync(cipherRes -> activity.runOnUiThread(() -> {
+                if (isGone()) {
+                    PasswordVaultCrypto.wipe(passChars);
+                    return;
                 }
-            } finally {
-                PasswordVaultCrypto.wipe(passChars);
-            }
+                if (!cipherRes.isOk() || cipherRes.value == null) {
+                    PasswordVaultCrypto.wipe(passChars);
+                    Toast.makeText(activity, statusErrorMessage(activity, cipherRes.status), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                PasswordAuthHelper.authenticateWithCipher(
+                        activity,
+                        cipherRes.value,
+                        activity.getString(R.string.passwords_auth_title),
+                        activity.getString(R.string.passwords_auth_save_subtitle),
+                        unlockedCipher -> {
+                            try {
+                                if (isEdit) {
+                                    repository.updateByIdWithCipherAsync(
+                                            unlockedCipher, existingSummary.id, normalized,
+                                            existingSummary.formActionOrigin, existingSummary.httpRealm,
+                                            rawUser, passChars,
+                                            res -> activity.runOnUiThread(() -> {
+                                                if (isGone()) return;
+                                                if (res.isOk()) {
+                                                    d.dismiss();
+                                                    Toast.makeText(activity, R.string.passwords_updated_toast, Toast.LENGTH_SHORT).show();
+                                                    host.reload();
+                                                } else {
+                                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
+                                                }
+                                            }));
+                                } else {
+                                    repository.saveOrUpdateWithCipherAsync(
+                                            unlockedCipher, normalized, null, null,
+                                            rawUser, passChars, false,
+                                            res -> activity.runOnUiThread(() -> {
+                                                if (isGone()) return;
+                                                if (res.isOk()) {
+                                                    d.dismiss();
+                                                    Toast.makeText(activity, R.string.passwords_saved_toast, Toast.LENGTH_SHORT).show();
+                                                    host.reload();
+                                                } else {
+                                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
+                                                }
+                                            }));
+                                }
+                            } finally {
+                                PasswordVaultCrypto.wipe(passChars);
+                            }
+                        },
+                        () -> {
+                            PasswordVaultCrypto.wipe(passChars);
+                            if (!isGone()) {
+                                Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+            }));
         });
         d.show();
     }
@@ -435,26 +456,37 @@ final class PasswordVaultDialogs {
             Toast.makeText(activity, R.string.passwords_no_screen_lock_toast, Toast.LENGTH_LONG).show();
             return;
         }
-        PasswordAuthHelper.authenticate(
-                activity,
-                activity.getString(R.string.passwords_auth_title),
-                activity.getString(subtitleRes),
-                () -> repository.decryptByIdAsync(loginId, res -> activity.runOnUiThread(() -> {
-                    if (isGone()) {
-                        if (res.isOk() && res.value != null) res.value.wipe();
-                        return;
-                    }
-                    if (!res.isOk() || res.value == null) {
-                        Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    onSuccess.accept(res.value);
-                })),
-                () -> {
-                    if (!isGone()) {
-                        Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
-                    }
-                });
+        repository.prepareDecryptCipherAsync(loginId, reqRes -> activity.runOnUiThread(() -> {
+            if (isGone()) return;
+            if (!reqRes.isOk() || reqRes.value == null) {
+                Toast.makeText(activity, statusErrorMessage(activity, reqRes.status), Toast.LENGTH_LONG).show();
+                return;
+            }
+            final PasswordVaultRepository.DecryptRequest req = reqRes.value;
+            PasswordAuthHelper.authenticateWithCipher(
+                    activity,
+                    req.cipher,
+                    activity.getString(R.string.passwords_auth_title),
+                    activity.getString(subtitleRes),
+                    unlockedCipher -> repository.decryptWithCipherAsync(
+                            unlockedCipher, req.row,
+                            res -> activity.runOnUiThread(() -> {
+                                if (isGone()) {
+                                    if (res.isOk() && res.value != null) res.value.wipe();
+                                    return;
+                                }
+                                if (!res.isOk() || res.value == null) {
+                                    Toast.makeText(activity, statusErrorMessage(activity, res.status), Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                onSuccess.accept(res.value);
+                            })),
+                    () -> {
+                        if (!isGone()) {
+                            Toast.makeText(activity, R.string.passwords_auth_failed, Toast.LENGTH_SHORT).show();
+                        }
+                    });
+        }));
     }
 
     private void addDetailLabel(LinearLayout parent, String label) {
