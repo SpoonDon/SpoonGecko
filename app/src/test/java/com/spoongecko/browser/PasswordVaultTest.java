@@ -379,7 +379,61 @@ public class PasswordVaultTest {
                 (flags & android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
         assertEquals(View.VISIBLE, activity.findViewById(R.id.passwords_locked_overlay).getVisibility());
         assertEquals(View.GONE, activity.findViewById(R.id.passwords_content).getVisibility());
+        assertNotNull(activity.findViewById(R.id.passwords_toggles_section));
         ctrl.destroy();
+    }
+
+    @Test
+    public void loginOrigin_matchesBareFetchDomainsSafely() {
+        assertTrue(LoginOrigin.matchesFetchDomain("https://example.com", "example.com"));
+        assertTrue(LoginOrigin.matchesFetchDomain("https://accounts.example.com", "example.com"));
+        assertTrue(LoginOrigin.matchesFetchDomain("https://example.com:8443", "example.com:8443"));
+
+        assertFalse(LoginOrigin.matchesFetchDomain("https://evil-example.com", "example.com"));
+        assertFalse(LoginOrigin.matchesFetchDomain("https://example.com", "com"));
+        assertFalse(LoginOrigin.matchesFetchDomain("https://example.com", "example.com:8443"));
+        assertFalse(LoginOrigin.matchesFetchDomain("http://example.com", "https://example.com"));
+        assertFalse(LoginOrigin.matchesFetchDomain("https://example.com", "bad/domain"));
+        assertFalse(LoginOrigin.matchesFetchDomain("https://example.com", "user@example.com"));
+    }
+
+    @Test
+    public void delegate_onLoginFetchMatchesBareGeckoViewDomain() {
+        BrowserSettings.setPasswordSaveEnabled(ctx, true);
+        BrowserSettings.setPasswordAutofillEnabled(ctx, true);
+
+        final AtomicInteger prompts = new AtomicInteger(0);
+        final PasswordAutocompleteDelegate delegate = new PasswordAutocompleteDelegate(
+                ctx, repo, (origin, candidates, callback) -> {
+                    prompts.incrementAndGet();
+                    final LoginEntity chosen = candidates.get(0);
+                    final PasswordVaultRepository.VaultResult<PasswordVaultRepository.DecryptRequest> req =
+                            repo.prepareDecryptCipherSync(chosen.id);
+                    if (req.isOk()) {
+                        callback.onAuthenticated(req.value.row, req.value.cipher);
+                    } else {
+                        callback.onCancelled();
+                    }
+                });
+
+        final Autocomplete.LoginEntry saved = new Autocomplete.LoginEntry.Builder()
+                .origin("https://accounts.example.com")
+                .username("alice")
+                .password("sub-pw")
+                .build();
+        delegate.onLoginSave(saved);
+
+        // Unrelated suffix domain must never prompt or match.
+        assertEquals(0, valueOf(delegate.onLoginFetch("evil-example.com")).length);
+        assertEquals(0, prompts.get());
+
+        // GeckoView passes the bare domain ("example.com") with no scheme.
+        final Autocomplete.LoginEntry[] matched = valueOf(delegate.onLoginFetch("example.com"));
+        assertEquals(1, prompts.get());
+        assertEquals(1, matched.length);
+        assertEquals("https://accounts.example.com", matched[0].origin);
+        assertEquals("alice", matched[0].username);
+        assertEquals("sub-pw", matched[0].password);
     }
 
     private PasswordVaultCrypto.CryptoResult<char[]> decryptHelper(

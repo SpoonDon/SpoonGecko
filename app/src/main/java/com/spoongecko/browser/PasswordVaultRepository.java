@@ -196,6 +196,35 @@ final class PasswordVaultRepository {
         return matched;
     }
 
+    void findRowsForDomainAsync(String rawDomain, Callback<List<LoginEntity>> callback) {
+        executor.execute(() -> {
+            final List<LoginEntity> rows = findRowsForDomainSync(rawDomain);
+            if (callback != null) callback.onComplete(VaultResult.ok(rows));
+        });
+    }
+
+    @WorkerThread
+    List<LoginEntity> findRowsForDomainSync(String rawDomain) {
+        if (rawDomain == null) return Collections.emptyList();
+        final String trimmed = rawDomain.trim();
+        if (trimmed.isEmpty()) return Collections.emptyList();
+        if (trimmed.contains("://")) {
+            return findRowsForOriginSync(trimmed);
+        }
+        if (LoginOrigin.normalizeDomainQuery(trimmed).isEmpty()) {
+            return Collections.emptyList();
+        }
+        final List<LoginEntity> all = dao.getAll();
+        if (all == null || all.isEmpty()) return Collections.emptyList();
+        final List<LoginEntity> matched = new ArrayList<>();
+        for (LoginEntity row : all) {
+            if (LoginOrigin.matchesFetchDomain(row.origin, trimmed)) {
+                matched.add(row);
+            }
+        }
+        return matched;
+    }
+
     void saveOrUpdateAsync(
             String rawOrigin,
             String rawFormActionOrigin,

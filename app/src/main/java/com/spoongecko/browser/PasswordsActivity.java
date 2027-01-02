@@ -2,7 +2,9 @@ package com.spoongecko.browser;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -10,6 +12,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
@@ -48,6 +51,8 @@ public class PasswordsActivity extends Activity {
 
     private View lockedOverlay;
     private View contentContainer;
+    private View togglesSection;
+    private View clearAllButton;
     private View addButton;
     private TextView lockedMessage;
     private TextView lockedInsecureBanner;
@@ -115,6 +120,8 @@ public class PasswordsActivity extends Activity {
 
         lockedOverlay = findViewById(R.id.passwords_locked_overlay);
         contentContainer = findViewById(R.id.passwords_content);
+        togglesSection = findViewById(R.id.passwords_toggles_section);
+        clearAllButton = findViewById(R.id.btn_passwords_clear_all);
         addButton = findViewById(R.id.btn_passwords_add);
         lockedMessage = findViewById(R.id.passwords_locked_message);
         lockedInsecureBanner = findViewById(R.id.passwords_locked_insecure_banner);
@@ -129,6 +136,10 @@ public class PasswordsActivity extends Activity {
         searchInput = findViewById(R.id.passwords_search);
         listView = findViewById(R.id.passwords_list);
         emptyView = findViewById(R.id.passwords_empty);
+
+        if (root != null) {
+            applyInsetsAndKeyboardLayout(root);
+        }
 
         findViewById(R.id.btn_passwords_back).setOnClickListener(v -> finish());
         addButton.setOnClickListener(v -> {
@@ -539,6 +550,39 @@ public class PasswordsActivity extends Activity {
                 return row;
             }
         };
+    }
+
+    private void applyInsetsAndKeyboardLayout(View root) {
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            final int left;
+            final int top;
+            final int right;
+            final int bottom;
+            final boolean imeVisible;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                final Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                bottom = Math.max(bars.bottom, ime.bottom);
+                imeVisible = insets.isVisible(WindowInsets.Type.ime()) || ime.bottom > bars.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+                final int rootHeight = v.getRootView() != null ? v.getRootView().getHeight() : 0;
+                imeVisible = rootHeight > 0 && bottom > rootHeight / 5;
+            }
+            v.setPadding(left, top, right, bottom);
+            final int collapseVis = imeVisible ? View.GONE : View.VISIBLE;
+            if (togglesSection != null) togglesSection.setVisibility(collapseVis);
+            if (clearAllButton != null) clearAllButton.setVisibility(collapseVis);
+            return WindowInsets.CONSUMED;
+        });
+        root.requestApplyInsets();
     }
 
     private int dp(int v) {

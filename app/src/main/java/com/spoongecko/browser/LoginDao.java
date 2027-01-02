@@ -57,6 +57,9 @@ public interface LoginDao {
     @Query("SELECT * FROM logins WHERE origin = :origin ORDER BY last_used_at DESC, updated_at DESC")
     List<LoginEntity> findByOrigin(String origin);
 
+    @Query("SELECT * FROM logins ORDER BY last_used_at DESC, updated_at DESC")
+    List<LoginEntity> getAll();
+
     @Query("SELECT * FROM logins WHERE id = :id LIMIT 1")
     LoginEntity findById(long id);
 

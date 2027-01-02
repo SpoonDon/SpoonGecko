@@ -240,6 +240,7 @@
             android:name=".PasswordsActivity"
             android:exported="false"
             android:label="@string/passwords_title"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <!-- [UPLOAD] Serves temporary capture output URIs for web <input type=file capture>. -->

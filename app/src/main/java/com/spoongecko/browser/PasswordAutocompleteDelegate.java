@@ -104,17 +104,23 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
         if (!BrowserSettings.isPasswordAutofillEnabled(appContext)) {
             return GeckoResult.fromValue(EMPTY_LOGINS);
         }
-        final String origin = LoginOrigin.normalizeOrigin(domain);
-        if (origin.isEmpty() || !repository.isDeviceSecure()) {
+        if (domain == null || !repository.isDeviceSecure()) {
             return GeckoResult.fromValue(EMPTY_LOGINS);
         }
-        final Long cooldown = cancelCooldownUntilMs.get(origin);
+        final String trimmed = domain.trim();
+        final String queryKey = trimmed.contains("://")
+                ? LoginOrigin.normalizeOrigin(trimmed)
+                : LoginOrigin.normalizeDomainQuery(trimmed);
+        if (queryKey.isEmpty()) {
+            return GeckoResult.fromValue(EMPTY_LOGINS);
+        }
+        final Long cooldown = cancelCooldownUntilMs.get(queryKey);
         if (cooldown != null && System.currentTimeMillis() < cooldown) {
             return GeckoResult.fromValue(EMPTY_LOGINS);
         }
 
         final GeckoResult<Autocomplete.LoginEntry[]> out = new GeckoResult<>();
-        repository.findRowsForOriginAsync(origin, res -> {
+        repository.findRowsForDomainAsync(trimmed, res -> {
             if (!res.isOk() || res.value == null || res.value.isEmpty()) {
                 out.complete(EMPTY_LOGINS);
                 return;
@@ -124,11 +130,11 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
                 return;
             }
             final List<LoginEntity> candidates = res.value;
-            authHost.selectAndAuthenticate(origin, candidates, new AuthCallback() {
+            authHost.selectAndAuthenticate(queryKey, candidates, new AuthCallback() {
                 @Override
                 public void onAuthenticated(LoginEntity chosenRow, Cipher unlockedCipher) {
                     if (chosenRow == null || unlockedCipher == null) {
-                        cancelCooldownUntilMs.put(origin, System.currentTimeMillis() + CANCEL_COOLDOWN_MS);
+                        cancelCooldownUntilMs.put(queryKey, System.currentTimeMillis() + CANCEL_COOLDOWN_MS);
                         authInFlight.set(false);
                         out.complete(EMPTY_LOGINS);
                         return;
@@ -149,7 +155,7 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
                                     .username(d.username)
                                     .password(new String(d.password))
                                     .build();
-                            cancelCooldownUntilMs.remove(origin);
+                            cancelCooldownUntilMs.remove(queryKey);
                             out.complete(new Autocomplete.LoginEntry[]{entry});
                         } finally {
                             d.wipe();
@@ -159,7 +165,7 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
 
                 @Override
                 public void onCancelled() {
-                    cancelCooldownUntilMs.put(origin, System.currentTimeMillis() + CANCEL_COOLDOWN_MS);
+                    cancelCooldownUntilMs.put(queryKey, System.currentTimeMillis() + CANCEL_COOLDOWN_MS);
                     authInFlight.set(false);
                     out.complete(EMPTY_LOGINS);
                 }
@@ -317,8 +323,8 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
                 final String user = item.username == null ? "" : item.username;
                 userTv.setText(user.isEmpty()
                         ? activity.getString(R.string.passwords_no_username) : user);
-                if (origin.startsWith("http://")) {
-                    subTv.setText(activity.getString(R.string.prompt_login_insecure_warning));
+                if (item.origin != null && item.origin.startsWith("http://")) {
+                    subTv.setText(activity.getString(R.string.prompt_login_insecure_warning) + " \u00b7 " + item.origin);
                     subTv.setTextColor(0xFFFF8A80);
                 } else {
                     subTv.setText(item.origin);
@@ -361,8 +367,9 @@ final class PasswordAutocompleteDelegate implements Autocomplete.StorageDelegate
                 callback.onCancelled();
                 return;
             }
+            final String displayOrigin = (row.origin == null || row.origin.isEmpty()) ? origin : row.origin;
             final String label = (row.username == null || row.username.isEmpty())
-                    ? origin : row.username + " \u00b7 " + origin;
+                    ? displayOrigin : row.username + " \u00b7 " + displayOrigin;
             PasswordAuthHelper.authenticateWithCipher(
                     activity,
                     reqRes.value.cipher,
